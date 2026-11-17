@@ -111,6 +111,10 @@ pub fn fingerprint(bytes: &[u8]) -> String {
 
 fn read_bytes(path: &Path) -> Result<(Vec<u8>, fs::Metadata), String> {
     let file = fs::File::open(path).map_err(|e| format!("Could not open file: {e}"))?;
+    read_regular_bytes(file)
+}
+
+fn read_regular_bytes(file: fs::File) -> Result<(Vec<u8>, fs::Metadata), String> {
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err("Please open a regular text file.".into());
@@ -371,20 +375,26 @@ pub fn save_with_encoding(
     if text.len() as u64 > MAX_DOCUMENT_BYTES {
         return Err("This document exceeds Folio's current 20 MB limit.".into());
     }
-    let path = if path.exists() {
-        path.canonicalize().map_err(|e| e.to_string())?
-    } else {
+    // A normal save targets the document's already canonical path. Save As
+    // resolves the chosen folder (following intentional directory links) but
+    // deliberately leaves the final entry unresolved: the writer inspects that
+    // entry without following links.
+    let destination = if previous.is_some_and(|document| document.path == path) {
         path.to_path_buf()
+    } else {
+        let name = path.file_name().ok_or("Invalid save path.")?;
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        parent
+            .canonicalize()
+            .map_err(|error| format!("Could not find the save folder: {error}"))?
+            .join(name)
     };
-    if path.exists() && !writable(&path) {
-        return Err("Filesystem permissions prevent saving this file. Use Save As to create a writable copy.".into());
-    }
-    let same = previous.filter(|document| document.path == path);
-    if !force && same.is_some_and(changed_exact) {
-        return Err(SaveError::Changed(
-            "This file changed on disk. Reload it or explicitly overwrite it.".into(),
-        ));
-    }
+    let baseline = previous.filter(|document| !force && document.path == destination);
     let (bom, crlf) = previous
         .map(|document| (document.bom, document.crlf))
         .or(encoding)
@@ -398,39 +408,9 @@ pub fn save_with_encoding(
     if bom {
         content.insert(0, '\u{feff}');
     }
-    let parent = path.parent().ok_or("Invalid save path.")?;
-    let existing = fs::metadata(&path).ok();
-    let builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    let mut builder = builder;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if existing.is_none() {
-            // Let the kernel apply the process umask, so a newly created document
-            // gets normal 0644-style permissions instead of tempfile's 0600.
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-    }
-    let mut temp = builder
-        .tempfile_in(parent)
-        .map_err(|e| format!("Could not create save file: {e}"))?;
-    if let Some(metadata) = existing {
-        temp.as_file()
-            .set_permissions(metadata.permissions())
-            .map_err(|e| e.to_string())?;
-    }
-    temp.write_all(content.as_bytes())
-        .map_err(|e| e.to_string())?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(&path)
-        .map_err(|e| format!("Could not save document: {}", e.error))?;
-    if let Ok(directory) = fs::File::open(parent) {
-        let _ = directory.sync_all();
-    }
-    let metadata = fs::metadata(&path).ok();
+    let metadata = write_atomically(&destination, content.as_bytes(), baseline)?;
     Ok(OpenDocument {
-        path,
+        path: destination,
         fingerprint: fingerprint(content.as_bytes()),
         crlf,
         bom,
@@ -441,6 +421,230 @@ pub fn save_with_encoding(
             .map(|metadata| metadata.len())
             .unwrap_or(content.len() as u64),
     })
+}
+
+fn check_save_conflict(
+    baseline: Option<&OpenDocument>,
+    read: impl FnOnce() -> Result<(Vec<u8>, fs::Metadata), String>,
+) -> Result<(), SaveError> {
+    if baseline.is_some_and(|document| {
+        !read().is_ok_and(|(bytes, _)| fingerprint(&bytes) == document.fingerprint)
+    }) {
+        return Err(SaveError::Changed(
+            "This file changed on disk. Reload it or explicitly overwrite it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+const SAVE_PERMISSIONS_ERROR: &str =
+    "Filesystem permissions prevent saving this file. Use Save As to create a writable copy.";
+
+/// Replace `path` atomically. On Unix the parent directory is opened once and
+/// every component is traversed with `O_NOFOLLOW`, then the temporary file and
+/// rename are performed relative to that directory descriptor. A link swapped
+/// into the final component is therefore replaced as a link (never followed),
+/// and an ancestor swapped for a link makes the traversal fail closed. Other
+/// platforms keep the path-based check-then-rename sequence and its small race.
+fn write_atomically(
+    path: &Path,
+    content: &[u8],
+    baseline: Option<&OpenDocument>,
+) -> Result<Option<fs::Metadata>, SaveError> {
+    #[cfg(unix)]
+    {
+        write_atomically_unix(path, content, baseline)
+    }
+    #[cfg(not(unix))]
+    {
+        write_atomically_portable(path, content, baseline)
+    }
+}
+
+#[cfg(unix)]
+fn write_atomically_unix(
+    path: &Path,
+    content: &[u8],
+    baseline: Option<&OpenDocument>,
+) -> Result<Option<fs::Metadata>, SaveError> {
+    use std::path::Component;
+
+    let parent = path.parent().ok_or("Invalid save path.")?;
+    let name = path.file_name().ok_or("Invalid save path.")?;
+    let directory_flags =
+        rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC;
+    // A searchable ancestor need not be readable on Linux.
+    #[cfg(target_os = "linux")]
+    let directory_flags = directory_flags | rustix::fs::OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let directory_flags = directory_flags | rustix::fs::OFlags::RDONLY;
+    let mut directory = rustix::fs::open("/", directory_flags, rustix::fs::Mode::empty())
+        .map(fs::File::from)
+        .map_err(|error| format!("Could not open the save folder: {error}"))?;
+    for component in parent.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => {
+                directory = rustix::fs::openat(
+                    &directory,
+                    part,
+                    directory_flags,
+                    rustix::fs::Mode::empty(),
+                )
+                .map(fs::File::from)
+                .map_err(|error| {
+                    format!("The document's folder changed before saving. Reload it and try again ({error}).")
+                })?;
+            }
+            _ => return Err("Invalid save path.".into()),
+        }
+    }
+    let existing = match rustix::fs::statat(&directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+    {
+        Ok(stat) => Some(stat),
+        Err(error) if error == rustix::io::Errno::NOENT => None,
+        Err(error) => return Err(format!("Could not inspect the save path: {error}").into()),
+    };
+    let permissions = if let Some(stat) = existing {
+        let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+        if file_type.is_symlink() {
+            return Err("Refusing to save through a symbolic link. Choose a regular file.".into());
+        }
+        if !file_type.is_file() {
+            return Err("Please save to a regular file.".into());
+        }
+        if stat.st_mode & 0o222 == 0 {
+            return Err(SAVE_PERMISSIONS_ERROR.into());
+        }
+        // Probe write access without truncating. A normal save also reads its
+        // baseline through this handle, within the same directory as the rename.
+        let access = if baseline.is_some() {
+            rustix::fs::OFlags::RDWR
+        } else {
+            rustix::fs::OFlags::WRONLY
+        };
+        let file = rustix::fs::openat(
+            &directory,
+            name,
+            access
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map(fs::File::from)
+        .map_err(|_| SAVE_PERMISSIONS_ERROR)?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() {
+            return Err("Please save to a regular file.".into());
+        }
+        if metadata.permissions().readonly() {
+            return Err(SAVE_PERMISSIONS_ERROR.into());
+        }
+        check_save_conflict(baseline, || read_regular_bytes(file))?;
+        Some(metadata.permissions())
+    } else {
+        check_save_conflict(baseline, || Err("The document is missing.".into()))?;
+        None
+    };
+    let create_flags = rustix::fs::OFlags::WRONLY
+        | rustix::fs::OFlags::CREATE
+        | rustix::fs::OFlags::EXCL
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::CLOEXEC;
+    let mut created = None;
+    let mode = if permissions.is_some() { 0o600 } else { 0o666 };
+    for _ in 0..8 {
+        let temporary = format!(".folio-save-{}", crate::workspace::fresh_id());
+        match rustix::fs::openat(
+            &directory,
+            &temporary,
+            create_flags,
+            rustix::fs::Mode::from_raw_mode(mode),
+        ) {
+            Ok(file) => {
+                created = Some((temporary, fs::File::from(file)));
+                break;
+            }
+            Err(error) if error == rustix::io::Errno::EXIST => continue,
+            Err(error) => return Err(format!("Could not create save file: {error}").into()),
+        }
+    }
+    let (temporary, mut file) = created.ok_or("Could not create save file.")?;
+    let result = (|| -> Result<_, SaveError> {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)
+                .map_err(|error| error.to_string())?;
+        }
+        file.write_all(content)
+            .and_then(|_| file.sync_all())
+            .map_err(|error| error.to_string())?;
+        rustix::fs::renameat(&directory, &temporary, &directory, name)
+            .map_err(|error| format!("Could not save document: {error}"))?;
+        Ok(file.metadata().ok())
+    })();
+    if result.is_err() {
+        let _ = rustix::fs::unlinkat(&directory, &temporary, rustix::fs::AtFlags::empty());
+    } else {
+        // Open a readable handle for the best-effort sync, since O_PATH
+        // descriptors cannot be synced.
+        if let Ok(handle) = rustix::fs::openat(
+            &directory,
+            ".",
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        ) {
+            let _ = fs::File::from(handle).sync_all();
+        }
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn write_atomically_portable(
+    path: &Path,
+    content: &[u8],
+    baseline: Option<&OpenDocument>,
+) -> Result<Option<fs::Metadata>, SaveError> {
+    let existing = match fs::symlink_metadata(path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Could not inspect the save path: {error}").into()),
+    };
+    if let Some(metadata) = &existing {
+        if metadata.file_type().is_symlink() {
+            return Err("Refusing to save through a symbolic link. Choose a regular file.".into());
+        }
+        if !metadata.is_file() {
+            return Err("Please save to a regular file.".into());
+        }
+        if !writable(path) {
+            return Err(SAVE_PERMISSIONS_ERROR.into());
+        }
+    }
+    check_save_conflict(baseline, || read_bytes(path))?;
+    let parent = path.parent().ok_or("Invalid save path.")?;
+    let mut temp = tempfile::Builder::new()
+        .tempfile_in(parent)
+        .map_err(|error| format!("Could not create save file: {error}"))?;
+    if let Some(metadata) = existing {
+        temp.as_file()
+            .set_permissions(metadata.permissions())
+            .map_err(|error| error.to_string())?;
+    }
+    temp.write_all(content).map_err(|error| error.to_string())?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    let saved = temp
+        .persist(path)
+        .map_err(|error| format!("Could not save document: {}", error.error))?;
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(saved.metadata().ok())
 }
 
 #[cfg(test)]
@@ -502,6 +706,123 @@ mod tests {
         assert!(rename(&document, "renamed.md").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "After");
         assert!(!directory.path().join("renamed.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_save_refuses_a_replaced_final_symlink_even_when_forced() {
+        let directory = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = directory.path().join("note.md");
+        fs::write(&path, "Original").unwrap();
+        let (document, _) = load(&path).unwrap();
+
+        let target = elsewhere.path().join("target.md");
+        fs::write(&target, "Different target").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        for force in [false, true] {
+            let error = save(&document.path, "Edited", Some(&document), force).unwrap_err();
+            assert!(matches!(error, SaveError::Other(_)), "{error:?}");
+            assert!(error.message().contains("symbolic link"), "{error:?}");
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Different target",
+                "the symlink target is never overwritten (force: {force})"
+            );
+            assert!(
+                fs::symlink_metadata(&path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the unexpected link is left for the user to inspect (force: {force})"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_save_refuses_a_replaced_ancestor_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes).unwrap();
+        let path = notes.join("note.md");
+        fs::write(&path, "Original").unwrap();
+        let (document, _) = load(&path).unwrap();
+
+        let moved = root.path().join("moved-notes");
+        fs::rename(&notes, &moved).unwrap();
+        let attacker = tempfile::tempdir().unwrap();
+        fs::write(attacker.path().join("note.md"), "Decoy").unwrap();
+        std::os::unix::fs::symlink(attacker.path(), &notes).unwrap();
+
+        for force in [false, true] {
+            assert!(
+                matches!(
+                    save(&document.path, "Edited", Some(&document), force),
+                    Err(SaveError::Other(_))
+                ),
+                "a replaced ancestor directory must never redirect a save (force: {force})"
+            );
+            assert_eq!(
+                fs::read_to_string(attacker.path().join("note.md")).unwrap(),
+                "Decoy",
+                "nothing outside the document's real folder is written (force: {force})"
+            );
+            assert_eq!(
+                fs::read_to_string(moved.join("note.md")).unwrap(),
+                "Original",
+                "the moved original document is preserved (force: {force})"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_refuses_an_existing_symlink_destination() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("note.md");
+        fs::write(&path, "Original").unwrap();
+        let (document, _) = load(&path).unwrap();
+
+        let target = directory.path().join("target.md");
+        fs::write(&target, "Different target").unwrap();
+        let link = directory.path().join("dest.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        for force in [false, true] {
+            assert!(
+                save(&link, "Edited", Some(&document), force).is_err(),
+                "Save As must refuse a symlink destination (force: {force})"
+            );
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Different target",
+                "the Save As symlink target is never overwritten (force: {force})"
+            );
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the Save As link itself is preserved (force: {force})"
+            );
+        }
+    }
+
+    #[test]
+    fn save_as_replaces_an_existing_regular_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("note.md");
+        fs::write(&path, "Original").unwrap();
+        let (document, _) = load(&path).unwrap();
+
+        let destination = directory.path().join("copy.md");
+        fs::write(&destination, "Old copy").unwrap();
+        let saved = save(&destination, "New copy", Some(&document), false).unwrap();
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "New copy");
+        assert_eq!(saved.path, destination.canonicalize().unwrap());
     }
 
     #[cfg(unix)]

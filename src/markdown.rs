@@ -451,6 +451,9 @@ fn local_image(
 }
 
 fn patch_task_items(html: &str, task_indices: &HashMap<String, usize>) -> String {
+    if task_indices.is_empty() {
+        return html.to_owned();
+    }
     let mut output = String::with_capacity(html.len());
     let mut rest = html;
     let mut annotated = HashSet::new();
@@ -462,17 +465,17 @@ fn patch_task_items(html: &str, task_indices: &HashMap<String, usize>) -> String
         let end = start + end;
         output.push_str(&rest[..start]);
         let input_attributes = &rest[start..end];
-        let list_item = rest[..position].rfind("<li data-sourcepos=\"");
-        let task_index = list_item.and_then(|list_item| {
-            let sourcepos_start = list_item + "<li data-sourcepos=\"".len();
-            let sourcepos_end = rest[sourcepos_start..].find('"')? + sourcepos_start;
-            let sourcepos = &rest[sourcepos_start..sourcepos_end];
-            (!rest[list_item..position].contains("</li>")
-                && input_attributes.contains(" disabled=\"\"")
-                && annotated.insert(sourcepos.to_owned()))
-            .then(|| task_indices.get(sourcepos).copied())
-            .flatten()
-        });
+        // Inspect only the gap since the last checkbox. These gaps never overlap.
+        let task_index = rest[..position]
+            .rsplit_once("<li data-sourcepos=\"")
+            .and_then(|(_, item)| {
+                let (sourcepos, _) = item.split_once('"')?;
+                let index = *task_indices.get(sourcepos)?;
+                (!item.contains("</li>")
+                    && input_attributes.contains(" disabled=\"\"")
+                    && annotated.insert(index))
+                .then_some(index)
+            });
         if let Some(index) = task_index {
             output.push_str(&format!(" data-task-index=\"{index}\""));
         }
@@ -1175,6 +1178,21 @@ mod tests {
             !forged_div.to_ascii_lowercase().contains("data-sourcepos"),
             "forged div markers must be removed too: {forged_div}"
         );
+    }
+
+    #[test]
+    fn task_patching_keeps_unrelated_checkboxes_and_nested_tasks() {
+        let prefix = "<input type=\"checkbox\" disabled=\"\">".repeat(100_000);
+        let html = format!(
+            "{prefix}<li data-sourcepos=\"1:1-1:9\"><input type=\"checkbox\" disabled=\"\">\
+             <li data-sourcepos=\"2:1-2:9\"><input type=\"checkbox\" disabled=\"\"></li>\
+             <input type=\"checkbox\" disabled=\"\"></li>"
+        );
+        let indices = HashMap::from([("1:1-1:9".into(), 0), ("2:1-2:9".into(), 1)]);
+        let output = patch_task_items(&html, &indices);
+        assert!(output.starts_with(&prefix));
+        assert_eq!(output.matches("data-task-index=").count(), 2);
+        assert_eq!(patch_task_items(&html, &HashMap::new()), html);
     }
 
     #[test]

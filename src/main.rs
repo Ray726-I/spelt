@@ -36,6 +36,14 @@ const DEFAULT_INSPECTED_LIMIT: usize = 10_000;
 const DEFAULT_OUTPUT_LIMIT: usize = 5_000;
 const DEFAULT_DEPTH_LIMIT: usize = 12;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RendererRecycle {
+    #[default]
+    Idle,
+    Destroying,
+    Retry,
+}
+
 #[derive(Default)]
 struct AppState {
     documents: Mutex<workspace::Registry>,
@@ -51,7 +59,7 @@ struct AppState {
     renderer: Mutex<Transport>,
     render_routes: Mutex<renderer::Routes>,
     renderer_creation: Mutex<()>,
-    renderer_recycling: Mutex<bool>,
+    renderer_recycling: Mutex<RendererRecycle>,
     renderer_handoff: Mutex<()>,
     quit: Mutex<workspace::QuitCoordinator>,
     /// Recovery records to clear once a close_window really reaches native
@@ -2247,14 +2255,14 @@ async fn pick_open_target(
 }
 
 fn ensure_renderer_window(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
-    if *state.renderer_recycling.lock().unwrap() {
+    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     if app.get_webview_window(renderer::RENDERER_LABEL).is_some() {
         return Ok(());
     }
     let _guard = state.renderer_creation.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() {
+    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     if app.get_webview_window(renderer::RENDERER_LABEL).is_some() {
@@ -2272,24 +2280,31 @@ fn ensure_renderer_window(app: &tauri::AppHandle, state: &AppState) -> Result<()
 fn begin_renderer_recycle(state: &AppState) -> bool {
     let _handoff = state.renderer_handoff.lock().unwrap();
     let mut recycling = state.renderer_recycling.lock().unwrap();
-    if *recycling {
+    if *recycling == RendererRecycle::Destroying {
         return false;
     }
-    *recycling = true;
+    *recycling = RendererRecycle::Destroying;
     state.renderer.lock().unwrap().reset_ready();
     true
 }
 
 fn finish_renderer_recycle_locked(state: &AppState) -> bool {
     let _handoff = state.renderer_handoff.lock().unwrap();
-    *state.renderer_recycling.lock().unwrap() = false;
+    *state.renderer_recycling.lock().unwrap() = RendererRecycle::Idle;
     !state.renderer.lock().unwrap().is_empty()
+}
+
+fn fail_renderer_recycle(state: &AppState) -> Vec<String> {
+    let _handoff = state.renderer_handoff.lock().unwrap();
+    let survivors = state.renderer.lock().unwrap().take_all_pending();
+    *state.renderer_recycling.lock().unwrap() = RendererRecycle::Retry;
+    survivors
 }
 
 #[cfg(test)]
 fn submit_renderer_request(state: &AppState, request: RenderRequest) -> Result<bool, String> {
     let _handoff = state.renderer_handoff.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() {
+    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     state
@@ -2306,7 +2321,7 @@ fn submit_window_renderer_request(
     mut request: RenderRequest,
 ) -> Result<(RenderRequest, bool), String> {
     let _handoff = state.renderer_handoff.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() {
+    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     let native = state
@@ -2407,8 +2422,7 @@ fn finish_recycle(app: tauri::AppHandle) {
     }
 
     if !destroyed {
-        let survivors = state.renderer.lock().unwrap().take_all_pending();
-        for id in survivors {
+        for id in fail_renderer_recycle(state.inner()) {
             emit_render_failure(
                 &app,
                 &id,
@@ -2416,8 +2430,6 @@ fn finish_recycle(app: tauri::AppHandle) {
                 "The diagram renderer could not restart.",
             );
         }
-        // Keep the unavailable state: new requests fail explicitly rather than
-        // attaching to a window that is still registered but unusable.
         return;
     }
 
@@ -2481,7 +2493,8 @@ async fn mermaid_render_request(
             "The diagram renderer did not answer in time.",
         );
     }
-    if had_expired {
+    let retry = *state.renderer_recycling.lock().unwrap() == RendererRecycle::Retry;
+    if had_expired || retry {
         recycle_renderer(&app, state.inner());
     }
     let (request, dispatch) =
@@ -2565,7 +2578,7 @@ fn mermaid_renderer_ready(
     renderer::ensure_renderer(webview.label())?;
     let (expired, pending) = {
         let _handoff = state.renderer_handoff.lock().unwrap();
-        if *state.renderer_recycling.lock().unwrap() {
+        if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
             return Ok(());
         }
         let mut transport = state.renderer.lock().unwrap();
@@ -2793,6 +2806,20 @@ mod renderer_lifecycle_tests {
     }
 
     #[test]
+    fn failed_renderer_recycle_can_be_retried() {
+        let state = AppState::default();
+        assert!(submit_renderer_request(&state, request("pending")).is_ok());
+        assert!(begin_renderer_recycle(&state));
+        assert_eq!(fail_renderer_recycle(&state), ["pending"]);
+        assert!(*state.renderer_recycling.lock().unwrap() == RendererRecycle::Retry);
+        assert!(submit_renderer_request(&state, request("new")).is_err());
+        assert!(begin_renderer_recycle(&state));
+        assert!(*state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying);
+        assert!(!finish_renderer_recycle_locked(&state));
+        assert!(submit_renderer_request(&state, request("retry")).is_ok());
+    }
+
+    #[test]
     fn concurrent_submit_and_recycle_never_orphan_a_request() {
         for _ in 0..200 {
             let state = Arc::new(AppState::default());
@@ -2817,7 +2844,7 @@ mod renderer_lifecycle_tests {
             let (recycling, pending) = {
                 let _handoff = state.renderer_handoff.lock().unwrap();
                 (
-                    *state.renderer_recycling.lock().unwrap(),
+                    *state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying,
                     !state.renderer.lock().unwrap().is_empty(),
                 )
             };
@@ -3300,7 +3327,8 @@ fn main() {
                 if let tauri::WindowEvent::Destroyed = event {
                     let app = window.app_handle().clone();
                     let state = app.state::<Arc<AppState>>();
-                    let recycling = *state.renderer_recycling.lock().unwrap();
+                    let recycling =
+                        *state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying;
                     let has_pending = !state.renderer.lock().unwrap().is_empty();
                     if !recycling
                         && has_pending

@@ -574,6 +574,14 @@ impl Registry {
                 || destination
                     .ancestors()
                     .any(|ancestor| same_file::is_same_file(ancestor, path).unwrap_or(false))
+                // A new file has no identity to compare. Serialize new names
+                // within a directory so the filesystem decides case/Unicode
+                // aliases before another writer can reserve the same name.
+                || (!destination.exists()
+                    && !path.exists()
+                    && destination.parent().zip(path.parent()).is_some_and(|(a, b)| {
+                        a == b || same_file::is_same_file(a, b).unwrap_or(false)
+                    }))
         }) {
             return Err("An affected file is still writing to disk. Try again.".into());
         }
@@ -623,6 +631,9 @@ mod tests {
         assert!(registry.ensure_not_writing(&first).is_err());
         assert!(registry.ensure_not_writing(&second).is_ok());
         assert!(registry.check_destination(&second, &path).is_err());
+        assert!(registry
+            .check_destination(&second, &dir.path().join("NEW.md"))
+            .is_err());
         assert!(registry.check_workspace_write(dir.path()).is_err());
         assert!(registry.begin_close("main").is_err());
         registry.release_write(&first);

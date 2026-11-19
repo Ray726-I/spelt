@@ -22,7 +22,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -65,6 +65,8 @@ struct AppState {
     /// Recovery records to clear once a close_window really reaches native
     /// destruction. Never persisted before Destroyed.
     window_recovery_cleanup: Mutex<std::collections::HashMap<String, Vec<DiscardDocument>>>,
+    pending_recovery_cleanup: AtomicUsize,
+    exit_after_recovery_cleanup: AtomicBool,
     /// Labels whose frontend finished `start()` and installed its event
     /// listeners. A quit must not target a newly created webview before this.
     window_ready: Mutex<std::collections::HashSet<String>>,
@@ -3209,11 +3211,78 @@ fn start_quit_window_review(app: &tauri::AppHandle, token: u64, label: String) {
     watch_quit_window(app.clone(), token, label);
 }
 
+fn exit_after_recovery_cleanup(app: &tauri::AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    state
+        .exit_after_recovery_cleanup
+        .store(true, Ordering::SeqCst);
+    if state.pending_recovery_cleanup.load(Ordering::SeqCst) == 0
+        && state
+            .exit_after_recovery_cleanup
+            .swap(false, Ordering::SeqCst)
+    {
+        app.exit(0);
+    }
+}
+
+fn retire_closed_recovery(app: &tauri::AppHandle, items: Vec<DiscardDocument>) {
+    let state = app.state::<Arc<AppState>>();
+    state
+        .pending_recovery_cleanup
+        .fetch_add(1, Ordering::SeqCst);
+    let app = app.clone();
+    let worker_app = app.clone();
+    let (completed, wait) = std::sync::mpsc::channel();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = worker_app.state::<Arc<AppState>>();
+        match recovery_store(&state, &worker_app) {
+            Ok(mut store) => {
+                if let Some(store) = store.as_mut() {
+                    for item in items {
+                        // Restore uses the same store → registry lock order. A
+                        // draft reopened by another window still owns its data.
+                        if !state
+                            .document_registry()
+                            .sessions
+                            .contains_key(&item.document_id)
+                        {
+                            if let Err(error) = store.discard(&item.document_id) {
+                                eprintln!(
+                                    "Could not retire recovery for {}: {error}",
+                                    item.document_id
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => eprintln!("Could not open recovery storage after close: {error}"),
+        }
+        let _ = completed.send(());
+    });
+    std::thread::spawn(move || {
+        // Retire drafts only after destruction, but an unavailable filesystem
+        // must not hold the native event loop or prevent an approved exit.
+        let _ = wait.recv_timeout(Duration::from_secs(2));
+        let state = app.state::<Arc<AppState>>();
+        if state
+            .pending_recovery_cleanup
+            .fetch_sub(1, Ordering::SeqCst)
+            == 1
+            && state
+                .exit_after_recovery_cleanup
+                .swap(false, Ordering::SeqCst)
+        {
+            app.exit(0);
+        }
+    });
+}
+
 fn apply_quit_step(app: &tauri::AppHandle, step: workspace::QuitStep) {
     match step {
         workspace::QuitStep::Ignored => {}
         workspace::QuitStep::Next { token, label } => start_quit_window_review(app, token, label),
-        workspace::QuitStep::Complete { .. } => app.exit(0),
+        workspace::QuitStep::Complete { .. } => exit_after_recovery_cleanup(app),
         workspace::QuitStep::Cancel { token, label } => {
             let _ = app.emit_to(
                 &label,
@@ -3259,7 +3328,7 @@ pub(crate) fn begin_guarded_quit(app: &tauri::AppHandle) -> bool {
     match start {
         workspace::QuitStart::Ignored | workspace::QuitStart::Busy => false,
         workspace::QuitStart::NoWindows => {
-            app.exit(0);
+            exit_after_recovery_cleanup(app);
             true
         }
         workspace::QuitStart::Review { token, label } => {
@@ -3279,11 +3348,15 @@ fn handle_exit_requested(app: &tauri::AppHandle, api: tauri::ExitRequestApi) {
     let labels = workspace::window_labels();
     let state = app.state::<Arc<AppState>>();
     let allowed = state.quit.lock().unwrap().allows_exit(&labels);
-    if allowed {
+    if allowed && state.pending_recovery_cleanup.load(Ordering::SeqCst) == 0 {
         return;
     }
     api.prevent_exit();
-    begin_guarded_quit(app);
+    if allowed {
+        exit_after_recovery_cleanup(app);
+    } else {
+        begin_guarded_quit(app);
+    }
 }
 
 fn main() {
@@ -3434,25 +3507,7 @@ fn main() {
                     cleanup_workspace(&state, window.label());
                 }
                 if let Some(items) = pending_recovery {
-                    // Only now, after native destruction, retire discarded
-                    // recovery. If this fails the draft remains recoverable.
-                    match recovery_store(&state, &app) {
-                        Ok(mut store) => {
-                            if let Some(store) = store.as_mut() {
-                                for item in items {
-                                    if let Err(error) = store.discard(&item.document_id) {
-                                        eprintln!(
-                                            "Could not retire recovery for {}: {error}",
-                                            item.document_id
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("Could not open recovery storage after close: {error}")
-                        }
-                    }
+                    retire_closed_recovery(&app, items);
                 }
                 let step = state.quit.lock().unwrap().window_closed(window.label());
                 apply_quit_step(&app, step);

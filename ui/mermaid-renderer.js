@@ -8,7 +8,7 @@
   const MAX_SOURCE_BYTES = 256 * 1024;
   const MAX_SVG_BYTES = 8 * 1024 * 1024;
   const MAX_ERROR_MESSAGE = 1024;
-  const ACTIVE_RENDER_TIMEOUT = 65000;
+  const ACTIVE_RENDER_TIMEOUT = 60_000;
   const CANCELLED_ACTIVE_GRACE = 750;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const ALLOWED_ERROR_CODES = new Set(['render_failed', 'invalid_source', 'unsupported_external_images', 'cancelled', 'internal_error']);

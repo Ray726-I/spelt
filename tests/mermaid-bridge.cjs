@@ -162,13 +162,18 @@ async function deliverOk(page, id, tag) {
     assert.equal(await page.locator('#preview .mermaid-source').textContent(), 'graph TD;\nO-->P;', 'offline diagrams keep the source');
     assert.equal(await page.locator('#preview .mermaid-host svg').count(), 0, 'offline diagrams insert no SVG');
 
-    // 3b. Renderer timeouts degrade to the generic text fallback (native lane
-    // owns timeout enforcement and renderer recycling; the main page only
-    // renders the failure as text plus source).
+    // If native never replies, the UI deadline cancels and shows the source.
+    await page.evaluate(() => {
+      const schedule = window.setTimeout;
+      window.restoreMermaidTimers = () => { window.setTimeout = schedule; };
+      window.setTimeout = (callback, delay, ...args) =>
+        schedule(callback, delay === MERMAID_REQUEST_TIMEOUT ? 500 : delay, ...args);
+    });
     opening = openDoc(page, byName('timeout.md').path);
     await waitRequests(page, 5);
     const timedOut = (await requests())[4];
-    await deliver(page, { id: timedOut.id, ok: false, sanitized: false, error: { code: 'timeout', message: 'The diagram renderer did not answer in time.' } });
+    await page.waitForFunction(id => window.__bridge.cancels.includes(id), timedOut.id);
+    await page.evaluate(() => window.restoreMermaidTimers());
     await opening;
     await page.waitForFunction(() => !busy && document.querySelector('#preview .mermaid-error'));
     assert.equal(await page.locator('#preview .mermaid-error').textContent(), 'Mermaid diagram could not be rendered.', 'timeouts use the generic failure text');
@@ -189,7 +194,7 @@ async function deliverOk(page, id, tag) {
     const stale = (await requests())[6];
     await openDoc(page, byName('plain.md').path);
     await page.waitForFunction(() => !busy && document.querySelector('#preview h1') && !document.querySelector('#preview .mermaid-host'));
-    assert.deepEqual(await page.evaluate(() => window.__bridge.cancels), [stale.id], 'stale refresh request is cancelled');
+    assert.deepEqual(await page.evaluate(() => window.__bridge.cancels), [timedOut.id, stale.id], 'deadline and stale refresh requests are cancelled');
     await deliverOk(page, stale.id, 'stale-svg');
     await page.waitForTimeout(200);
     assert.equal(await page.locator('#preview svg').count(), 0, 'late stale results are ignored');
@@ -253,6 +258,25 @@ async function deliverOk(page, id, tag) {
     assert.equal(await page.evaluate(() => current.content), nomathContent, 'current content survives');
     assert.equal(await page.evaluate(() => editor.getText()), nomathContent, 'editor buffer is current despite stale math work');
 
+    // A stalled event registration must not permanently disable future renders.
+    await page.evaluate(async () => {
+      const originalListen = window.__TAURI__.event.listen;
+      const schedule = window.setTimeout;
+      let first = true;
+      mermaidBridgeListener = null;
+      window.__TAURI__.event.listen = (name, callback) => {
+        if (first && name === 'mermaid-render-result') { first = false; return new Promise(() => {}); }
+        return originalListen(name, callback);
+      };
+      window.setTimeout = (callback, delay, ...args) => schedule(callback, delay === MERMAID_REQUEST_TIMEOUT ? 50 : delay, ...args);
+      window.listenerDeadlineResult = await requestMermaidRender('flowchart TD');
+      window.setTimeout = schedule;
+      window.listenerRetry = requestMermaidRender('flowchart LR');
+    });
+    assert.equal(await page.evaluate(() => window.listenerDeadlineResult.result.error.code), 'timeout');
+    await page.waitForFunction(() => window.__bridge.requests.at(-1)?.source === 'flowchart LR');
+    await deliverOk(page, (await requests()).at(-1).id, 'listener retry');
+    assert.equal(await page.evaluate(async () => (await window.listenerRetry).result.ok), true);
     // 9. Main never fetched or executed Mermaid; ids stayed unique.
     assert.deepEqual(vendorMermaidRequests, [], 'main never requests Mermaid vendor assets');
     assert.equal(await page.evaluate(() => typeof window.mermaid), 'undefined', 'main never executes Mermaid');

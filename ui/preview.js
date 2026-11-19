@@ -166,10 +166,19 @@ function onMermaidRenderResult(event) {
 }
 function ensureMermaidBridge() {
   if (!mermaidBridgeListener) {
-    mermaidBridgeListener = listen('mermaid-render-result', onMermaidRenderResult).catch(error => {
-      mermaidBridgeListener = null;
-      throw error;
-    });
+    const registration = { ready: false, promise: null };
+    mermaidBridgeListener = registration;
+    registration.promise = listen('mermaid-render-result', onMermaidRenderResult)
+      .then(unlisten => {
+        if (mermaidBridgeListener !== registration) {
+          unlisten?.();
+          throw new Error('The diagram renderer listener was replaced.');
+        }
+        registration.ready = true;
+      }).catch(error => {
+        if (mermaidBridgeListener === registration) mermaidBridgeListener = null;
+        throw error;
+      });
   }
   return mermaidBridgeListener;
 }
@@ -179,7 +188,7 @@ function cancelMermaidPending(owner = 'primary') {
     if (pending.owner !== owner) continue;
     mermaidPending.delete(id);
     pending.resolve(null);
-    invoke('mermaid_render_cancel', { id }).catch(() => {});
+    pending.cancel();
   }
 }
 const MAX_MERMAID_SOURCE_BYTES = 256 * 1024;
@@ -190,28 +199,48 @@ function mermaidSourceTooLarge(source) {
     return (source || '').length > MAX_MERMAID_SOURCE_BYTES;
   }
 }
+// Same request budget as the native transport and isolated renderer.
+const MERMAID_REQUEST_TIMEOUT = 60_000;
 async function requestMermaidRender(source, signal, owner = 'primary', frozenTheme = null) {
   const id = `m${++mermaidBridgeId}`;
-  await ensureMermaidBridge();
-  let resolveResult;
-  const result = new Promise(resolve => { resolveResult = resolve; });
-  mermaidPending.set(id, { resolve: resolveResult, owner });
-  const abort = () => {
-    if (!mermaidPending.has(id)) return;
-    mermaidPending.delete(id); resolveResult(null);
-    invoke('mermaid_render_cancel', { id }).catch(() => {});
+  let resolveResult, rejectResult;
+  const result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
+  let submitted = false;
+  const cancel = () => {
+    if (submitted) invoke('mermaid_render_cancel', { id }).catch(() => {});
   };
+  mermaidPending.set(id, { resolve: resolveResult, owner, cancel });
+  const abort = () => {
+    if (!mermaidPending.delete(id)) return;
+    resolveResult(null);
+    cancel();
+  };
+  let registration;
+  const timer = setTimeout(() => {
+    if (!mermaidPending.delete(id)) return;
+    if (mermaidBridgeListener === registration && !registration?.ready) mermaidBridgeListener = null;
+    resolveResult({ ok: false, error: { code: 'timeout', message: 'The diagram renderer did not answer in time.' } });
+    cancel();
+  }, MERMAID_REQUEST_TIMEOUT);
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
-  try {
-    const theme = frozenTheme || { variables: mermaidThemeVariables(), css: mermaidThemeCSS() };
-    if (!signal?.aborted) await invoke('mermaid_render_request', { request: { id, source, theme } });
-  } catch (error) {
-    mermaidPending.delete(id);
-    throw error;
+  if (mermaidPending.has(id)) {
+    registration = ensureMermaidBridge();
+    void registration.promise.then(() => {
+      if (!mermaidPending.has(id)) return;
+      const theme = frozenTheme || { variables: mermaidThemeVariables(), css: mermaidThemeCSS() };
+      submitted = true;
+      return invoke('mermaid_render_request', { request: { id, source, theme } });
+    }).catch(error => {
+      if (mermaidPending.delete(id)) rejectResult(error);
+    });
   }
-  try { return { id, result: await result }; }
-  finally { signal?.removeEventListener('abort', abort); }
+  try {
+    return { id, result: await result };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 function showMermaidFallback(host, source, offline) {
   const message = document.createElement('p');

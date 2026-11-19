@@ -33,6 +33,16 @@ const {openEditor}=require('./editor-browser.cjs');
    assert.ok(erCoverage.rows>0,`${theme}: Mermaid ER entities expose attribute row paths`);
    assert.equal(erCoverage.matched,erCoverage.rows,`${theme}: ER theme patch matches every attribute row`);
   }
+  const unresolved = await app.evaluate(() => {
+   cssVarColor = () => 'transparent';
+   return { vars: mermaidThemeVariables(), css: mermaidThemeCSS() };
+  });
+  assert.doesNotMatch(JSON.stringify(unresolved), /NaN/, 'unresolved theme tokens use finite fallbacks');
+  for (const key of ['background', 'primaryColor', 'primaryBorderColor', 'primaryTextColor', 'todayLineColor']) {
+   assert.match(unresolved.vars[key], /^#[0-9a-f]{6}$/i, `${key} uses a solid fallback`);
+  }
+  const highest = await app.evaluate(() => readableColor('#aaaaaa', '#777777', 7));
+  assert.equal(highest, '#000000', 'when 7:1 is impossible, use the color with maximum contrast');
   await renderer.close();assert.deepEqual(s.errors,[]);console.log('PASS: Mermaid diagrams receive readable theme colors and preserve authored styles');
  }finally{await s.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

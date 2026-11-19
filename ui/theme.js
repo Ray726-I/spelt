@@ -79,6 +79,7 @@ function colorContrast(first, second) {
 function readableColor(color, background, minimum = 4.6) {
   if (colorContrast(color, background) >= minimum) return color;
   const target = colorContrast('#ffffff', background) > colorContrast('#000000', background) ? '#ffffff' : '#000000';
+  if (colorContrast(target, background) <= minimum) return target;
   let low = 0, high = 1;
   for (let iteration = 0; iteration < 12; iteration++) {
     const middle = (low + high) / 2;
@@ -129,9 +130,14 @@ function updatePreviewPalette() {
 // reading size, so those diagrams rendered as bare outlines on the page;
 // nodes now sit on a real card with an accent-tinted border, while nested
 // containers keep the quieter --diagram-node fill.
+function diagramColor(name, fallback) {
+  const color = cssVarColor(name);
+  return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+}
 function diagramSurface() {
-  const background = cssVarColor('--bg');
-  const foreground = cssVarColor('--fg');
+  const darkAppearance = matchMedia('(prefers-color-scheme: dark)').matches;
+  const background = diagramColor('--bg', darkAppearance ? '#242424' : '#fafafa');
+  const foreground = diagramColor('--fg', colorLuminance(background) < .35 ? '#fafafa' : '#242424');
   const dark = colorLuminance(background) < .35;
   return {
     background,
@@ -150,11 +156,15 @@ function mermaidThemeCSS() {
 }
 function mermaidThemeVariables() {
   const { background, dark, card, cardSoft } = diagramSurface();
-  const node = cssVarColor('--diagram-node'), border = cssVarColor('--diagram-border');
-  const text = cssVarColor('--read-strong'), line = cssVarColor('--diagram-line');
-  const accent = cssVarColor('--accent');
+  const text = diagramColor('--read-strong', readableColor(dark ? '#ffffff' : '#000000', background, 7));
+  const node = diagramColor('--diagram-node', card);
+  const border = diagramColor('--diagram-border', readableColor(text, node, 3));
+  const line = diagramColor('--diagram-line', readableColor(text, background, 3));
+  const accent = diagramColor('--accent', dark ? '#82aaff' : '#2457ad');
   const cardBorder = readableColor(mixColors(accent, card, .4), card, 3);
-  const colors = ['blue', 'green', 'yellow', 'purple', 'red'].map(name => cssVarColor(`--read-${name}`));
+  const fallbackColors = ['#437bd4', '#21854e', '#a16607', '#8952b1', '#bd4747'];
+  const colors = ['blue', 'green', 'yellow', 'purple', 'red']
+    .map((name, index) => diagramColor(`--read-${name}`, readableColor(fallbackColors[index], background)));
   const palette = [...new Set([...colors, ...colors.map((color, index) => mixColors(color, colors[(index + 1) % colors.length], .5)), mixColors(colors[0], colors[2], .5), mixColors(colors[1], colors[3], .5)])];
 
   for (let index = 0; palette.length < 12 && index < 24; index++) {

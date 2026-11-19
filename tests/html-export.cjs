@@ -187,6 +187,7 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
     const rendered = await offline.evaluate(() => ({
       scripts: document.querySelectorAll('script').length,
       katex: document.querySelectorAll('.katex').length,
+      literalUrl: [...document.querySelectorAll('.katex')].some(node => node.textContent.includes('url(x)')),
       mathBlocks: document.querySelectorAll('.math-block').length,
       mathFallback: document.querySelectorAll('.math-source').length,
       diagrams: document.querySelectorAll('.mermaid-host svg').length,
@@ -205,6 +206,7 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
     }));
     assert.equal(rendered.scripts, 0, 'the export contains no scripts');
     assert.equal(rendered.katex, 4, 'math renders like the preview');
+    assert.equal(rendered.literalUrl, true, 'the native artifact preserves literal url() prose inside math');
     assert.equal(rendered.mathBlocks, 1, 'block math keeps its boxed preview style');
     assert.equal(rendered.mathFallback, 1, 'hostile math falls back to readable source');
     assert.equal(rendered.diagrams, 1, 'the successful diagram is present in the final artifact');

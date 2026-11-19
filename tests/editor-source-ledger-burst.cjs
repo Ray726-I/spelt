@@ -17,14 +17,21 @@ for (const name of Object.keys(counters)) {
     return Reflect.get(target, key, receiver);
   } });
 }
+let segmentReads = 0;
+model.segments = new Proxy(model.segments, { get(target, key, receiver) {
+  if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) segmentReads++;
+  return Reflect.get(target, key, receiver);
+} });
 let sourcePosition = source.indexOf('Opening') + 4;
 for (let i = 0; i < 30; i++) {
   const pm = mapSource(model.ledger, sourcePosition).pm;
   const tr = new Transform(model.doc).insert(pm, schema.text('x'));
   for (const key of Object.keys(counters)) counters[key] = 0;
+  segmentReads = 0;
   const next = tryTextEdits(model, [tr], tr.doc);
   assert.ok(next, 'ordinary typing uses a verified local model');
   for (const key of Object.keys(counters)) if (i > 0 || key !== 'runs') assert.ok(counters[key] < 150, `typing burst reads only local ${key}, observed ${counters[key]}`);
+  assert.ok(segmentReads < 150, `typing burst reads only local segments, observed ${segmentReads}`);
   model = next;
   sourcePosition++;
 }
@@ -33,6 +40,9 @@ assert.equal(initial.doc.textContent.includes('xxxx'), false, 'the initial rich 
 function assertEquivalent(actual) {
   const fresh = parseSource(actual.source, actual.sourceEdit);
   assert.ok(actual.doc.eq(fresh.doc));
+  assert.deepEqual(actual.segments.map(({ from, to, raw }) => ({ from, to, raw })),
+    fresh.segments.map(({ from, to, raw }) => ({ from, to, raw })));
+  for (let i = 0; i < actual.segments.length; i++) assert.equal(actual.segments[i].node, actual.doc.child(i));
   for (const name of ['runs','gaps','unmapped','metadata']) assert.deepEqual(actual.ledger[name], fresh.ledger[name], `${name} remains equivalent to canonical parsing`);
   assert.equal(actual.ledger.ownerById.size, fresh.ledger.ownerById.size);
   assert.deepEqual([...actual.ledger.ownerById.keys()], [...fresh.ledger.ownerById.keys()]);

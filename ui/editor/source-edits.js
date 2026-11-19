@@ -18,7 +18,7 @@ import { parseSource } from './model.js';
 
 const TEXTBLOCK_TYPES = new Set(['paragraph', 'heading', 'code_block']);
 // Debug counters used by the benchmark/regression tests; harmless in production.
-export const editDebug = { reason: '', full: 0, local: 0, incremental: 0 };
+export const editDebug = { reason: '', full: 0, local: 0, incremental: 0, sourceFast: 0, sourceFallback: 0 };
 function fail(reason) { editDebug.reason = reason; return null; }
 
 function stepsFrom(transactions) {
@@ -155,25 +155,24 @@ function lazyShiftModel(previous, step, patch, insert, intendedDoc) {
     // Moving to another run settles the previous burst once. This also keeps
     // alternating edits from accumulating deferred projection layers.
     const ledger = previous.ledger;
-    base = { ...previous, ledger: { ...ledger,
+    base = { ...previous, segments: Array.from(previous.segments), ledger: { ...ledger,
       owners: Array.from(ledger.owners), runs: Array.from(ledger.runs), gaps: Array.from(ledger.gaps),
       unmapped: Array.from(ledger.unmapped), ownerById: new Map(ledger.owners.map(owner => [owner.id, owner])) } };
     origin = null;
   }
   const run = currentRuns[editedRun], baseRun = base.ledger.runs[editedRun];
-  const sourceDelta = insert.length - (patch.to - patch.from), pmDelta = insert.length - (step.to - step.from);
+  const sourceDelta = insert.length - (patch.to - patch.from);
   const totalSourceDelta = previous.source.length - base.source.length + sourceDelta;
   const totalPmDelta = intendedDoc.content.size - base.doc.content.size;
   const text = run.text.slice(0, step.from - run.pmFrom) + insert + run.text.slice(step.to - run.pmFrom);
   const nextRun = { ...baseRun, text, pmTo: baseRun.pmTo + totalPmDelta, sourceTo: baseRun.sourceTo + totalSourceDelta };
-  let edited = -1, editedPmFrom = 0;
-  for (let i = 0; i < base.segments.length; i++) {
-    const segment = base.segments[i], end = editedPmFrom + segment.node.nodeSize;
-    if (baseRun.pmFrom >= editedPmFrom && baseRun.pmFrom < end && baseRun.sourceFrom >= segment.from && baseRun.sourceTo <= segment.to) { edited = i; break; }
-    editedPmFrom = end;
-  }
-  if (edited < 0 || base.segments.length !== intendedDoc.childCount) return null;
-  const editedOldEnd = editedPmFrom + base.segments[edited].node.nodeSize;
+  const edited = origin?.edited ?? firstAtOrAfter(base.segments, 'to', baseRun.sourceTo);
+  const segment = base.segments[edited];
+  if (!segment || baseRun.sourceFrom < segment.from || base.segments.length !== intendedDoc.childCount) return null;
+  const $run = origin ? null : base.doc.resolve(baseRun.pmFrom);
+  const editedPmFrom = origin?.editedPmFrom ?? ($run.depth ? $run.before(1) : $run.pos);
+  if ($run && ($run.index(0) !== edited || base.doc.child(edited) !== segment.node)) return null;
+  const editedOldEnd = editedPmFrom + segment.node.nodeSize;
   const nodes = new Map(), editedNode = intendedDoc.child(edited);
   nodes.set(editedPmFrom, editedNode);
   editedNode.descendants((node, pos) => { if (!node.isText) nodes.set(editedPmFrom + 1 + pos, node); });
@@ -226,10 +225,12 @@ function lazyShiftModel(previous, step, patch, insert, intendedDoc) {
   } });
   const ledger = { ...base.ledger, source, doc: intendedDoc, runs, owners, ownerById, gaps, unmapped,
     metadata: { ...base.ledger.metadata, sourceLength: source.length, docSize: intendedDoc.content.size, coverage: source.length ? (covered + totalSourceDelta) / source.length : 1 } };
-  textShifts.set(ledger, { base, editedRun, covered });
-  const segments = previous.segments.map((segment, i) => {
-    if (i === edited) return { node: intendedDoc.child(i), from: segment.from, to: segment.to + sourceDelta, raw: source.slice(segment.from, segment.to + sourceDelta) };
-    return segment.from >= patch.to ? { ...segment, from: segment.from + sourceDelta, to: segment.to + sourceDelta } : segment;
+  textShifts.set(ledger, { base, editedRun, covered, edited, editedPmFrom });
+  const segments = lazyRecords(base.segments, (item, i) => {
+    if (i < edited || (i > edited && totalSourceDelta === 0)) return item;
+    const to = item.to + totalSourceDelta;
+    if (i === edited) return { ...item, node: editedNode, to, raw: source.slice(item.from, to) };
+    return { ...item, from: item.from + totalSourceDelta, to };
   });
   return { doc: intendedDoc, source, prefix: previous.prefix, gaps: previous.gaps, segments, ledger, syntaxFacts: previous.syntaxFacts };
 }
@@ -387,13 +388,14 @@ function shiftModel(previous, step, patch, insert, intendedDoc) {
 function tryIncremental(previousModel, step, intendedDoc) {
   editDebug.reason = '';
   const ledger = previousModel?.ledger;
-  if (!ledger || ledger.errors.length || !Array.isArray(previousModel.segments)) return null;
+  if (!ledger || ledger.errors.length || !Array.isArray(previousModel.segments)) return fail('no-ledger');
   const applied = step.apply(previousModel.doc);
-  if (applied.failed || !applied.doc.eq(intendedDoc)) return null;
+  if (applied.failed || !applied.doc.eq(intendedDoc)) return fail('transaction-mismatch');
   const json = typeof step.toJSON === 'function' ? step.toJSON() : null;
-  if (!json || json.stepType !== 'replace' || json.structure) return null;
+  if (!json || json.stepType !== 'replace' || json.structure) return fail('structural-step');
   const insert = textSlice(json);
-  if (insert === null || /[\r\n]/.test(insert)) return null;
+  if (insert === null) return fail('non-text-insert');
+  if (/[\r\n]/.test(insert)) return fail('insert-newline');
   for (const bias of step.from === step.to ? ['right', 'left'] : ['right']) {
     const patch = sourcePatchFor(ledger, step, bias);
     if (!patch) { editDebug.reason = 'no-patch'; continue; }
@@ -410,11 +412,13 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
   const segments = previousModel.segments || [];
   // The owner may be a paragraph nested in a list item, table cell or quote.
   // Find the enclosing top-level block and validate only its source slice.
-  const index = segments.findIndex(segment => owner.sourceFrom >= segment.from && owner.sourceTo <= segment.to);
-  if (index < 0 || segments.length !== (intendedDoc || previousModel.doc).childCount) return fail('no-segment');
+  const $from = previousModel.doc.resolve(step.from);
+  const index = $from.index(0);
   const segment = segments[index];
+  if (!segment || owner.sourceFrom < segment.from || owner.sourceTo > segment.to ||
+      segments.length !== (intendedDoc || previousModel.doc).childCount) return fail('no-segment');
   const segmentNode = previousModel.doc.child(index);
-  const segmentPmFrom = segments.slice(0, index).reduce((sum, item) => sum + (item.node?.nodeSize || 0), 0);
+  const segmentPmFrom = $from.depth ? $from.before(1) : $from.pos;
   // Partial mappings in other top-level blocks are safe to rebase, but an
   // uncertain range touching the edited block must retain full validation.
   if (ledger.unmapped.some(range => range.sourceFrom < owner.sourceTo && range.sourceTo > owner.sourceFrom ||
@@ -474,6 +478,7 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
 }
 
 export function tryTextEdits(previousModel, transactions, intendedDoc) {
+  editDebug.reason = '';
   if (!previousModel || typeof previousModel.source !== 'string' || !previousModel.doc) return null;
   if (!intendedDoc || typeof intendedDoc.eq !== 'function') return null;
   const steps = stepsFrom(transactions);
@@ -484,7 +489,7 @@ export function tryTextEdits(previousModel, transactions, intendedDoc) {
   if (steps.length === 1) {
     const incremental = tryIncremental(previousModel, steps[0], intendedDoc);
     if (incremental) return incremental;
-  }
+  } else editDebug.reason = 'multiple-steps';
 
   editDebug.full++;
   let doc = previousModel.doc;
@@ -564,17 +569,19 @@ export function tryTextEdits(previousModel, transactions, intendedDoc) {
 // Source-first keyboard edits enter here before building a full candidate.
 // Syntax-changing/ambiguous patches return null for the canonical full parser.
 export function trySourceEdit(previousModel, edit) {
+  editDebug.reason = '';
   if (!previousModel?.ledger || previousModel.ledger.errors.length || !Array.isArray(previousModel.segments) ||
       !edit || !Number.isInteger(edit.from) || !Number.isInteger(edit.to) ||
       edit.from < 0 || edit.to < edit.from || edit.to > previousModel.source.length ||
-      typeof edit.insert !== 'string' || /[\r\n]/.test(edit.insert)) return null;
+      typeof edit.insert !== 'string') return fail('invalid-source-edit');
+  if (/[\r\n]/.test(edit.insert)) return fail('insert-newline');
   const { ledger } = previousModel;
   const start = mapSource(ledger, edit.from, { bias: 'right' });
   const end = edit.from === edit.to ? start : mapSource(ledger, edit.to, { bias: 'left' });
-  if (!start.exact || !end.exact || start.pm > end.pm) return null;
+  if (!start.exact || !end.exact || start.pm > end.pm) return fail('inexact-source-endpoint');
   const step = { from: start.pm, to: end.pm };
   const patch = sourcePatchFor(ledger, step);
-  if (!patch || patch.from !== edit.from || patch.to !== edit.to) return null;
+  if (!patch || patch.from !== edit.from || patch.to !== edit.to) return fail('no-patch');
   return localTextEdit(previousModel, step, patch, edit.insert);
 }
 

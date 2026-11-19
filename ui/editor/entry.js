@@ -25,14 +25,26 @@ function revealScrollerBounds(scroller, bounds) {
   // pixels behind.
   if (delta) setScrollInstant(scroller, scroller.scrollTop + delta);
 }
-function selectionBounds(view) {
-  if (!view) return null;
-  const { anchor, head } = view.state.selection;
+function selectionBounds(editor) {
+  if (!editor) return null;
+  const { anchor, head } = editor.view.state.selection;
   try {
-    const anchorRect = view.coordsAtPos(anchor), headRect = view.coordsAtPos(head);
+    const anchorRect = editor.coordsAtPosition(anchor), headRect = editor.coordsAtPosition(head);
     if (!anchorRect || !headRect) return null;
     return { top: Math.min(anchorRect.top, headRect.top), bottom: Math.max(anchorRect.bottom, headRect.bottom) };
   } catch { return null; }
+}
+function headingText(tokens) {
+  let text = '';
+  for (const token of tokens) {
+    if (['text', 'code_inline', 'math_inline'].includes(token.type)) text += token.content;
+    else if (token.type === 'image') text += headingText(token.children || []);
+    else if (token.type === 'softbreak' || token.type === 'hardbreak') text += ' ';
+  }
+  return text;
+}
+function headingInlineText(content) {
+  return headingText(tokenizer.parseInline(content, { folioHeadingText: true })[0]?.children || []);
 }
 export function headings(content) {
   const lines = [0]; for (let i = 0; i < content.length; i++) if (content[i] === '\n') lines.push(i + 1);
@@ -40,11 +52,9 @@ export function headings(content) {
   tokens.forEach((token, index) => {
     if (token.type !== 'heading_open') return;
     const inline = tokens[index + 1];
-    const semantic = (inline?.children || []).map(child => {
-      if (['text', 'code_inline', 'math_inline', 'image'].includes(child.type)) return child.content;
-      if (child.type === 'softbreak' || child.type === 'hardbreak') return ' ';
-      return '';
-    }).join('');
+    const children = inline?.children || [];
+    const semantic = children.some(child => child.type === 'html_inline' || child.type === 'hardbreak' && child.content)
+      ? headingInlineText(inline.content) : headingText(children);
     result.push({ level: +token.tag.slice(1), text: inline?.content || '', semantic, offset: lines[token.map?.[0]] || 0 });
   });
   // Extension syntax (shortcodes, wikilinks, footnotes...) falls back to a raw
@@ -56,14 +66,14 @@ export function headings(content) {
     const offset = lines[token.map[0]] || 0;
     const end = lines[token.map[1]] ?? content.length;
     const heading = headingFromRawBlock(content.slice(offset, end));
-    if (heading) result.push({ ...heading, offset, raw: true });
+    if (heading) result.push({ ...heading, semantic: headingInlineText(heading.text), offset, raw: true });
   });
   result.sort((a, b) => a.offset - b.offset);
   return result;
 }
 export function create(options) {
   let content = options.content, locked = false, transitionLocked = Boolean(options.transitionLocked), richEditor = null;
-  let history = [], future = [], groupTime = 0, groupSelection = null, sourceSelection = { anchor: 0, head: 0 };
+  let history = [], future = [], groupTime = 0, groupSelection = null, groupComposition = null, sourceSelection = { anchor: 0, head: 0 };
   let sourceOnly = false, richStale = false;
   let disposed = false, mediaEpoch = 0, imageCount = 0, imageBytes = 0, cachedImageBytes = 0;
   const consent = new Set(), imageCache = new Map();
@@ -71,7 +81,7 @@ export function create(options) {
   function notify() { options.onChange(content); }
   const isLocked = () => locked || transitionLocked;
   const isUserLocked = () => locked;
-  function record(next, after, before, typing = true) {
+  function record(next, after, before, typing = true, composition = null) {
     if (isLocked() || next === content) return;
     if (next.length > MAX_SOURCE_BYTES / 4 && new TextEncoder().encode(next).length > MAX_SOURCE_BYTES) {
       options.message('This edit would exceed the 20 MiB document limit. The previous document is preserved.');
@@ -82,14 +92,16 @@ export function create(options) {
     const previousSelection = before || sourceSelection;
     // A new undo group starts only for adjacent typing at the same collapsed
     // caret; a caret jump, paste or command ends the previous one.
-    const adjacent = groupSelection && previousSelection.anchor === previousSelection.head &&
+    const adjacent = !groupComposition && groupSelection && previousSelection.anchor === previousSelection.head &&
       groupSelection.anchor === previousSelection.anchor && groupSelection.head === previousSelection.head;
-    if (!typing || !groupTime || !adjacent || now - groupTime > 650) {
+    const sameComposition = composition && composition === groupComposition && groupTime;
+    if (!sameComposition && (!typing || !groupTime || !adjacent || composition || now - groupTime > 650)) {
       history.push({ content, selection: previousSelection });
       let size = history.reduce((sum, entry) => sum + entry.content.length, 0);
       while (history.length > 1 && (history.length > 150 || size > 8 * 1024 * 1024)) size -= history.shift().content.length;
     }
-    groupTime = typing ? now : 0; future = []; content = next; sourceSelection = after || selection();
+    groupTime = typing || composition ? now : 0; groupComposition = composition;
+    future = []; content = next; sourceSelection = after || selection();
     groupSelection = { ...sourceSelection }; notify();
   }
   function reserveImage() {
@@ -146,8 +158,11 @@ export function create(options) {
   }
   function ensureRich() {
     if (!richEditor) richEditor = createRichEditor(options.richParent, { ...shared, content, resolveImage,
-      onChange(next, after, before, typing) { record(next, after, before, typing); }
+      onChange(next, after, before, typing, composition) { record(next, after, before, typing, composition); }
     });
+  }
+  function finishComposition() {
+    if (!sourceOnly) richEditor?.finishComposition();
   }
   function sync(next, target = sourceSelection, logical = false) {
     content = next; sourceSelection = target;
@@ -162,6 +177,7 @@ export function create(options) {
   }
   function undo(redo = false) {
     if (isLocked()) return false;
+    finishComposition();
     const from = redo ? future : history, to = redo ? history : future;
     const entry = from.pop(); if (!entry) return false;
     to.push({ content, selection: selection() }); groupTime = 0;
@@ -175,7 +191,10 @@ export function create(options) {
   options.onPresentation?.(false, locked, false);
   return {
     getText: () => content,
-    captureSession() { return { content, history: history.slice(), future: future.slice(), selection: { ...selection() }, sourceOnly, locked }; },
+    captureSession() {
+      finishComposition();
+      return { content, history: history.slice(), future: future.slice(), selection: { ...selection() }, sourceOnly, locked };
+    },
     restoreSession(session) {
       if (!session) return;
       content = session.content; history = session.history.slice(); future = session.future.slice(); groupTime = 0;
@@ -184,9 +203,15 @@ export function create(options) {
     },
     getHeadings: () => richEditor?.headings() ?? null,
     sourceAtCoords: coords => sourceOnly ? null : richEditor?.sourceAtCoords(coords) ?? null,
+    coordsAtSource: offset => {
+      if (sourceOnly) return null;
+      try { return richEditor?.coordsAtSource(offset) ?? null; } catch { return null; }
+    },
+    sourceRangeVisible: (from, to) => richEditor?.sourceRangeVisible(from, to) ?? true,
     context: () => richEditor?.context?.() ?? null,
     openBlockMenu: (anchor, trigger, focusMenu = true) => richEditor?.openBlockMenu?.(anchor, trigger, focusMenu),
     closePopups: () => richEditor?.closePopups?.(),
+    finishComposition,
     stats: () => ({ ...editorStats(), edit: editDebug }),
     resetStats: resetEditorStats,
     debugSelection() {
@@ -196,7 +221,7 @@ export function create(options) {
     },
     checkpoint() { groupTime = 0; },
     getSelection: selection,
-    captureSelection() { richEditor?.captureSelection?.(); },
+    captureSelection() { finishComposition(); richEditor?.captureSelection?.(); },
     isLocked: () => locked,
     // Source-only mode updates the canonical buffer without synchronizing the
     // hidden rich editor on every keystroke. The rich view catches up on exit.
@@ -205,6 +230,7 @@ export function create(options) {
       const wanted = Boolean(next);
       if (wanted === sourceOnly) return;
       if (wanted) {
+        finishComposition();
         sourceSelection = selection || richEditor?.selection() || sourceSelection;
         sourceOnly = true;
         return;
@@ -215,9 +241,9 @@ export function create(options) {
       else richEditor?.setDocument(content, sourceSelection, { logical: true });
     },
     setSourceSelection(selection) { if (selection) sourceSelection = { anchor: selection.anchor, head: selection.head }; },
-    replaceSource(next, selection, typing = true, before = null) {
+    replaceSource(next, selection, typing = true, before = null, composition = null) {
       if (next === content) { if (selection) sourceSelection = selection; return; }
-      record(next, selection, before || sourceSelection, typing);
+      record(next, selection, before || sourceSelection, typing, composition);
       if (selection) sourceSelection = selection;
       richStale = true;
     },
@@ -227,9 +253,13 @@ export function create(options) {
       // attempt while a document is being replaced must not clear either the
       // protection or the user's persistent Lock.
       if (transitionLocked) return;
+      if (next && !locked) finishComposition();
       locked = Boolean(next); groupTime = 0; richEditor?.setLocked(locked); options.onPresentation?.(false, locked, false);
     },
-    setTransitionLocked(next) { transitionLocked = Boolean(next); groupTime = 0; richEditor?.setTransitionLocked?.(); },
+    setTransitionLocked(next) {
+      if (next && !transitionLocked) finishComposition();
+      transitionLocked = Boolean(next); groupTime = 0; richEditor?.setTransitionLocked?.();
+    },
     replaceContent(next) {
       if (next === content) return;
       if (sourceOnly) { this.replaceSource(next, sourceSelection, false); return; }
@@ -241,7 +271,7 @@ export function create(options) {
       // Selection requests carry exact source offsets; keep them as the rich
       // bookmark so formatting delimiters survive projection normalization.
       sync(content, { anchor, head }, true);
-      revealScrollerBounds(options.scroller, selectionBounds(richEditor?.view));
+      revealScrollerBounds(options.scroller, selectionBounds(richEditor));
       if (focus) this.focus();
     },
     undo,

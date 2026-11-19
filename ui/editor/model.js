@@ -4,6 +4,12 @@ import { schema as commonSchema, MarkdownParser, MarkdownSerializer, MarkdownSer
 import { tableNodes } from 'prosemirror-tables';
 import { buildLedger, mapSource as mapLedgerSource, mapRich as mapLedgerRich } from './source-ledger.js';
 
+export function safeDestination(value) {
+  const destination = String(value || '');
+  if (!destination.trim() || /[\u0000-\u001f\u007f]/.test(destination) || /^ *(?:javascript|data|vbscript|file):/i.test(destination)) return null;
+  return destination;
+}
+
 // Rich editing and source editing are projections of one Markdown buffer.
 // Keep unchanged top-level source slices verbatim instead of round-tripping
 // an entire file through a rich-text serializer after every keystroke.
@@ -11,6 +17,10 @@ let nodes = commonSchema.spec.nodes
   .update('heading', { ...commonSchema.spec.nodes.get('heading'), content: 'inline*' })
   .update('bullet_list', { ...commonSchema.spec.nodes.get('bullet_list'), attrs: { tight: { default: true }, bullet: { default: '-' } } })
   .update('list_item', { ...commonSchema.spec.nodes.get('list_item'), attrs: { checked: { default: null } } })
+  .update('image', { ...commonSchema.spec.nodes.get('image'), parseDOM: [{ tag: 'img[src]', getAttrs(dom) {
+    const src = safeDestination(dom.getAttribute('src'));
+    return src ? { src, alt: dom.getAttribute('alt'), title: dom.getAttribute('title') } : false;
+  } }] })
   .addToEnd('raw_block', { content: 'text*', group: 'block', code: true, marks: '', defining: true, attrs: { kind: { default: 'Markdown extension' } }, toDOM: () => ['pre', { class: 'source-block', 'data-source-fallback': '' }, 0] })
   .addToEnd('raw_inline', { inline: true, group: 'inline', atom: true, attrs: { source: {} }, toDOM: node => ['code', { class: 'source-inline' }, node.attrs.source] })
   .addToEnd('soft_break', { inline: true, group: 'inline', atom: true, selectable: false, attrs: {}, leafText: () => ' ', toDOM: () => ['span', { class: 'soft-break' }, ' '] })
@@ -18,11 +28,16 @@ let nodes = commonSchema.spec.nodes
   .addToEnd('math_block', { group: 'block', atom: true, attrs: { tex: {}, delimiter: { default: '$$' } }, toDOM: node => ['div', { class: 'math-source' }, node.attrs.delimiter === '\\[' ? `\\[\n${node.attrs.tex}\n\\]` : `$$\n${node.attrs.tex}\n$$`] });
 nodes = nodes.append(tableNodes({ tableGroup: 'block', cellContent: 'block+', cellAttributes: { align: { default: null, getFromDOM: dom => dom.style.textAlign || null, setDOMAttr(value, attrs) { if (value) attrs.style = `text-align:${value}`; } } } }));
 const links = commonSchema.spec.marks.get('link');
-export const schema = new Schema({ nodes, marks: commonSchema.spec.marks.update('link', { ...links, toDOM(node) {
-  const href = String(node.attrs.href || '');
-  const safe = !/^[\u0000-\u0020]*(?:javascript|data|vbscript|file):/i.test(href) && !/[\u0000-\u001f]/.test(href);
-  return ['a', { ...node.attrs, href: safe ? href : '#', rel: 'noreferrer' }, 0];
-} }).addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] }) });
+export const schema = new Schema({ nodes, marks: commonSchema.spec.marks.update('link', {
+  ...links,
+  parseDOM: [{ tag: 'a[href]', getAttrs(dom) {
+    const href = safeDestination(dom.getAttribute('href'));
+    return href ? { href, title: dom.getAttribute('title') } : false;
+  } }],
+  toDOM(node) {
+    return ['a', { ...node.attrs, href: safeDestination(node.attrs.href) ?? '#', rel: 'noreferrer' }, 0];
+  }
+}).addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] }) });
 
 export const tokenizer = new MarkdownIt({ html: true, linkify: true, typographer: false });
 // markdown-it has no footnote extension, so it parses `[^1]: Definition.` as a
@@ -100,6 +115,7 @@ tokenizer.inline.ruler.after('escape', 'folio_math', (state, silent) => {
 // tokenization below, which keeps the previous code-chip rendering.
 export const INLINE_HTML_SPAN_TAGS = ['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'meter', 'progress', 'q', 'ruby', 'rp', 'rt', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'u', 'var', 'wbr'];
 tokenizer.inline.ruler.before('html_inline', 'folio_html_span', (state, silent) => {
+  if (state.env.folioHeadingText) return false;
   if (state.src.charCodeAt(state.pos) !== 0x3C /* < */) return false;
   const rest = state.src.slice(state.pos, state.posMax);
   const open = /^<([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*)\s*(\/?)>/.exec(rest);
@@ -136,7 +152,7 @@ tokenizer.core.ruler.after('inline', 'folio_structure', state => {
   const expanded = [];
   for (let i = 0; i < state.tokens.length; i++) {
     const token = state.tokens[i];
-    if (token.type === 'inline') for (const child of token.children || []) if (child.type === 'html_inline' && /^<br\s*\/?>$/i.test(child.content)) child.type = 'hardbreak';
+    if (!state.env.folioHeadingText && token.type === 'inline') for (const child of token.children || []) if (child.type === 'html_inline' && /^<br\s*\/?>$/i.test(child.content)) child.type = 'hardbreak';
     if (token.type === 'list_item_open') {
       const inline = state.tokens[i + 2];
       const match = inline?.type === 'inline' && /^\[([ xX])\](?: |$)/.exec(inline.content);

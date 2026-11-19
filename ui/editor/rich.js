@@ -1,6 +1,6 @@
 import { Fragment } from 'prosemirror-model';
 import { EditorState, Plugin, TextSelection, NodeSelection, Selection, AllSelection } from 'prosemirror-state';
-import { EditorView, Decoration, DecorationSet } from 'prosemirror-view';
+import { EditorView, Decoration, DecorationSet, __endComposition } from 'prosemirror-view';
 import { keymap } from 'prosemirror-keymap';
 import { baseKeymap, toggleMark, setBlockType, wrapIn, chainCommands, exitCode } from 'prosemirror-commands';
 import { splitListItem, sinkListItem, liftListItem, wrapInList } from 'prosemirror-schema-list';
@@ -9,13 +9,15 @@ import { tableOperation, moveTableRowTo } from './table-operations.js';
 import { inputRules, wrappingInputRule, textblockTypeInputRule, InputRule } from 'prosemirror-inputrules';
 import MarkdownIt from 'markdown-it';
 import { decodeHTML, decodeHTMLAttribute } from 'entities';
-import { schema, parseSource, updateSource, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, INLINE_HTML_SPAN_TAGS } from './model.js';
+import { schema, parseSource, updateSource, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, safeDestination, INLINE_HTML_SPAN_TAGS } from './model.js';
 import { buildLedger, applySourcePatches } from './source-ledger.js';
-import { tryTextEdits, trySourceEdit, trySourceCardEdit } from './source-edits.js';
+import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit } from './source-edits.js';
 import { createHeadingMetadata } from './headings.js';
 import { parser as markdownParser, GFM } from '@lezer/markdown';
 
 const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+const OFFSCREEN_PARAGRAPH_THRESHOLD = 1500;
+const MAX_DEFERRED_PARAGRAPH_LENGTH = 80;
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'OS', 'Super', 'Hyper']);
 
@@ -342,16 +344,15 @@ export function createRichEditor(parent, options) {
     if (selection instanceof CellSelection) return true;
     if (selection instanceof NodeSelection && selection.node.type === schema.nodes.table) return false;
     if (!(selection instanceof TextSelection)) return false;
-    if (!isInTable(state)) {
-      // A prose -> prose selection may still enclose a whole table. Replacing
-      // that source interval would delete the table columns.
-      let enclosure = false;
-      state.doc.nodesBetween(selection.from, selection.to, node => { if (node.type === schema.nodes.table) enclosure = true; });
-      return enclosure;
-    }
-    const start = cellAround(selection.$from), end = cellAround(selection.$to);
-    if (!start || !end) return true;
-    return start.pos !== end.pos;
+    return crossesTableRange(selection.$from, selection.$to);
+  }
+  function crossesTableRange($from, $to) {
+    const start = cellAround($from), end = cellAround($to);
+    if (start || end) return start?.pos !== end?.pos;
+    // A prose -> prose selection may still enclose a whole table.
+    let enclosure = false;
+    $from.doc.nodesBetween($from.pos, $to.pos, node => { if (node.type === schema.nodes.table) enclosure = true; });
+    return enclosure;
   }
 
   // Commit a canonical parse through the existing view. model.js reattaches
@@ -415,7 +416,16 @@ export function createRichEditor(parent, options) {
         sourceEdit = { from: from < sourceEdit.from ? Math.min(from, sourceEdit.from + delta) : sourceEdit.from,
           to: to <= sourceEdit.to ? sourceEdit.to + delta : Math.max(from + insert.length, sourceEdit.to) };
       }
-      parsed = sourceEdit ? trySourceCardEdit(model, { from, to, insert }) || parseSource(patched.source, sourceEdit) : trySourceEdit(model, { from, to, insert }) || parseSource(patched.source);
+      if (sourceEdit) {
+        editDebug.reason = '';
+        parsed = trySourceCardEdit(model, { from, to, insert });
+      } else parsed = trySourceEdit(model, { from, to, insert });
+      if (parsed) editDebug.sourceFast++;
+      else {
+        if (!editDebug.reason && sourceEdit) editDebug.reason = 'source-card';
+        editDebug.sourceFallback++;
+        parsed = parseSource(patched.source, sourceEdit);
+      }
     }
     catch {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
@@ -1740,11 +1750,6 @@ export function createRichEditor(parent, options) {
     // checkboxes commit only their verified source marker.
     return { dom, update(next) { if (next.type !== node.type || next.attrs.kind === 'source-edit') return false; const same = next.sameMarkup(node) && next.textContent === node.textContent; if (!same) { generation++; invalidateTasks(); } node = next; if (!same) Promise.resolve().then(render); return true; }, ignoreMutation: () => true, stopEvent: event => event.target.closest?.('button, input[type="checkbox"]') != null, destroy() { generation++; removeListeners(); } };
   }
-  const safeDestination = value => {
-    const destination = String(value || '');
-    if (!destination || /[\u0000-\u001f\u007f]/.test(destination) || /^(?:javascript|data|vbscript|file):/i.test(destination)) return null;
-    return destination;
-  };
   function dividerTransaction(state, start, end) {
     const $from = state.doc.resolve(start);
     if ($from.parent.type !== schema.nodes.paragraph || $from.parentOffset !== 0 || $from.parent.content.size !== end - start) return null;
@@ -1943,9 +1948,15 @@ export function createRichEditor(parent, options) {
     return true;
   }
   function enterLogical(state, dispatch) {
-    if (isTabCellSelection(state.selection)) return false;
     const range = logicalRange(state);
     if (!range || range.collapsed) return false;
+    if (crossesTableCells(state)) {
+      if (dispatch && !options.isLocked()) options.message?.('Editing across table cells is not supported. Edit within one cell.');
+      return true;
+    }
+    // Use the cell's editable hard break for a selection within the table.
+    // A literal Markdown newline would split the row.
+    if (isInTable(state)) return false;
     if (!dispatch) return true;
     if (options.isLocked()) return true;
     return replaceLogicalSelection('\n', 'enter', range).handled;
@@ -2180,6 +2191,7 @@ export function createRichEditor(parent, options) {
     menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - height - 8))}px`;
   }
   function openLinkPopover(anchor, edit) {
+    finishComposition();
     closePopup();
     if (options.isLocked() || !anchor.isConnected || view.isDestroyed) return;
     const href = anchor.getAttribute('href') || '', openedRevision = revision;
@@ -2251,6 +2263,7 @@ export function createRichEditor(parent, options) {
   }
   function openSlashMenu(trigger, options2 = {}) {
     if (options.isLocked()) return;
+    if (options2.focusMenu !== false) finishComposition();
     closePopup();
     // Attached mode opens the same picker from the selection toolbar's More
     // button: no leading slash, anchored to the button, inserting at the
@@ -2742,17 +2755,62 @@ export function createRichEditor(parent, options) {
     if (next) view.dispatch(view.state.tr.setSelection(next));
     return true;
   }
+  function paragraphView(node) {
+    const dom = document.createElement('p');
+    const update = next => {
+      if (next.type !== schema.nodes.paragraph) return false;
+      dom.toggleAttribute('data-folio-short-paragraph', next.content.size <= MAX_DEFERRED_PARAGRAPH_LENGTH);
+      return true;
+    };
+    update(node);
+    return { dom, contentDOM: dom, update };
+  }
+  function finishComposition() {
+    // The DOM observer can still hold the final IME mutation in this task,
+    // including when a compositionend event has already reached the editor.
+    // Use ProseMirror's own flush before the browser hides or replaces the DOM.
+    if (!view.composing && !view.input.compositionPendingChanges) return;
+    view.domObserver.flush();
+    __endComposition(view);
+  }
+  function coordsAtPosition(pos) {
+    if (!view.dom.classList.contains('folio-many-blocks')) return view.coordsAtPos(pos);
+    const $pos = view.state.doc.resolve(pos);
+    const block = $pos.depth ? view.nodeDOM($pos.before(1)) : view.nodeDOM(pos);
+    if (!(block instanceof HTMLElement) || !block.hasAttribute('data-folio-short-paragraph')
+        || getComputedStyle(block).contentVisibility !== 'auto') return view.coordsAtPos(pos);
+
+    const scroller = view.dom.closest('#reader-scroll');
+    const viewport = scroller?.getBoundingClientRect(), bounds = block.getBoundingClientRect();
+    const offscreen = viewport && (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom);
+    if (!offscreen && block.checkVisibility?.({ contentVisibilityAuto: true }) !== false) {
+      const coords = view.coordsAtPos(pos);
+      if (coords.top || coords.bottom || coords.left || coords.right) return coords;
+    }
+
+    // A skipped block has an intrinsic box, while the text rect may be zero
+    // or estimated. Activate this paragraph through the scroll that follows.
+    const previous = block.style.contentVisibility;
+    block.style.contentVisibility = 'visible';
+    try { return view.coordsAtPos(pos); }
+    finally { requestAnimationFrame(() => { block.style.contentVisibility = previous; }); }
+  }
   view = new EditorView(parent, {
     // Keep the view focusable during temporary transition protection; the
     // transaction filter below enforces the effective lock for document edits.
     state: stateFor(model.doc), editable: () => !options.isUserLocked(),
-    attributes: () => ({ 'aria-label': 'Formatted Markdown editor', spellcheck: 'true', class: folioPaintActive ? 'folio-paint' : '' }),
-    nodeViews: { list_item: listItem, image: imageView, math_inline: mathView, math_block: mathView, code_block: codeView, raw_block: rawView, raw_inline: rawInlineView, table: tableView },
+    attributes: state => ({
+      'aria-label': 'Formatted Markdown editor',
+      spellcheck: 'true',
+      class: [folioPaintActive && 'folio-paint', state.doc.childCount >= OFFSCREEN_PARAGRAPH_THRESHOLD && 'folio-many-blocks'].filter(Boolean).join(' ')
+    }),
+    nodeViews: { paragraph: paragraphView, list_item: listItem, image: imageView, math_inline: mathView, math_block: mathView, code_block: codeView, raw_block: rawView, raw_inline: rawInlineView, table: tableView },
     dispatchTransaction(tr) {
       const beforeSelection = sourceSelection(view.state);
       const tabMeta = tr.getMeta('folio-tab-cell');
       const commit = tr.getMeta('folio-source-commit');
       const result = view.state.applyTransaction(tr), changed = !result.state.doc.eq(view.state.doc);
+      if (changed || !result.state.selection.eq(view.state.selection)) tabSelection = null;
       if (commit) {
         // Fail closed: an appendTransaction repair that changes the canonical
         // parse means the exact source splice cannot be represented. Keep the
@@ -2791,7 +2849,7 @@ export function createRichEditor(parent, options) {
       if (tabMeta) tabSelection = { from: result.state.selection.from, to: result.state.selection.to, anchor: result.state.selection.anchor, head: result.state.selection.head };
       if (changed) {
         const typing = !tr.getMeta('folio-action') && tr.steps.every(step => { const json = step.toJSON(); return json.stepType === 'replace' && (!json.slice || json.slice.content?.every(node => node.type === 'text')); });
-        options.onChange(model.source, sourceSelection(result.state), beforeSelection, typing);
+        options.onChange(model.source, sourceSelection(result.state), beforeSelection, typing, tr.getMeta('composition'));
       }
       activePopup?.update?.();
     },
@@ -3044,11 +3102,17 @@ export function createRichEditor(parent, options) {
       },
       beforeinput(editor, event) {
         if (selectionGuarded) resyncGuardedSelection();
+        const wordOrLineDelete = /^delete(?:Word|SoftLine|HardLine)/.test(event.inputType || '');
         // Word/line deletion is native (unlike plain Backspace/Delete above).
         // Commit its pre-mutation target directly: ProseMirror can otherwise
         // retry a native deletion as synthetic Backspace, after the browser
         // caret has already moved, and delete a different source character.
-        if (!model.sourceEdit && !event.isComposing && /^delete(?:Word|SoftLine|HardLine)/.test(event.inputType || '')) {
+        if (!model.sourceEdit && !event.isComposing && wordOrLineDelete) {
+          if (crossesTableCells(editor.state)) {
+            event.preventDefault();
+            options.message?.('Deleting across table cells is not supported. Edit within one cell.');
+            return true;
+          }
           const ranges = event.getTargetRanges?.();
           const range = ranges?.length === 1 ? ranges[0] : null;
           if (range && editor.dom.contains(range.startContainer) && editor.dom.contains(range.endContainer)) {
@@ -3058,7 +3122,8 @@ export function createRichEditor(parent, options) {
               // Apply the browser's pre-mutation word range once. Native DOM
               // reconciliation can otherwise retry it as plain Backspace.
               event.preventDefault();
-              if (!options.isLocked()) editor.dispatch(editor.state.tr.deleteRange(from, to).scrollIntoView());
+              if (crossesTableRange(editor.state.doc.resolve(from), editor.state.doc.resolve(to))) return true;
+              if (!options.isLocked()) editor.dispatch(editor.state.tr.delete(from, to).setMeta('folio-action', true).scrollIntoView());
               return true;
             }
           }
@@ -3073,7 +3138,7 @@ export function createRichEditor(parent, options) {
             const to = richToSource(model, editor.posAtDOM(range.endContainer, range.endOffset, -1));
             if (from < to && from >= model.sourceEdit.from && to <= model.sourceEdit.to) {
               event.preventDefault();
-              if (!options.isLocked()) replaceLogicalSelection('', 'typing', { from, to, all: false });
+              if (!options.isLocked()) replaceLogicalSelection('', wordOrLineDelete ? 'delete' : 'typing', { from, to, all: false });
               return true;
             }
           }
@@ -3981,6 +4046,7 @@ export function createRichEditor(parent, options) {
     return item;
   }
   function openDocumentMenu(target, event) {
+    finishComposition();
     closePopup();
     captureDOMSelection();
     if (target === view.dom) {
@@ -4213,6 +4279,7 @@ export function createRichEditor(parent, options) {
     else if (first) first.focus();
   }
   function openTableMenuFor(kind, index, trigger, coords) {
+    finishComposition();
     const info = actionInfo();
     if (!info) return;
     let anchor = null;
@@ -4471,7 +4538,8 @@ export function createRichEditor(parent, options) {
       view.updateState(stateFor(model.doc, selection)); view.focus();
     }
   };
-  view.dom.addEventListener('focusout', () => {
+  view.dom.addEventListener('focusout', event => {
+    if (!view.dom.contains(event.relatedTarget)) finishComposition();
     requestAnimationFrame(() => {
       if (view.isDestroyed || !model.sourceEdit || view.dom.contains(document.activeElement)) return;
       // A context menu opened from the card owns focus now; collapsing would
@@ -4493,7 +4561,8 @@ export function createRichEditor(parent, options) {
   }, true);
   view.dom.addEventListener('keydown', event => {
     const anchor = event.target.closest?.('a[href]');
-    if (event.key === 'Enter' && anchor && !event.isComposing) {
+    if (event.isComposing || view.composing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && anchor) {
       event.preventDefault(); event.stopImmediatePropagation();
       anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 0, ctrlKey: event.ctrlKey, metaKey: event.metaKey }));
       return;
@@ -4529,6 +4598,7 @@ export function createRichEditor(parent, options) {
     context: () => currentContext(view.state),
     openBlockMenu(anchor, trigger, focusMenu = true) { openSlashMenu(trigger || view.dom, { attached: true, anchor, focusMenu }); },
     closePopups() { closePopup(); },
+    finishComposition,
     captureSelection() {
       captureDOMSelection();
     },
@@ -4539,9 +4609,15 @@ export function createRichEditor(parent, options) {
       return hit ? richToSource(model, hit.pos) : null;
     },
     coordsAtSource(offset) {
-      return view.coordsAtPos(sourceToRich(model, offset));
+      return coordsAtPosition(sourceToRich(model, offset));
+    },
+    coordsAtPosition,
+    sourceRangeVisible(from, to) {
+      if (from === to) return sourceMapping(model, from).exact;
+      return sourceMapping(model, from, { bias: 'right' }).pm !== sourceMapping(model, to, { bias: 'left' }).pm;
     },
     setDocument(content, selection, meta = {}) {
+      tabSelection = null;
       if (content !== model.source) {
         closePopup();
         revision++; bookmark = null;

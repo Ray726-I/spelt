@@ -43,6 +43,7 @@ pub struct Registry {
     pub encoding: HashMap<String, (bool, bool)>,
     pub recovery_origins: HashMap<String, (Option<String>, Option<String>)>,
     closing: std::collections::HashSet<String>,
+    pending_writes: HashMap<String, PathBuf>,
 }
 pub fn fresh_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -286,6 +287,15 @@ impl Registry {
     /// discard list was validated but before native destruction.
     pub fn begin_close(&mut self, window: &str) -> Result<(), String> {
         if self
+            .pending_writes
+            .keys()
+            .any(|id| self.owner(id) == window)
+        {
+            return Err(
+                "Wait for the document to finish writing before closing this window.".into(),
+            );
+        }
+        if self
             .transfers
             .values()
             .any(|(source, destination, _)| source == window || destination == window)
@@ -357,12 +367,16 @@ impl Registry {
         activate: bool,
     ) -> Result<(String, Document), String> {
         let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        self.check_workspace_write(&canonical)?;
         if let Some((id, _)) = self
             .sessions
             .iter()
             .find(|(_, doc)| doc.as_ref().is_some_and(|d| d.path == canonical))
         {
             self.id_for(window, Some(id), true)?;
+            if !reuse {
+                self.ensure_not_writing(id)?;
+            }
         }
         let main_active = self.active.clone();
         let (id, data) = self.open_with_reuse(path, reuse)?;
@@ -386,6 +400,7 @@ impl Registry {
             return Err("This window is closing.".into());
         }
         self.id_for(source, Some(id), true)?;
+        self.ensure_not_writing(id)?;
         self.transfers
             .insert(id.into(), (source.into(), destination.into(), token.into()));
         Ok(())
@@ -483,6 +498,7 @@ impl Registry {
             crlf,
         })
     }
+    #[cfg(test)]
     pub fn save(
         &mut self,
         id: &str,
@@ -514,6 +530,7 @@ impl Registry {
     }
     pub fn check_destination(&self, id: &str, path: &Path) -> Result<(), String> {
         let path = Self::destination(path)?;
+        self.check_workspace_write(&path)?;
         if self
             .sessions
             .iter()
@@ -524,6 +541,60 @@ impl Registry {
             Ok(())
         }
     }
+    pub fn repair_after_panic(&mut self) {
+        let sessions = &self.sessions;
+        self.owners.retain(|id, _| sessions.contains_key(id));
+        self.transfers.retain(|id, _| sessions.contains_key(id));
+        self.encoding.retain(|id, _| sessions.contains_key(id));
+        self.recovery_origins
+            .retain(|id, _| sessions.contains_key(id));
+        let owners = &self.owners;
+        self.window_active.retain(|window, id| {
+            sessions.contains_key(id) && owners.get(id).map_or("main", String::as_str) == window
+        });
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|id| !sessions.contains_key(id))
+        {
+            self.active = None;
+        }
+    }
+
+    pub fn ensure_not_writing(&self, id: &str) -> Result<(), String> {
+        if self.pending_writes.contains_key(id) {
+            return Err("This document is still writing to disk. Try again.".into());
+        }
+        Ok(())
+    }
+
+    pub fn check_workspace_write(&self, path: &Path) -> Result<(), String> {
+        if self.pending_writes.values().any(|destination| {
+            destination.starts_with(path)
+                || destination
+                    .ancestors()
+                    .any(|ancestor| same_file::is_same_file(ancestor, path).unwrap_or(false))
+        }) {
+            return Err("An affected file is still writing to disk. Try again.".into());
+        }
+        Ok(())
+    }
+
+    pub fn reserve_write(&mut self, id: &str, path: &Path, allow_own: bool) -> Result<(), String> {
+        if self.closing.contains(self.owner(id)) {
+            return Err("This window is closing.".into());
+        }
+        self.ensure_not_writing(id)?;
+        self.check_destination(if allow_own { id } else { "" }, path)?;
+        self.pending_writes
+            .insert(id.into(), Self::destination(path)?);
+        Ok(())
+    }
+
+    pub fn release_write(&mut self, id: &str) {
+        self.pending_writes.remove(id);
+    }
+
     pub fn close(&mut self, id: &str) -> Result<(), String> {
         self.id(Some(id))?;
         self.sessions.remove(id);
@@ -541,6 +612,24 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_save_reserves_its_document_and_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.md");
+        let mut registry = Registry::default();
+        let first = registry.new_document();
+        let second = registry.new_document();
+        registry.reserve_write(&first, &path, true).unwrap();
+        assert!(registry.ensure_not_writing(&first).is_err());
+        assert!(registry.ensure_not_writing(&second).is_ok());
+        assert!(registry.check_destination(&second, &path).is_err());
+        assert!(registry.check_workspace_write(dir.path()).is_err());
+        assert!(registry.begin_close("main").is_err());
+        registry.release_write(&first);
+        assert!(registry.check_destination(&second, &path).is_ok());
+        assert!(registry.begin_close("main").is_ok());
+    }
+
     #[test]
     fn workspace_prefix_alone_does_not_grant_application_access() {
         assert!(ensure_window("workspace-forged-label").is_err());

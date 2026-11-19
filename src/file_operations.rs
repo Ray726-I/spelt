@@ -32,33 +32,92 @@ struct Parent {
 fn error(error: impl std::fmt::Display) -> String {
     format!("Could not change the file: {error}")
 }
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
+#[cfg(windows)]
+fn open_entry(path: &Path, share_mode: u32) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(share_mode)
+        .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)
+}
+
+#[cfg(windows)]
+fn redirects(file: &fs::File) -> std::io::Result<bool> {
+    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    #[repr(C)]
+    struct AttributeTag {
+        attributes: u32,
+        tag: u32,
     }
-    #[cfg(not(windows))]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandleEx(
+            handle: std::os::windows::io::RawHandle,
+            class: i32,
+            output: *mut AttributeTag,
+            size: u32,
+        ) -> i32;
+    }
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    let mut info = AttributeTag {
+        attributes: 0,
+        tag: 0,
+    };
+    // SAFETY: the handle stays open and info is writable for the given size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ATTRIBUTE_TAG_INFO,
+            &mut info,
+            std::mem::size_of::<AttributeTag>() as u32,
+        )
+    } == 0
     {
-        metadata.file_type().is_symlink()
+        return Err(std::io::Error::last_os_error());
+    }
+    // Symlinks and junctions redirect path lookup. Cloud Files placeholders
+    // are reparse points too, but do not redirect lookup to another path.
+    Ok(info.tag & NAME_SURROGATE != 0)
+}
+
+#[cfg(windows)]
+fn path_redirects(path: &Path) -> std::io::Result<bool> {
+    match open_entry(path, 0x1 | 0x2 | 0x4) {
+        Ok(file) => redirects(&file),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(failure) => Err(failure),
     }
 }
+
 #[cfg(windows)]
 fn locked_directory(path: &Path) -> Result<fs::File, String> {
-    use std::os::windows::fs::OpenOptionsExt;
     // Denying delete sharing keeps every opened ancestor stable until the
     // operation returns. OPEN_REPARSE_POINT inspects junctions themselves.
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0x1 | 0x2)
-        .custom_flags(0x02000000 | 0x00200000)
-        .open(path)
-        .map_err(error)?;
-    let metadata = file.metadata().map_err(error)?;
-    if linked(&metadata) || !metadata.is_dir() {
+    let file = open_entry(path, 0x1 | 0x2).map_err(error)?;
+    if redirects(&file).map_err(error)? || !file.metadata().map_err(error)?.is_dir() {
         return Err("Linked folders cannot be changed through the explorer.".into());
     }
     Ok(file)
+}
+
+#[cfg(windows)]
+pub fn read_windows_file(path: &Path) -> std::io::Result<fs::File> {
+    // Hold the final entry stable between the tag check and opening for data.
+    // Opening for data without OPEN_REPARSE_POINT lets Cloud Files hydrate.
+    let entry = open_entry(path, 0x1 | 0x2)?;
+    if redirects(&entry)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "The file was replaced by a link.",
+        ));
+    }
+    fs::File::open(path)
 }
 impl Scope {
     fn ensure_attached(&self) -> Result<(), String> {
@@ -86,8 +145,13 @@ impl Scope {
         Ok(canonical)
     }
     pub fn new(root: &Path) -> Result<Self, String> {
+        #[cfg(not(windows))]
         let expected = fs::symlink_metadata(root).map_err(error)?;
-        if linked(&expected) {
+        #[cfg(windows)]
+        let linked = path_redirects(root).map_err(error)?;
+        #[cfg(not(windows))]
+        let linked = expected.file_type().is_symlink();
+        if linked {
             return Err("The workspace folder was replaced by a link. Reopen the folder before changing files.".into());
         }
         let canonical = root.canonicalize().map_err(error)?;
@@ -155,21 +219,22 @@ impl Scope {
             }
             #[cfg(windows)]
             guards.push(locked_directory(&parent)?);
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 let metadata = fs::symlink_metadata(&parent).map_err(error)?;
-                if linked(&metadata) || !metadata.is_dir() {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
                     return Err("Linked folders cannot be changed through the explorer.".into());
                 }
             }
         }
         let target = parent.join(&name);
-        if let Ok(metadata) = fs::symlink_metadata(&target) {
-            if linked(&metadata) {
-                return Err(
-                    "Linked files and folders cannot be changed through the explorer.".into(),
-                );
-            }
+        #[cfg(windows)]
+        let linked = path_redirects(&target).map_err(error)?;
+        #[cfg(not(windows))]
+        let linked =
+            fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.file_type().is_symlink());
+        if linked {
+            return Err("Linked files and folders cannot be changed through the explorer.".into());
         }
         Ok(Parent {
             path: target,
@@ -224,16 +289,7 @@ impl Parent {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(0x00200000)
-                .open(&self.path)
-                .map_err(error)?;
-            if linked(&file.metadata().map_err(error)?) {
-                return Err("Linked files cannot be duplicated.".into());
-            }
-            Ok(file)
+            read_windows_file(&self.path).map_err(error)
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -273,8 +329,22 @@ impl Parent {
     }
 }
 #[cfg(unix)]
+fn rename_anchored(from: &Parent, to: &Parent) -> std::io::Result<()> {
+    rustix::fs::renameat_with(
+        &from.directory,
+        &from.name,
+        &to.directory,
+        &to.name,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from)
+}
+
+#[cfg(unix)]
 fn move_no_replace(from: &Parent, to: &Parent) -> Result<(), String> {
-    rustix::fs::renameat_with(&from.directory, &from.name, &to.directory, &to.name, rustix::fs::RenameFlags::NOREPLACE).map_err(|e| format!("Could not move without replacing another item (cross-filesystem moves are not supported): {e}"))
+    rename_anchored(from, to).map_err(|failure| {
+        format!("Could not move without replacing another item (cross-filesystem moves are not supported): {failure}")
+    })
 }
 #[cfg(windows)]
 fn move_no_replace(from: &Parent, to: &Parent) -> Result<(), String> {
@@ -305,7 +375,8 @@ fn move_exclusive(from: &Parent, to: &Parent) -> Result<(), String> {
     };
     let from_name = from.path.file_name().unwrap_or_default();
     let to_name = to.path.file_name().unwrap_or_default();
-    if from.path.parent() != to.path.parent()
+    if !same_file::is_same_file(from.path.parent().unwrap(), to.path.parent().unwrap())
+        .unwrap_or(false)
         || from_name == to_name
         || from_name.to_string_lossy().to_lowercase() != to_name.to_string_lossy().to_lowercase()
         || !same_file::is_same_file(&from.path, &to.path).unwrap_or(false)
@@ -350,30 +421,24 @@ fn move_exclusive(from: &Parent, to: &Parent) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn trash_unix(source: &Parent, trash_root: &Path, record_location: bool) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(trash_root)
-        .map_err(error)?;
-    let scope = Scope::new(trash_root)?;
-    let files_path = if record_location {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn trash_at(
+    source: &Parent,
+    scope: &Scope,
+    restore_location: Option<&Path>,
+) -> std::io::Result<()> {
+    use std::io::Error;
+    let trash_root = &scope.root;
+    let files_path = if restore_location.is_some() {
+        for name in ["files", "info"] {
+            let directory =
+                open_trash_child(&scope.directory, name, Some(rustix::fs::Mode::RWXU), false)?;
+            check_private_trash(&directory)?;
+        }
         trash_root.join("files")
     } else {
         trash_root.to_path_buf()
     };
-    if record_location {
-        for name in ["files", "info"] {
-            let directory = scope.parent(&trash_root.join(name))?;
-            match directory.mkdir() {
-                Ok(()) => (),
-                Err(_) if directory.path.is_dir() => (),
-                Err(failure) => return Err(failure),
-            }
-        }
-    }
     let nonce = crate::workspace::fresh_id();
     let original_name = source.name.to_string_lossy();
     let name = if original_name.len() <= 180 {
@@ -381,12 +446,16 @@ fn trash_unix(source: &Parent, trash_root: &Path, record_location: bool) -> Resu
     } else {
         nonce
     };
-    let target = scope.parent(&files_path.join(&name))?;
-    let info = if record_location {
-        let info = scope.parent(&trash_root.join("info").join(format!("{name}.trashinfo")))?;
-        let mut file = info.create()?;
+    let target = scope
+        .parent(&files_path.join(&name))
+        .map_err(Error::other)?;
+    let info = if let Some(restore_location) = restore_location {
+        let info = scope
+            .parent(&trash_root.join("info").join(format!("{name}.trashinfo")))
+            .map_err(Error::other)?;
+        let mut file = info.create().map_err(Error::other)?;
         let location = percent_encoding::percent_encode(
-            source.path.as_os_str().as_encoded_bytes(),
+            restore_location.as_os_str().as_encoded_bytes(),
             percent_encoding::NON_ALPHANUMERIC,
         );
         let date = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
@@ -396,14 +465,14 @@ fn trash_unix(source: &Parent, trash_root: &Path, record_location: bool) -> Resu
             .and_then(|_| file.sync_all())
         {
             info.remove_created_file();
-            return Err(error(failure));
+            return Err(failure);
         }
         info.sync();
         Some(info)
     } else {
         None
     };
-    if let Err(failure) = move_exclusive(source, &target) {
+    if let Err(failure) = rename_anchored(source, &target) {
         if let Some(info) = info {
             info.remove_created_file();
             info.sync();
@@ -414,22 +483,213 @@ fn trash_unix(source: &Parent, trash_root: &Path, record_location: bool) -> Resu
     target.sync();
     Ok(())
 }
-fn trash_scoped(source: &Parent) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|value| Path::new(value).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })
-            .ok_or("The system trash directory is unavailable.")?;
-        trash_unix(source, &data.join("Trash"), true)
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_trash_child(
+    parent: &fs::File,
+    name: &str,
+    create_mode: Option<rustix::fs::Mode>,
+    search_only: bool,
+) -> std::io::Result<fs::File> {
+    use rustix::fs::{mkdirat, openat, Mode, OFlags};
+    if let Some(mode) = create_mode {
+        match mkdirat(parent, name, mode) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+            Err(failure) => return Err(failure.into()),
+        }
     }
+    let mut flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    if search_only {
+        #[cfg(target_os = "linux")]
+        flags.insert(OFlags::PATH);
+        #[cfg(target_os = "macos")]
+        flags.insert(OFlags::from_bits_retain(libc::O_SEARCH as u32));
+    }
+    openat(parent, name, flags, Mode::empty())
+        .map(fs::File::from)
+        .map_err(std::io::Error::from)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn trash_uid() -> u32 {
+    // SAFETY: geteuid has no arguments and returns this process's effective UID.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_private_trash(directory: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = directory.metadata()?;
+    if metadata.uid() != trash_uid() || metadata.mode() & 0o022 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The trash directory is not controlled by the current user.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn trash_home(
+    source: &Parent,
+    trash_root: &Path,
+    restore_location: Option<&Path>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(trash_root)?;
+    let scope = Scope::new(trash_root).map_err(std::io::Error::other)?;
+    check_private_trash(&scope.directory)?;
+    trash_at(source, &scope, restore_location)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn volume_scope(source: &Parent) -> Result<Scope, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut path = source
+        .path
+        .parent()
+        .ok_or("The source has no parent directory.")?;
+    let mut directory = source.directory.try_clone().map_err(error)?;
+    let held =
+        same_file::Handle::from_file(directory.try_clone().map_err(error)?).map_err(error)?;
+    if held != same_file::Handle::from_path(path).map_err(error)? {
+        return Err("The folder moved while selecting a trash directory.".into());
+    }
+    let device = directory.metadata().map_err(error)?.dev();
+    #[cfg(target_os = "linux")]
+    let mount = mount_id(&directory);
+    while let Some(parent_path) = path.parent() {
+        let parent = open_trash_child(&directory, "..", None, true).map_err(error)?;
+        if parent.metadata().map_err(error)?.dev() != device {
+            break;
+        }
+        #[cfg(target_os = "linux")]
+        if mount.is_some() && mount != mount_id(&parent) {
+            break;
+        }
+        directory = parent;
+        path = parent_path;
+    }
+    Ok(Scope {
+        root: path.to_path_buf(),
+        alias: path.to_path_buf(),
+        directory,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id(directory: &fs::File) -> Option<u64> {
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    let stat = statx(directory, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok()?;
+    StatxFlags::from_bits_truncate(stat.stx_mask)
+        .contains(StatxFlags::MNT_ID)
+        .then_some(stat.stx_mnt_id)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn shared_trash(
+    volume: &Scope,
+    directory: &str,
+    create_mode: Option<rustix::fs::Mode>,
+    uid: &str,
+) -> std::io::Result<Scope> {
+    use std::os::unix::fs::MetadataExt;
+    let shared = open_trash_child(&volume.directory, directory, create_mode, true)?;
+    if shared.metadata()?.mode() & 0o1000 == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The shared trash directory is missing its sticky bit.",
+        ));
+    }
+    private_trash(&shared, &volume.root.join(directory), uid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn private_trash(parent: &fs::File, path: &Path, name: &str) -> std::io::Result<Scope> {
+    use std::os::unix::fs::MetadataExt;
+    let directory = open_trash_child(parent, name, Some(rustix::fs::Mode::RWXU), false)?;
+    check_private_trash(&directory)?;
+    if directory.metadata()?.mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The volume trash directory is accessible to other users.",
+        ));
+    }
+    let root = path.join(name);
+    Ok(Scope {
+        alias: root.clone(),
+        root,
+        directory,
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn trash_volume(source: &Parent, volume: &Scope) -> Result<(), String> {
+    let uid = trash_uid().to_string();
+    #[cfg(target_os = "linux")]
+    let (scope, restore_location) = (
+        shared_trash(volume, ".Trash", None, &uid)
+            .or_else(|_| private_trash(&volume.directory, &volume.root, &format!(".Trash-{uid}")))
+            .map_err(error)?,
+        Some(source.path.strip_prefix(&volume.root).map_err(error)?),
+    );
     #[cfg(target_os = "macos")]
+    let (scope, restore_location) = (
+        shared_trash(
+            volume,
+            ".Trashes",
+            Some(rustix::fs::Mode::from_raw_mode(0o1333)),
+            &uid,
+        )
+        .map_err(error)?,
+        None,
+    );
+    trash_at(source, &scope, restore_location).map_err(error)
+}
+
+fn trash_scoped(source: &Parent) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let home = std::env::var_os("HOME").ok_or("The system trash directory is unavailable.")?;
-        trash_unix(source, &PathBuf::from(home).join(".Trash"), false)
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "linux")]
+        let (home, location) = (
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|value| Path::new(value).is_absolute())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+                })
+                .map(|data| data.join("Trash")),
+            Some(source.path.as_path()),
+        );
+        #[cfg(target_os = "macos")]
+        let (home, location) = (
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".Trash")),
+            None,
+        );
+        let Some(home) = home else {
+            return trash_volume(source, &volume_scope(source)?);
+        };
+        let source_device = source.directory.metadata().map_err(error)?.dev();
+        // The home trash can be inaccessible or absent. Check its nearest
+        // existing ancestor to choose the volume trash before creating it.
+        if home
+            .ancestors()
+            .find_map(|ancestor| fs::metadata(ancestor).ok())
+            .is_some_and(|metadata| metadata.dev() != source_device)
+        {
+            return trash_volume(source, &volume_scope(source)?);
+        }
+        match trash_home(source, &home, location) {
+            Ok(()) => Ok(()),
+            Err(failure) if failure.raw_os_error() == Some(libc::EXDEV) => {
+                trash_volume(source, &volume_scope(source)?)
+            }
+            Err(failure) => Err(error(failure)),
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -495,7 +755,11 @@ impl Scope {
                 if target.path == source.path {
                     return Ok(outcome);
                 }
-                if outcome.directory && target.path.starts_with(&source.path) {
+                if outcome.directory
+                    && target.path.ancestors().skip(1).any(|ancestor| {
+                        same_file::is_same_file(ancestor, &source.path).unwrap_or(false)
+                    })
+                {
                     return Err("A folder cannot be moved into itself.".into());
                 }
                 move_exclusive(&source, &target)?;
@@ -550,6 +814,20 @@ mod tests {
         perform(root.path(), "new-folder", &a, None, None).unwrap();
         std::fs::write(a.join("one.md"), "one").unwrap();
         assert!(perform(root.path(), "move", &a, Some(&a.join("child")), None).is_err());
+        let case_alias = root.path().join("NOTES");
+        if case_alias.is_dir() {
+            let result = perform(
+                root.path(),
+                "move",
+                &a,
+                Some(&case_alias.join("child")),
+                None,
+            );
+            assert_eq!(
+                result.err().as_deref(),
+                Some("A folder cannot be moved into itself.")
+            );
+        }
         let b = root.path().join("renamed");
         perform(root.path(), "move", &a, Some(&b), None).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("one.md")).unwrap(), "one");
@@ -644,9 +922,33 @@ mod tests {
         .is_err());
         assert!(!outside.path().join("bad.md").exists());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_symlinks_cannot_redirect_workspace_operations() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = root.path().join("alias");
+        if let Err(failure) = std::os::windows::fs::symlink_dir(outside.path(), &link) {
+            if failure.raw_os_error() == Some(1314) {
+                return; // The Windows runner lacks the symlink privilege.
+            }
+            panic!("{failure}");
+        }
+        assert!(path_redirects(&link).unwrap());
+        assert!(perform(
+            root.path(),
+            "new-file",
+            &link.join("outside.md"),
+            None,
+            None
+        )
+        .is_err());
+        assert!(!outside.path().join("outside.md").exists());
+    }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod trash_tests {
     use super::*;
     #[test]
@@ -663,7 +965,7 @@ mod trash_tests {
         fs::write(external.path().join("a.md"), "external").unwrap();
         fs::rename(&dir, root.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(external.path(), &dir).unwrap();
-        trash_unix(&source, trash.path(), true).unwrap();
+        trash_home(&source, trash.path(), Some(&source.path)).unwrap();
         assert_eq!(
             fs::read_to_string(external.path().join("a.md")).unwrap(),
             "external"
@@ -689,5 +991,68 @@ mod trash_tests {
             )
             .to_string()
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn different_mount_uses_a_volume_relative_restore_location() {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(root) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let scope = Scope::new(root.path()).unwrap();
+        let path = root.path().join("note #1.md");
+        fs::write(&path, "original").unwrap();
+        let source = scope.parent(&path).unwrap();
+        let home_directory = fs::File::open(home.path()).unwrap();
+        if source.directory.metadata().unwrap().dev() == home_directory.metadata().unwrap().dev()
+            && mount_id(&source.directory) == mount_id(&home_directory)
+        {
+            return;
+        }
+        let failure = trash_home(&source, home.path(), Some(&source.path)).unwrap_err();
+        assert_eq!(failure.raw_os_error(), Some(libc::EXDEV));
+        assert!(path.exists());
+        assert_eq!(fs::read_dir(home.path().join("info")).unwrap().count(), 0);
+        assert_eq!(volume_scope(&source).unwrap().root, Path::new("/dev/shm"));
+
+        // Stage a private volume root so this test never creates trash entries
+        // in the real shared mount root.
+        trash_volume(&source, &scope).unwrap();
+        assert!(!path.exists());
+        let trash = root.path().join(format!(".Trash-{}", trash_uid()));
+        let file = fs::read_dir(trash.join("files"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), "original");
+        let info = fs::read_dir(trash.join("info"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let info = fs::read_to_string(info.path()).unwrap();
+        assert!(info.contains("\nPath=note%20%231%2Emd\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symlink_at_volume_trash_location_preserves_source_and_outside_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let scope = Scope::new(root.path()).unwrap();
+        let path = root.path().join("note.md");
+        fs::write(&path, "original").unwrap();
+        let source = scope.parent(&path).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path(),
+            root.path().join(format!(".Trash-{}", trash_uid())),
+        )
+        .unwrap();
+        assert!(trash_volume(&source, &scope).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 }

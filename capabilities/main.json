@@ -22,6 +22,7 @@
       "allow-reveal-path",
       "allow-rename-document",
       "allow-duplicate-document",
+      "allow-document-disk-version",
       "allow-prepare-html-export",
       "allow-export-html",
       "allow-search-folder",

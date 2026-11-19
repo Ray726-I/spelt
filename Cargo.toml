@@ -39,6 +39,7 @@ tauri-plugin-dialog = { version = "2", default-features = false, features = ["xd
 tauri-plugin-dialog = "2"
 
 [target."cfg(unix)".dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]

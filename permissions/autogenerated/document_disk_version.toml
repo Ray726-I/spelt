@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-document-disk-version"
+description = "Enables the document_disk_version command without any pre-configured scope."
+commands.allow = ["document_disk_version"]
+
+[[permission]]
+identifier = "deny-document-disk-version"
+description = "Denies the document_disk_version command without any pre-configured scope."
+commands.deny = ["document_disk_version"]

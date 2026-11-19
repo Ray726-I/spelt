@@ -75,6 +75,18 @@ struct AppState {
     window_shown: Mutex<std::collections::HashSet<String>>,
 }
 
+impl AppState {
+    fn document_registry(&self) -> std::sync::MutexGuard<'_, workspace::Registry> {
+        self.documents.lock().unwrap_or_else(|poisoned| {
+            let mut registry = poisoned.into_inner();
+            registry.repair_after_panic();
+            self.documents.clear_poison();
+            eprintln!("Recovered the document registry after a command panic.");
+            registry
+        })
+    }
+}
+
 /// A Linux touchpad pinch update forwarded to the expanded viewer.
 ///
 /// WebKitGTK owns trackpad pinch at the widget level and does not expose it to
@@ -241,7 +253,7 @@ fn cleanup_workspace(state: &AppState, label: &str) {
     state.window_shown.lock().unwrap().remove(label);
     state.window_ready.lock().unwrap().remove(label);
     let mut transfers = state.window_transfers.lock().unwrap();
-    let mut registry = state.documents.lock().unwrap();
+    let mut registry = state.document_registry();
     transfers.retain(|destination, transfer| {
         if destination == label || transfer.source == label {
             registry.rollback_transfer(&transfer.document_id);
@@ -295,9 +307,7 @@ fn new_window(
         }
         let token = workspace::fresh_id();
         state
-            .documents
-            .lock()
-            .unwrap()
+            .document_registry()
             .begin_transfer(webview.label(), &label, id, &token)?;
         state.window_transfers.lock().unwrap().insert(
             label.clone(),
@@ -371,9 +381,7 @@ fn new_window(
             let mut transfers = state.window_transfers.lock().unwrap();
             if let Some(transfer) = transfers.remove(&label) {
                 state
-                    .documents
-                    .lock()
-                    .unwrap()
+                    .document_registry()
                     .rollback_transfer(&transfer.document_id);
                 drop(transfers);
                 cleanup_workspace(&state, &label);
@@ -384,7 +392,7 @@ fn new_window(
                 );
             }
             // An acknowledgement committed just before the timeout fired.
-            if state.documents.lock().unwrap().owner(document_id) != label {
+            if state.document_registry().owner(document_id) != label {
                 drop(transfers);
                 cleanup_workspace(&state, &label);
                 let _ = window.destroy();
@@ -413,9 +421,7 @@ fn finish_window_transfer(
         return Err("Invalid window transfer acknowledgement".into());
     }
     state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .finish_transfer(webview.label(), &document_id, &token)?;
     let transfer = transfers.remove(webview.label()).unwrap();
     let _ = transfer.completion.send(());
@@ -710,7 +716,7 @@ fn open_document(
     }
     let background = background.unwrap_or_default();
     if let Ok(path) = Path::new(&path).canonicalize() {
-        let registry = state.documents.lock().unwrap();
+        let registry = state.document_registry();
         if let Some((id, _)) = registry
             .sessions
             .iter()
@@ -732,7 +738,7 @@ fn open_document(
             }
         }
     }
-    let (_, data) = state.documents.lock().unwrap().open_for(
+    let (_, data) = state.document_registry().open_for(
         webview.label(),
         Path::new(&path),
         reuse_existing.unwrap_or(true),
@@ -809,7 +815,20 @@ fn file_operation(
         .get(webview.label())
         .map(|(_, scope)| scope.clone())
         .ok_or("Open a workspace folder first.")?;
-    let mut registry = state.documents.lock().unwrap();
+    let mut registry = state.document_registry();
+    if let Ok(target) = workspace::Registry::destination(Path::new(&path)) {
+        registry.check_workspace_write(&target)?;
+        if action == "duplicate" {
+            if let Some(parent) = target.parent() {
+                registry.check_workspace_write(parent)?;
+            }
+        }
+    }
+    if let Some(target) = destination.as_deref() {
+        if let Ok(target) = workspace::Registry::destination(Path::new(target)) {
+            registry.check_workspace_write(&target)?;
+        }
+    }
     if ["move", "rename", "trash"].contains(&action.as_str()) {
         let source = folder.validated_source(Path::new(&path))?;
         for (id, document) in &registry.sessions {
@@ -821,6 +840,7 @@ fn file_operation(
                         .any(|ancestor| same_file::is_same_file(ancestor, &source).unwrap_or(false))
             }) {
                 registry.id_for(webview.label(), Some(id), true).map_err(|_| "An affected file belongs to another window or is moving. Close or move its tab first.")?;
+                registry.ensure_not_writing(id)?;
             }
         }
     }
@@ -954,6 +974,21 @@ mod source_edit_tests {
     use super::*;
 
     #[test]
+    fn poisoned_document_registry_can_be_reused() {
+        let state = AppState::default();
+        let id = state.documents.lock().unwrap().new_document();
+        let result = std::panic::catch_unwind(|| {
+            let mut registry = state.documents.lock().unwrap();
+            registry.active = Some("stale".into());
+            panic!("unexpected command failure");
+        });
+        assert!(result.is_err());
+        assert!(state.document_registry().active.is_none());
+        assert!(state.document_registry().get(Some(&id)).is_ok());
+        assert!(!state.documents.is_poisoned());
+    }
+
+    #[test]
     fn checking_one_box_keeps_all_list_text() {
         let original = "# Tasks\n\n- [x] Tables, task lists, and footnotes\n- [x] Code with syntax highlighting\n- [ ] Your next idea\n";
         let updated = set_task_checked_text(original, 2, true);
@@ -971,11 +1006,7 @@ fn new_document(
 ) -> Result<NewDocument, String> {
     renderer::ensure_main(webview.label())?;
     Ok(NewDocument {
-        document_id: state
-            .documents
-            .lock()
-            .unwrap()
-            .new_document_for(webview.label()),
+        document_id: state.document_registry().new_document_for(webview.label()),
         revision: 0,
     })
 }
@@ -1003,7 +1034,7 @@ fn activate_document(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let mut registry = state.documents.lock().unwrap();
+    let mut registry = state.document_registry();
     registry.activate_for(webview.label(), &document_id)?;
     Ok(())
 }
@@ -1014,8 +1045,9 @@ fn close_document(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let mut registry = state.documents.lock().unwrap();
+    let mut registry = state.document_registry();
     registry.id_for(webview.label(), Some(&document_id), true)?;
+    registry.ensure_not_writing(&document_id)?;
     registry.close(&document_id)
 }
 #[tauri::command(async)]
@@ -1029,11 +1061,14 @@ fn recovery_write(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<u64, String> {
     renderer::ensure_main(webview.label())?;
-    // Keep the registry locked through durability: close/save cannot invalidate
-    // the native baseline while a snapshot is being captured.
-    let registry = state.documents.lock().unwrap();
-    registry.id_for(webview.label(), Some(&document_id), true)?;
-    let baseline = registry.recovery_metadata(&document_id)?;
+    // Recovery operations serialize through the store. Acquire it before
+    // reading the registry so saved/discard cannot pass this snapshot.
+    let mut store = recovery_store(&state, &app)?;
+    let baseline = {
+        let registry = state.document_registry();
+        registry.id_for(webview.label(), Some(&document_id), true)?;
+        registry.recovery_metadata(&document_id)?
+    };
     let record = recovery::Record {
         document_id,
         revision,
@@ -1048,10 +1083,7 @@ fn recovery_write(
             .unwrap_or_default()
             .as_millis() as u64,
     };
-    recovery_store(&state, &app)?
-        .as_mut()
-        .unwrap()
-        .write(record)?;
+    store.as_mut().unwrap().write(record)?;
     Ok(revision)
 }
 #[derive(Serialize)]
@@ -1071,7 +1103,7 @@ fn recovery_list(
 ) -> Result<Vec<RecoverySummary>, String> {
     renderer::ensure_main(webview.label())?;
     let records = recovery_store(&state, &app)?.as_mut().unwrap().list()?;
-    let registry = state.documents.lock().unwrap();
+    let registry = state.document_registry();
     Ok(records
         .into_iter()
         .filter(|r| !registry.sessions.contains_key(&r.document_id))
@@ -1111,48 +1143,62 @@ struct Recovered {
 #[tauri::command(async)]
 fn recovery_restore(
     document_id: String,
+    preview: Option<bool>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Recovered, String> {
     renderer::ensure_main(webview.label())?;
-    let record = recovery_store(&state, &app)?
-        .as_ref()
-        .unwrap()
-        .restore(&document_id)?;
-    let mut registry = state.documents.lock().unwrap();
-    if registry.sessions.contains_key(&document_id) {
-        return Err("This recovery document is already open.".into());
-    }
-    let matched = record
+    let store = recovery_store(&state, &app)?;
+    let record = store.as_ref().unwrap().restore(&document_id)?;
+    let original = record
         .original_path
         .as_ref()
         .and_then(|path| document::load(Path::new(path)).ok())
-        .filter(|(d, _)| Some(&d.fingerprint) == record.baseline_fingerprint.as_ref())
-        .filter(|(d, _)| registry.check_destination(&document_id, &d.path).is_ok());
-    let (original, path, saved, writable) = match matched {
+        .filter(|(d, _)| Some(&d.fingerprint) == record.baseline_fingerprint.as_ref());
+    let mut registry = state.document_registry();
+    if registry.sessions.contains_key(&document_id) {
+        return Err("This recovery document is already open.".into());
+    }
+    let original =
+        original.filter(|(d, _)| registry.check_destination(&document_id, &d.path).is_ok());
+    let (original, path, saved, writable, line_ending) = match original {
         Some((mut original, data)) => {
             original.bom = record.bom;
             original.crlf = record.crlf;
-            (Some(original), Some(data.path), data.content, data.writable)
+            (
+                Some(original),
+                Some(data.path),
+                data.content,
+                data.writable,
+                data.line_ending,
+            )
         }
-        None => (None, None, String::new(), true),
-    };
-    registry
-        .encoding
-        .insert(document_id.clone(), (record.bom, record.crlf));
-    registry.recovery_origins.insert(
-        document_id.clone(),
-        (
-            record.original_path.clone(),
-            record.baseline_fingerprint.clone(),
+        None => (
+            None,
+            None,
+            String::new(),
+            true,
+            if record.crlf { "CRLF" } else { "LF" },
         ),
-    );
-    registry.sessions.insert(document_id.clone(), original);
-    registry
-        .owners
-        .insert(document_id.clone(), webview.label().into());
-    registry.activate_for(webview.label(), &document_id)?;
+    };
+    if preview != Some(true) {
+        registry
+            .encoding
+            .insert(document_id.clone(), (record.bom, record.crlf));
+        registry.recovery_origins.insert(
+            document_id.clone(),
+            (
+                record.original_path.clone(),
+                record.baseline_fingerprint.clone(),
+            ),
+        );
+        registry.sessions.insert(document_id.clone(), original);
+        registry
+            .owners
+            .insert(document_id.clone(), webview.label().into());
+        registry.activate_for(webview.label(), &document_id)?;
+    }
     Ok(Recovered {
         document_id,
         revision: record.revision,
@@ -1161,7 +1207,7 @@ fn recovery_restore(
         name: record.name,
         content: record.content,
         saved,
-        line_ending: if record.crlf { "CRLF" } else { "LF" },
+        line_ending,
         writable,
         dirty: true,
     })
@@ -1174,14 +1220,15 @@ fn recovery_discard(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let registry = state.documents.lock().unwrap();
-    if registry.sessions.contains_key(&document_id) {
+    let mut store = recovery_store(&state, &app)?;
+    if state
+        .document_registry()
+        .sessions
+        .contains_key(&document_id)
+    {
         return Err("Close this document before discarding its recovery.".into());
     }
-    recovery_store(&state, &app)?
-        .as_mut()
-        .unwrap()
-        .discard(&document_id)
+    store.as_mut().unwrap().discard(&document_id)
 }
 #[tauri::command(async)]
 fn recovery_saved(
@@ -1192,12 +1239,11 @@ fn recovery_saved(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let registry = state.documents.lock().unwrap();
-    registry.id_for(webview.label(), Some(&document_id), true)?;
-    recovery_store(&state, &app)?
-        .as_mut()
-        .unwrap()
-        .saved(&document_id, revision)
+    let mut store = recovery_store(&state, &app)?;
+    state
+        .document_registry()
+        .id_for(webview.label(), Some(&document_id), true)?;
+    store.as_mut().unwrap().saved(&document_id, revision)
 }
 
 #[derive(Serialize)]
@@ -1213,6 +1259,7 @@ struct Saved {
     document_id: String,
     path: String,
     name: String,
+    line_ending: &'static str,
 }
 
 #[derive(Serialize)]
@@ -1259,16 +1306,11 @@ fn save_document(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<Saved>, CommandError> {
     renderer::ensure_main(webview.label()).map_err(CommandError::from)?;
-    let id =
-        state
-            .documents
-            .lock()
-            .unwrap()
-            .id_for(webview.label(), document_id.as_deref(), true)?;
+    let id = state
+        .document_registry()
+        .id_for(webview.label(), document_id.as_deref(), true)?;
     let original = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), Some(&id))?;
     let current_path = original.as_ref().map(|document| document.path.clone());
     let path = match (save_as, current_path.as_ref()) {
@@ -1291,20 +1333,28 @@ fn save_document(
             }
         }
     };
-    let mut registry = state.documents.lock().unwrap();
-    registry.id_for(webview.label(), Some(&id), true)?;
-    registry.check_destination(&id, &path)?;
-    let current = registry.sessions.get(&id).unwrap();
-    if current.as_ref().map(|d| (&d.path, &d.fingerprint))
-        != original.as_ref().map(|d| (&d.path, &d.fingerprint))
-    {
-        return Err("The document changed while saving. Try again.".into());
-    }
-    let saved = registry
-        .save(&id, &path, &content, force)
+    let path = document::save_destination(&path, original.as_ref())?;
+    let encoding = {
+        let mut registry = state.document_registry();
+        registry.id_for(webview.label(), Some(&id), true)?;
+        let current = registry.get(Some(&id))?;
+        if current.as_ref().map(|d| (&d.path, &d.fingerprint))
+            != original.as_ref().map(|d| (&d.path, &d.fingerprint))
+        {
+            return Err("The document changed while saving. Try again.".into());
+        }
+        registry.reserve_write(&id, &path, true)?;
+        registry.encoding.get(&id).copied()
+    };
+    let reservation = DocumentWrite {
+        state: state.inner(),
+        id: &id,
+    };
+    let saved = document::save_to_destination(path, &content, original.as_ref(), force, encoding)
         .map_err(CommandError::from)?;
     let payload = Saved {
         document_id: id.clone(),
+        line_ending: saved.line_ending,
         path: saved.path.to_string_lossy().into(),
         name: saved
             .path
@@ -1313,8 +1363,26 @@ fn save_document(
             .to_string_lossy()
             .into(),
     };
-    registry.sessions.insert(id, Some(saved));
+    {
+        let mut registry = state.document_registry();
+        registry.id_for(webview.label(), Some(&id), true)?;
+        registry.sessions.insert(id.clone(), Some(saved));
+    }
+    drop(reservation);
     Ok(Some(payload))
+}
+
+/// Release the destination after publishing the new baseline, including
+/// error paths that return before the filesystem write completes.
+struct DocumentWrite<'a> {
+    state: &'a AppState,
+    id: &'a str,
+}
+
+impl Drop for DocumentWrite<'_> {
+    fn drop(&mut self) {
+        self.state.document_registry().release_write(self.id);
+    }
 }
 
 /// Resolve the active document's folder for an image write. An unsaved
@@ -1325,16 +1393,11 @@ fn image_directory(
     document_id: Option<String>,
 ) -> Result<PathBuf, CommandError> {
     renderer::ensure_main(webview.label()).map_err(CommandError::from)?;
-    let id =
-        state
-            .documents
-            .lock()
-            .unwrap()
-            .id_for(webview.label(), document_id.as_deref(), true)?;
+    let id = state
+        .document_registry()
+        .id_for(webview.label(), document_id.as_deref(), true)?;
     let document = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), Some(&id))?;
     let document = document.ok_or("Save the document before adding images.")?;
     document
@@ -1393,9 +1456,7 @@ async fn render_markdown(
     renderer::ensure_main(webview.label())?;
     let state = Arc::clone(&state);
     let path = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .map(|d| d.path);
     // Comrak, syntect, ammonia, and base64 encoding are all synchronous; keep
@@ -1519,9 +1580,7 @@ fn document_changed(
 ) -> Result<bool, String> {
     renderer::ensure_main(webview.label())?;
     Ok(state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .as_ref()
         .is_some_and(document::changed))
@@ -1588,7 +1647,7 @@ fn close_window(
     // destruction can erase the only copy of a dirty document.
     let discard_recovery = discard_recovery.filter(|items| !items.is_empty());
     {
-        let mut registry = state.documents.lock().unwrap();
+        let mut registry = state.document_registry();
         // Lock ownership against transfers for the whole admit/destroy window.
         registry.begin_close(webview.label())?;
         if let Some(items) = &discard_recovery {
@@ -1614,7 +1673,7 @@ fn close_window(
         }
     };
     if let Err(error) = admission {
-        state.documents.lock().unwrap().end_close(webview.label());
+        state.document_registry().end_close(webview.label());
         return Err(error);
     }
     if let Some(items) = discard_recovery {
@@ -1636,7 +1695,7 @@ fn close_window(
             .lock()
             .unwrap()
             .remove(webview.label());
-        state.documents.lock().unwrap().end_close(webview.label());
+        state.document_registry().end_close(webview.label());
         state
             .quit
             .lock()
@@ -1699,9 +1758,7 @@ fn reveal_document(
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
     let path = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .ok_or("Save the document first.")?
         .path;
@@ -1721,8 +1778,9 @@ fn rename_document(
     if !is_markdown(Path::new(&name)) {
         return Err("Use a Markdown filename (.md, .markdown, .mdown or .mdtxt).".into());
     }
-    let mut registry = state.documents.lock().unwrap();
+    let mut registry = state.document_registry();
     let id = registry.id_for(webview.label(), document_id.as_deref(), true)?;
+    registry.ensure_not_writing(&id)?;
     let original = registry
         .get(Some(&id))?
         .ok_or("Save the document before renaming it.")?;
@@ -1730,6 +1788,7 @@ fn rename_document(
     let renamed = document::rename(&original, &name)?;
     let result = Saved {
         document_id: id.clone(),
+        line_ending: renamed.line_ending,
         path: renamed.path.to_string_lossy().into(),
         name,
     };
@@ -1746,16 +1805,12 @@ fn duplicate_document(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
     renderer::ensure_main(webview.label())?;
-    state
-        .documents
-        .lock()
-        .unwrap()
-        .id_for(webview.label(), document_id.as_deref(), true)?;
-    let original = state
-        .documents
-        .lock()
-        .unwrap()
-        .get_for(webview.label(), document_id.as_deref())?;
+    let (id, original) = {
+        let registry = state.document_registry();
+        let id = registry.id_for(webview.label(), document_id.as_deref(), true)?;
+        let original = registry.get(Some(&id))?;
+        (id, original)
+    };
     let mut dialog = app
         .dialog()
         .file()
@@ -1776,22 +1831,42 @@ fn duplicate_document(
         return Ok(None);
     };
     let path = file.into_path().map_err(|error| error.to_string())?;
-    state
-        .documents
-        .lock()
-        .unwrap()
-        .check_destination("", &path)?;
-    if original
-        .as_ref()
-        .is_some_and(|document| path.canonicalize().ok().as_ref() == Some(&document.path))
-    {
-        return Err("Choose a different destination for the duplicate.".into());
-    }
-    // Destination confirmation belongs to the native save dialog. The original
-    // stays active, with its fingerprint and unsaved buffer intact.
-    let saved = document::save(&path, &content, original.as_ref(), false)
+    let path =
+        document::save_destination(&path, None).map_err(|error| error.message().to_string())?;
+    let (original, encoding) = {
+        let mut registry = state.document_registry();
+        registry.id_for(webview.label(), Some(&id), true)?;
+        let original = registry.get(Some(&id))?;
+        if original
+            .as_ref()
+            .is_some_and(|document| path.canonicalize().ok().as_ref() == Some(&document.path))
+        {
+            return Err("Choose a different destination for the duplicate.".into());
+        }
+        registry.reserve_write(&id, &path, false)?;
+        (original, registry.encoding.get(&id).copied())
+    };
+    let _reservation = DocumentWrite {
+        state: state.inner(),
+        id: &id,
+    };
+    let saved = document::save_to_destination(path, &content, original.as_ref(), false, encoding)
         .map_err(|error| error.message().to_string())?;
     Ok(Some(saved.path.to_string_lossy().into()))
+}
+
+#[tauri::command(async)]
+fn document_disk_version(
+    document_id: String,
+    webview: tauri::Webview,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    renderer::ensure_main(webview.label())?;
+    let document = state
+        .document_registry()
+        .get_for(webview.label(), Some(&document_id))?
+        .ok_or("This document has no file on disk.")?;
+    document::read_disk_version(&document)
 }
 
 /// Return the math/Mermaid jobs for a standalone export without opening a
@@ -1807,9 +1882,7 @@ async fn prepare_html_export(
     renderer::ensure_main(webview.label())?;
     let state = Arc::clone(&state);
     let path = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .map(|document| document.path);
     tauri::async_runtime::spawn_blocking(move || {
@@ -1852,16 +1925,11 @@ async fn export_html(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
     renderer::ensure_main(webview.label())?;
-    let id =
-        state
-            .documents
-            .lock()
-            .unwrap()
-            .id_for(webview.label(), document_id.as_deref(), true)?;
+    let id = state
+        .document_registry()
+        .id_for(webview.label(), document_id.as_deref(), true)?;
     let original = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), Some(&id))?;
     let Some(file) = app
         .dialog()
@@ -1873,7 +1941,7 @@ async fn export_html(
         return Ok(None);
     };
     let path = file.into_path().map_err(|error| error.to_string())?;
-    check_export_destination(&state.documents.lock().unwrap(), &id, &path)?;
+    check_export_destination(&state.document_registry(), &id, &path)?;
     let base = original
         .as_ref()
         .and_then(|document| document.path.parent())
@@ -1896,7 +1964,7 @@ async fn export_html(
     // Rendering can take long enough for another window to open, save, or
     // rename onto this destination. Revalidate and keep the registry lock
     // through the atomic persist so the check cannot race the commit.
-    let registry = state.documents.lock().unwrap();
+    let registry = state.document_registry();
     registry.id_for(webview.label(), Some(&id), true)?;
     // The image base and destination checks were derived from this path. If
     // the document was saved elsewhere or renamed while rendering, require a
@@ -2047,7 +2115,10 @@ fn search_folder_filtered(
         }
         // Match the document loader's BOM/CRLF normalization and JavaScript's
         // UTF-16 offsets so clicking a line opens the right source location.
-        let content = content.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let content = content
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&content)
+            .replace("\r\n", "\n");
         let mut offset = 0;
         let mut fingerprint = None;
         for (index, raw) in content.split_inclusive('\n').enumerate() {
@@ -2089,7 +2160,7 @@ fn search_folder_filtered(
 }
 
 #[tauri::command(async)]
-fn search_folder(
+async fn search_folder(
     query: String,
     include: Option<String>,
     exclude: Option<String>,
@@ -2107,12 +2178,16 @@ fn search_folder(
         .get(webview.label())
         .map(|(path, _)| path.clone())
         .ok_or("Open a folder to search files.")?;
-    search_folder_filtered(
-        &path,
-        &query,
-        include.as_deref().unwrap_or(""),
-        exclude.as_deref().unwrap_or(""),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        search_folder_filtered(
+            &path,
+            &query,
+            include.as_deref().unwrap_or(""),
+            exclude.as_deref().unwrap_or(""),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2139,9 +2214,7 @@ fn resolve_document_link(
 ) -> Result<String, String> {
     renderer::ensure_main(webview.label())?;
     let current = state
-        .documents
-        .lock()
-        .unwrap()
+        .document_registry()
         .get_for(webview.label(), document_id.as_deref())?;
     let base = current
         .as_ref()
@@ -3419,6 +3492,7 @@ fn main() {
             reveal_path,
             rename_document,
             duplicate_document,
+            document_disk_version,
             prepare_html_export,
             export_html,
             search_folder,

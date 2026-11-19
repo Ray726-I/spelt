@@ -1,6 +1,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -16,6 +17,7 @@ pub struct OpenDocument {
     pub fingerprint: String,
     pub crlf: bool,
     pub bom: bool,
+    pub line_ending: &'static str,
     modified: Option<SystemTime>,
     len: u64,
 }
@@ -134,11 +136,28 @@ pub fn load(path: &Path) -> Result<(OpenDocument, Document), String> {
         .canonicalize()
         .map_err(|e| format!("Could not find file: {e}"))?;
     let (bytes, metadata) = read_bytes(&path)?;
-    let text =
-        String::from_utf8(bytes.clone()).map_err(|_| "This file is not UTF-8 text.".to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())?;
+    let fingerprint = fingerprint(text.as_bytes());
     let bom = text.starts_with('\u{feff}');
-    let text = text.trim_start_matches('\u{feff}');
-    let crlf = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
+    let text = without_bom(&text);
+    let mut has_crlf = false;
+    let mut has_lf = false;
+    for (offset, _) in text.match_indices('\n') {
+        if text[..offset].ends_with('\r') {
+            has_crlf = true;
+        } else {
+            has_lf = true;
+        }
+        if has_crlf && has_lf {
+            break;
+        }
+    }
+    let crlf = has_crlf && !has_lf;
+    let line_ending = match (has_crlf, has_lf) {
+        (true, true) => "Mixed",
+        (true, false) => "CRLF",
+        _ => "LF",
+    };
     let document = Document {
         document_id: String::new(),
         revision: 0,
@@ -149,20 +168,33 @@ pub fn load(path: &Path) -> Result<(OpenDocument, Document), String> {
             .into(),
         path: path.to_string_lossy().into(),
         content: text.replace("\r\n", "\n"),
-        line_ending: if crlf { "CRLF" } else { "LF" },
+        line_ending,
         writable: writable(&path),
     };
     Ok((
         OpenDocument {
             path,
-            fingerprint: fingerprint(&bytes),
+            fingerprint,
             crlf,
             bom,
+            line_ending,
             modified: metadata.modified().ok(),
             len: metadata.len(),
         },
         document,
     ))
+}
+
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
+    if text.contains("\r\n") {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 pub fn changed(document: &OpenDocument) -> bool {
@@ -356,7 +388,8 @@ pub fn import_image(directory: &Path, source: &Path) -> Result<SavedImage, Strin
     Ok(saved_image(path))
 }
 
-pub fn save(
+#[cfg(test)]
+fn save(
     path: &Path,
     text: &str,
     previous: Option<&OpenDocument>,
@@ -365,6 +398,7 @@ pub fn save(
     save_with_encoding(path, text, previous, force, None)
 }
 
+#[cfg(test)]
 pub fn save_with_encoding(
     path: &Path,
     text: &str,
@@ -372,14 +406,19 @@ pub fn save_with_encoding(
     force: bool,
     encoding: Option<(bool, bool)>,
 ) -> Result<OpenDocument, SaveError> {
-    if text.len() as u64 > MAX_DOCUMENT_BYTES {
-        return Err("This document exceeds Folio's current 20 MB limit.".into());
-    }
+    let destination = save_destination(path, previous)?;
+    save_to_destination(destination, text, previous, force, encoding)
+}
+
+pub fn save_destination(
+    path: &Path,
+    previous: Option<&OpenDocument>,
+) -> Result<PathBuf, SaveError> {
     // A normal save targets the document's already canonical path. Save As
     // resolves the chosen folder (following intentional directory links) but
     // deliberately leaves the final entry unresolved: the writer inspects that
     // entry without following links.
-    let destination = if previous.is_some_and(|document| document.path == path) {
+    Ok(if previous.is_some_and(|document| document.path == path) {
         path.to_path_buf()
     } else {
         let name = path.file_name().ok_or("Invalid save path.")?;
@@ -393,27 +432,51 @@ pub fn save_with_encoding(
             .canonicalize()
             .map_err(|error| format!("Could not find the save folder: {error}"))?
             .join(name)
-    };
+    })
+}
+
+pub fn save_to_destination(
+    destination: PathBuf,
+    text: &str,
+    previous: Option<&OpenDocument>,
+    force: bool,
+    encoding: Option<(bool, bool)>,
+) -> Result<OpenDocument, SaveError> {
+    if text.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err("This document exceeds Folio's current 20 MB limit.".into());
+    }
     let baseline = previous.filter(|document| !force && document.path == destination);
     let (bom, crlf) = previous
         .map(|document| (document.bom, document.crlf))
         .or(encoding)
         .unwrap_or_default();
-    let normalized = text.replace("\r\n", "\n");
+    let normalized = normalize_line_endings(text);
     let mut content = if crlf {
-        normalized.replace('\n', "\r\n")
+        Cow::Owned(normalized.replace('\n', "\r\n"))
     } else {
         normalized
     };
     if bom {
-        content.insert(0, '\u{feff}');
+        content.to_mut().insert(0, '\u{feff}');
     }
-    let metadata = write_atomically(&destination, content.as_bytes(), baseline)?;
+    let normalized_ending = if crlf { "CRLF" } else { "LF" };
+    let (metadata, fingerprint, line_ending) =
+        match write_atomically(&destination, &content, baseline)? {
+            AtomicSave::Unchanged(metadata, fingerprint) => (
+                Some(metadata),
+                fingerprint,
+                baseline.map_or(normalized_ending, |document| document.line_ending),
+            ),
+            AtomicSave::Written(metadata) => {
+                (metadata, fingerprint(content.as_bytes()), normalized_ending)
+            }
+        };
     Ok(OpenDocument {
         path: destination,
-        fingerprint: fingerprint(content.as_bytes()),
+        fingerprint,
         crlf,
         bom,
+        line_ending,
         modified: metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok()),
@@ -423,18 +486,39 @@ pub fn save_with_encoding(
     })
 }
 
+enum AtomicSave {
+    Unchanged(fs::Metadata, String),
+    Written(Option<fs::Metadata>),
+}
+
 fn check_save_conflict(
     baseline: Option<&OpenDocument>,
+    content: &str,
     read: impl FnOnce() -> Result<(Vec<u8>, fs::Metadata), String>,
-) -> Result<(), SaveError> {
-    if baseline.is_some_and(|document| {
-        !read().is_ok_and(|(bytes, _)| fingerprint(&bytes) == document.fingerprint)
-    }) {
-        return Err(SaveError::Changed(
+) -> Result<Option<AtomicSave>, SaveError> {
+    let Some(document) = baseline else {
+        return Ok(None);
+    };
+    let changed = || {
+        SaveError::Changed(
             "This file changed on disk. Reload it or explicitly overwrite it.".into(),
-        ));
+        )
+    };
+    let (bytes, metadata) = read().map_err(|_| changed())?;
+    let fingerprint = fingerprint(&bytes);
+    if fingerprint != document.fingerprint {
+        return Err(changed());
     }
-    Ok(())
+    // Compare the same buffer representation produced by load. If it is
+    // clean, preserve the original bytes and avoid replacing the file.
+    let disk = std::str::from_utf8(&bytes).map_err(|_| changed())?;
+    let edited = if document.bom {
+        without_bom(content)
+    } else {
+        content
+    };
+    let unchanged = normalize_line_endings(without_bom(disk)) == normalize_line_endings(edited);
+    Ok(unchanged.then_some(AtomicSave::Unchanged(metadata, fingerprint)))
 }
 
 const SAVE_PERMISSIONS_ERROR: &str =
@@ -448,9 +532,9 @@ const SAVE_PERMISSIONS_ERROR: &str =
 /// platforms keep the path-based check-then-rename sequence and its small race.
 fn write_atomically(
     path: &Path,
-    content: &[u8],
+    content: &str,
     baseline: Option<&OpenDocument>,
-) -> Result<Option<fs::Metadata>, SaveError> {
+) -> Result<AtomicSave, SaveError> {
     #[cfg(unix)]
     {
         write_atomically_unix(path, content, baseline)
@@ -462,15 +546,9 @@ fn write_atomically(
 }
 
 #[cfg(unix)]
-fn write_atomically_unix(
-    path: &Path,
-    content: &[u8],
-    baseline: Option<&OpenDocument>,
-) -> Result<Option<fs::Metadata>, SaveError> {
+fn open_document_folder(parent: &Path) -> Result<fs::File, String> {
     use std::path::Component;
 
-    let parent = path.parent().ok_or("Invalid save path.")?;
-    let name = path.file_name().ok_or("Invalid save path.")?;
     let directory_flags =
         rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC;
     // A searchable ancestor need not be readable on Linux.
@@ -499,6 +577,53 @@ fn write_atomically_unix(
             _ => return Err("Invalid save path.".into()),
         }
     }
+    Ok(directory)
+}
+
+/// Read the current on-disk version of an already open document without
+/// treating a symbolic-link replacement as the original file.
+pub(crate) fn read_disk_version(document: &OpenDocument) -> Result<String, String> {
+    let path = &document.path;
+    #[cfg(unix)]
+    let (bytes, _) = {
+        let folder = open_document_folder(path.parent().ok_or("Invalid document path.")?)?;
+        let name = path.file_name().ok_or("Invalid document path.")?;
+        let file = rustix::fs::openat(
+            &folder,
+            name,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|error| format!("Could not read the on-disk document: {error}"))?;
+        read_regular_bytes(fs::File::from(file))?
+    };
+    #[cfg(windows)]
+    let (bytes, _) = {
+        if path.canonicalize().ok().as_ref() != Some(path) {
+            return Err("The original path is no longer available.".into());
+        }
+        let file = crate::file_operations::read_windows_file(path)
+            .map_err(|error| format!("Could not read the on-disk document: {error}"))?;
+        read_regular_bytes(file)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (bytes, _) = read_bytes(path)?;
+    let text = String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.")?;
+    Ok(without_bom(&text).replace("\r\n", "\n"))
+}
+
+#[cfg(unix)]
+fn write_atomically_unix(
+    path: &Path,
+    content: &str,
+    baseline: Option<&OpenDocument>,
+) -> Result<AtomicSave, SaveError> {
+    let parent = path.parent().ok_or("Invalid save path.")?;
+    let name = path.file_name().ok_or("Invalid save path.")?;
+    let directory = open_document_folder(parent)?;
     let existing = match rustix::fs::statat(&directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
     {
         Ok(stat) => Some(stat),
@@ -541,10 +666,14 @@ fn write_atomically_unix(
         if metadata.permissions().readonly() {
             return Err(SAVE_PERMISSIONS_ERROR.into());
         }
-        check_save_conflict(baseline, || read_regular_bytes(file))?;
+        if let Some(unchanged) =
+            check_save_conflict(baseline, content, || read_regular_bytes(file))?
+        {
+            return Ok(unchanged);
+        }
         Some(metadata.permissions())
     } else {
-        check_save_conflict(baseline, || Err("The document is missing.".into()))?;
+        check_save_conflict(baseline, content, || Err("The document is missing.".into()))?;
         None
     };
     let create_flags = rustix::fs::OFlags::WRONLY
@@ -576,12 +705,12 @@ fn write_atomically_unix(
             file.set_permissions(permissions)
                 .map_err(|error| error.to_string())?;
         }
-        file.write_all(content)
+        file.write_all(content.as_bytes())
             .and_then(|_| file.sync_all())
             .map_err(|error| error.to_string())?;
         rustix::fs::renameat(&directory, &temporary, &directory, name)
             .map_err(|error| format!("Could not save document: {error}"))?;
-        Ok(file.metadata().ok())
+        Ok(AtomicSave::Written(file.metadata().ok()))
     })();
     if result.is_err() {
         let _ = rustix::fs::unlinkat(&directory, &temporary, rustix::fs::AtFlags::empty());
@@ -605,9 +734,9 @@ fn write_atomically_unix(
 #[cfg(not(unix))]
 fn write_atomically_portable(
     path: &Path,
-    content: &[u8],
+    content: &str,
     baseline: Option<&OpenDocument>,
-) -> Result<Option<fs::Metadata>, SaveError> {
+) -> Result<AtomicSave, SaveError> {
     let existing = match fs::symlink_metadata(path) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -624,7 +753,9 @@ fn write_atomically_portable(
             return Err(SAVE_PERMISSIONS_ERROR.into());
         }
     }
-    check_save_conflict(baseline, || read_bytes(path))?;
+    if let Some(unchanged) = check_save_conflict(baseline, content, || read_bytes(path))? {
+        return Ok(unchanged);
+    }
     let parent = path.parent().ok_or("Invalid save path.")?;
     let mut temp = tempfile::Builder::new()
         .tempfile_in(parent)
@@ -634,7 +765,8 @@ fn write_atomically_portable(
             .set_permissions(metadata.permissions())
             .map_err(|error| error.to_string())?;
     }
-    temp.write_all(content).map_err(|error| error.to_string())?;
+    temp.write_all(content.as_bytes())
+        .map_err(|error| error.to_string())?;
     temp.as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
@@ -644,12 +776,50 @@ fn write_atomically_portable(
     if let Ok(directory) = fs::File::open(parent) {
         let _ = directory.sync_all();
     }
-    Ok(saved.metadata().ok())
+    Ok(AtomicSave::Written(saved.metadata().ok()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_save_preserves_mixed_line_endings_and_checks_disk_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mixed.md");
+        let original = b"one\r\ntwo\nthree\r\n";
+        fs::write(&path, original).unwrap();
+        let (opened, document) = load(&path).unwrap();
+        assert_eq!(document.line_ending, "Mixed");
+        let saved = save(&path, &document.content, Some(&opened), false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(saved.fingerprint, opened.fingerprint);
+
+        // A line-ending-only external edit still counts as a disk change.
+        fs::write(&path, b"one\ntwo\nthree\n").unwrap();
+        assert!(matches!(
+            save(&path, &document.content, Some(&saved), false),
+            Err(SaveError::Changed(_))
+        ));
+    }
+
+    #[test]
+    fn a_leading_bom_is_distinct_from_a_typed_zero_width_character() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("note.md");
+        fs::write(&path, "\u{feff}original\r\n").unwrap();
+        let (opened, _) = load(&path).unwrap();
+        let saved = save(&path, "\u{feff}original\n", Some(&opened), false).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "\u{feff}\u{feff}original\r\n"
+        );
+        assert_eq!(load(&path).unwrap().1.content, "\u{feff}original\n");
+        assert_eq!(read_disk_version(&saved).unwrap(), "\u{feff}original\n");
+        save(&path, "original\n", Some(&saved), false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}original\r\n");
+    }
+
     #[test]
     fn rename_preserves_bytes_and_refuses_existing_destinations() {
         let directory = tempfile::tempdir().unwrap();

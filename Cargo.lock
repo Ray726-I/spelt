@@ -1153,6 +1153,7 @@ dependencies = [
  "cssparser 0.38.0",
  "gtk",
  "html5ever 0.40.1",
+ "libc",
  "percent-encoding",
  "roxmltree",
  "rustix",

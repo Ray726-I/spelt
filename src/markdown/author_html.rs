@@ -2,7 +2,7 @@ use html5ever::{
     tendril::{ByteTendril, StrTendril},
     tokenizer::{BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer},
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use comrak::nodes::{AstNode, NodeValue};
 
@@ -10,10 +10,11 @@ use comrak::nodes::{AstNode, NodeValue};
 /// Author HTML must never be allowed to supply them: a forged `data-sourcepos`
 /// could otherwise inherit a neighbouring generated block's edit index, and a
 /// forged task index could toggle a different source location.
-const EDITING_ATTRIBUTES: [&str; 5] = [
+const EDITING_ATTRIBUTES: [&str; 6] = [
     "data-sourcepos",
     "data-task-index",
     "data-edit-index",
+    "data-heading-content",
     // Native export markers and their per-render provenance nonce are
     // generated after this pass. Removing author copies prevents raw HTML from
     // impersonating a generated substitution.
@@ -25,18 +26,46 @@ const EDITING_ATTRIBUTES: [&str; 5] = [
 /// preserves the literal's start/end fragment boundaries: it never builds a
 /// tree, so an opening `<kbd>` or `<details>` is not auto-closed just because
 /// the matching end tag arrives in another fragment.
-pub(crate) fn strip_author_markers<'a>(root: &'a AstNode<'a>) {
+pub(crate) fn strip_author_markers<'a>(root: &'a AstNode<'a>) -> HashSet<String> {
+    let mut anchorizer = comrak::Anchorizer::new();
+    let mut generated = HashSet::new();
+    let mut fragments = Vec::new();
     for node in root.descendants() {
+        match node.data().value {
+            NodeValue::Heading(_) => {
+                generated.insert(anchorizer.anchorize(&node.collect_text()));
+            }
+            NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) => fragments.push(node),
+            _ => {}
+        }
+    }
+
+    let mut author_ids = HashSet::new();
+    for node in fragments {
         let mut data = node.data_mut();
         let literal = match &mut data.value {
             NodeValue::HtmlBlock(block) => &mut block.literal,
             NodeValue::HtmlInline(html) => html,
-            _ => continue,
+            _ => unreachable!(),
         };
-        *literal = normalize_literal(literal);
+        *literal = normalize_literal_with(literal, |tag| {
+            tag.attrs.retain(|attribute| {
+                if &*attribute.name.local != "id" {
+                    return true;
+                }
+                // Generated headings own their anchor even if author HTML
+                // appears earlier. Retain unrelated author anchors.
+                let value: &str = &attribute.value;
+                let slug = value.strip_prefix("doc-").unwrap_or(value);
+                !generated.contains(slug) && author_ids.insert(slug.to_owned())
+            });
+        });
     }
+    generated.extend(author_ids);
+    generated
 }
 
+#[cfg(test)]
 pub(crate) fn normalize_literal(literal: &str) -> String {
     normalize_literal_with(literal, |_| {})
 }

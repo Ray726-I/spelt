@@ -96,6 +96,7 @@ fn markdown_options() -> Options<'static> {
     extension.insert = true;
     extension.front_matter_delimiter = Some("---".into());
     extension.header_id_prefix = Some("doc-".into());
+    extension.header_id_prefix_in_href = true;
     options
 }
 fn node_range(
@@ -574,7 +575,7 @@ pub fn render_with_blocks_checked(
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options);
     check_node_budget(root, limits)?;
-    author_html::strip_author_markers(root);
+    let fragment_ids = author_html::strip_author_markers(root);
     let blocks = if include_blocks {
         let line_starts = LineIndex::new(source);
         blocks_from_root(root, source, &line_starts)
@@ -594,7 +595,7 @@ pub fn render_with_blocks_checked(
     {
         return Err(html_limit_error(limits));
     }
-    let sanitized = sanitize(&writer.output, allow_remote_images);
+    let sanitized = sanitize(&writer.output, allow_remote_images, fragment_ids);
     images::account_images(&sanitized, limits)?;
     let html = decorate_alert_titles(&patch_task_items(&harden_images(&sanitized), &task_indices));
     if html.len() > limits.max_html_bytes {
@@ -632,7 +633,7 @@ pub fn render_for_export(
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options);
     check_node_budget(root, limits)?;
-    author_html::strip_author_markers(root);
+    let fragment_ids = author_html::strip_author_markers(root);
     rewrite_raw_export_images(root, base.as_deref(), limits);
     let nonce = export_marker_nonce();
     let jobs = replace_export_jobs(root, &nonce);
@@ -649,7 +650,7 @@ pub fn render_for_export(
     {
         return Err(html_limit_error(limits));
     }
-    let sanitized = sanitize(&writer.output, false);
+    let sanitized = sanitize(&writer.output, false, fragment_ids);
     images::account_images(&sanitized, limits)?;
     let html = decorate_alert_titles(&patch_task_items(&harden_images(&sanitized), &task_indices));
     if html.len() > limits.max_html_bytes {
@@ -1005,13 +1006,16 @@ fn is_finite_number(value: &str) -> bool {
     matches!(value.trim().parse::<f64>(), Ok(number) if number.is_finite())
 }
 
-fn sanitize(html: &str, allow_remote_images: bool) -> String {
-    sanitizer_builder(allow_remote_images)
+fn sanitize(html: &str, allow_remote_images: bool, fragment_ids: HashSet<String>) -> String {
+    sanitizer_builder(allow_remote_images, fragment_ids)
         .clean(html)
         .to_string()
 }
 
-fn sanitizer_builder(allow_remote_images: bool) -> ammonia::Builder<'static> {
+fn sanitizer_builder(
+    allow_remote_images: bool,
+    fragment_ids: HashSet<String>,
+) -> ammonia::Builder<'static> {
     let mut sanitizer = ammonia::Builder::default();
     sanitizer
         .add_generic_attributes([
@@ -1057,7 +1061,17 @@ fn sanitizer_builder(allow_remote_images: bool) -> ammonia::Builder<'static> {
                 "id" if !value.starts_with("doc-") => Some(Cow::Owned(format!("doc-{value}"))),
                 "id" => Some(Cow::Borrowed(value)),
                 "href" if value.starts_with('#') => {
-                    Some(Cow::Owned(format!("#doc-{}", &value[1..])))
+                    let fragment = &value[1..];
+                    let decoded =
+                        percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
+                    if let Some(slug) = decoded.strip_prefix("doc-") {
+                        // Prefer an exact target. Also accept a heading's
+                        // unprefixed slug when its text begins with "Doc".
+                        if fragment_ids.contains(slug) || !fragment_ids.contains(decoded.as_ref()) {
+                            return Some(Cow::Borrowed(value));
+                        }
+                    }
+                    Some(Cow::Owned(format!("#doc-{fragment}")))
                 }
                 "style"
                     if ![
@@ -1348,6 +1362,40 @@ mod tests {
         assert!(
             !rendered.contains("#doc-doc-"),
             "author HTML and generated markup must not double-prefix ids: {rendered}"
+        );
+    }
+
+    #[test]
+    fn heading_fragments_use_the_generated_anchor_even_with_author_ids() {
+        let rendered = render(
+            "<span id=\"doc-café‿x\">Raw heading id</span>\n\n# Café\t‿<em>x</em>\n\n[Jump](#doc-café‿x)",
+            None,
+        );
+        assert_eq!(
+            rendered.matches("id=\"doc-café‿x\"").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("href=\"#doc-caf%C3%A9%E2%80%BFx\"")
+                || rendered.contains("href=\"#doc-café‿x\""),
+            "{rendered}"
+        );
+        let rendered = render(
+            "<div id=\"doc-title\">Raw</div>\n\n# Title\n\n[Jump](#doc-title)",
+            None,
+        );
+        assert_eq!(
+            rendered.matches("id=\"doc-title\"").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(rendered.contains("href=\"#doc-title\""), "{rendered}");
+        let rendered = render("# Doc Title\n\n[Unprefixed](#doc-title)", None);
+        assert_eq!(
+            rendered.matches("href=\"#doc-doc-title\"").count(),
+            2,
+            "{rendered}"
         );
     }
 

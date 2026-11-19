@@ -1,16 +1,61 @@
 'use strict';
 const documents = new Map(), closedDocuments = [];
 let unnamedNumber = 0;
-const recoveryWriter = new RecoveryWriter(invoke, message => {
-  const notice = $('recovery-warning'); notice.hidden = false;
-  notice.textContent = `Recovery protection is unavailable: ${message}. Keep saving your work.`;
+const recoveryWarnings = new Map();
+let availableRecoveryIds = new Set(), renderedRecoveryNotice = '';
+const recoveryWriter = new RecoveryWriter(invoke, (message, documentId, retry = null) => {
+  if (message) recoveryWarnings.set(documentId, { message, retry });
+  else {
+    recoveryWarnings.delete(documentId);
+    if (recoveryWriter.states.get(documentId)?.discarded) availableRecoveryIds.delete(documentId);
+  }
+  renderRecoveryNotice();
+  if (documentId && focusedDocument()?.documentId === documentId) updateTitle();
 });
+function renderRecoveryNotice() {
+  const notice = $('recovery-warning');
+  const warnings = [...recoveryWarnings];
+  const [warningId, warning] = warnings.find(([, entry]) => entry.retry) || warnings[0] || [];
+  const message = warning?.message;
+  const recoveryAvailable = availableRecoveryIds.size > 0;
+  const signature = JSON.stringify([warningId, message, Boolean(warning?.retry), recoveryAvailable]);
+  if (signature === renderedRecoveryNotice) return;
+  renderedRecoveryNotice = signature;
+  const hadFocus = notice.contains(document.activeElement);
+  notice.replaceChildren();
+  notice.hidden = !message && !recoveryAvailable;
+  if (notice.hidden) {
+    if (hadFocus) ($('save').hidden ? $('new') : $('save')).focus({ preventScroll: true });
+    return;
+  }
+  const label = document.createElement('span');
+  label.textContent = message ? `Recovery protection is unavailable. ${message}` : 'You have unfinished work to recover.';
+  notice.append(label);
+  const action = (label, run) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button small';
+    button.textContent = label;
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await run(); } catch (error) { toast(error); }
+      finally { button.disabled = false; }
+    };
+    notice.append(button);
+  };
+  if (warning?.retry) action('Retry now', () => recoveryWarnings.get(warningId)?.retry?.());
+  if (recoveryAvailable) action('Recover documents…', reviewRecovery);
+  if (hadFocus) notice.querySelector('button')?.focus({ preventScroll: true });
+}
 function documentEdited(doc = current) {
   if (!doc.documentId) return;
   doc.revision = (doc.revision || 0) + 1;
   if (doc.content !== doc.saved) recoveryWriter.changed(doc);
   else recoveryWriter.saved(doc, doc.revision);
-  renderTabs(); persistWorkspace(); if (companionFollows || companionDocument === doc) scheduleCompanionRender(); scheduleAutomaticSave(doc);
+  renderTabs();
+  if (Boolean(doc.path && doc.content === doc.saved) !== restorableDocumentIds.has(doc.documentId)) persistWorkspace();
+  if (companionFollows || companionDocument === doc) scheduleCompanionRender();
+  scheduleAutomaticSave(doc);
 }
 function rememberDocument() {
   if (!current.documentId) return;
@@ -18,7 +63,10 @@ function rememberDocument() {
   current.view = { editor: editor?.captureSession(), mode: documentMode, readOnly: documentReadOnly,
     scroll: $('reader-scroll').scrollTop, sourceScroll: $('document-source').scrollTop,
     outline: outlineEntries.filter(e => outlineCollapsed.has(e.key || e.id)).map(e => e.offset),
-    find: $('find-input').value, findOpen: !$('find-bar').hidden, replaceOpen: !$('replace-bar').hidden, findIndex, saveStatus };
+    find: $('find-input').value, findOpen: !$('find-bar').hidden, replaceOpen: !$('replace-bar').hidden,
+    findOptions: ['find-case', 'find-word', 'find-regex'].filter(id => $(id)?.getAttribute('aria-pressed') === 'true'),
+    replacement: $('replace-input').value, findIndex, saveStatus };
+  rememberWorkspacePosition();
   recoveryWriter.flush(current);
 }
 function registerDocument(doc) {
@@ -35,14 +83,17 @@ async function activateDocument(doc, capture = true) {
   setTransitionLocked(true);
   await invoke('activate_document', { documentId: doc.documentId });
   ++renderGeneration; previewSnapshot = null; current = doc;
-  documentMode = doc.view?.mode || (doc.writable === false ? 'reading' : 'edit');
-  documentReadOnly = doc.view?.readOnly || false;
+  const restoredMode = doc.view?.mode;
+  resetDocumentPresentation(restoredMode === 'edit' && doc.writable === false ? 'reading' : restoredMode);
+  documentReadOnly = Boolean(doc.view?.readOnly);
   setLineEnding(doc.lineEnding || null); showDocument();
   saveStatus = doc.view?.saveStatus || null;
   await refreshEditorSurface();
   for (const entry of outlineEntries) if (doc.view?.outline?.includes(entry.offset)) toggleOutlineEntry(entry, false);
   const findOpen = Boolean(doc.view?.findOpen || doc.view?.replaceOpen);
   $('find-input').value = doc.view?.find || ''; $('find-bar').hidden = !findOpen; $('replace-bar').hidden = !doc.view?.replaceOpen;
+  $('replace-input').value = doc.view?.replacement || '';
+  for (const id of ['find-case', 'find-word', 'find-regex']) $(id)?.setAttribute('aria-pressed', String(Boolean(doc.view?.findOptions?.includes(id))));
   if (findOpen) { updateFind(doc.view?.findIndex); }
   syncDocumentChrome(); syncFindMachine(); syncCompanionMachine();
   focusPane('main'); updateTitle();
@@ -51,9 +102,7 @@ async function activateDocument(doc, capture = true) {
   activated = true; return true;
   } finally {
     setTransitionLocked(wasLocked);
-    if (activated && current === doc) for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll || 0], [$('document-source'), doc.view?.sourceScroll || 0]]) {
-      const behavior = element.style.scrollBehavior; element.style.scrollBehavior = 'auto'; element.scrollTop = top; element.style.scrollBehavior = behavior;
-    }
+    const restoredAnchor = activated && current === doc && restoreWorkspacePosition(doc);
     // The rebuild above passes through cleared content at scroll 0; any spy
     // frame queued in between must not paint that transient state. Resume
     // only once the saved offset is back, then sync the highlight to the
@@ -65,16 +114,52 @@ async function activateDocument(doc, capture = true) {
       // clamp short. Re-assert on the next frame so a tall document still
       // lands on its saved offset.
       const reader = $('reader-scroll'), top = doc.view?.scroll || 0;
-      requestAnimationFrame(() => { if (current === doc && Math.abs(reader.scrollTop - top) > 1 && top <= reader.scrollHeight - reader.clientHeight) reader.scrollTop = top; });
+      if (!restoredAnchor) requestAnimationFrame(() => { if (current === doc && Math.abs(reader.scrollTop - top) > 1 && top <= reader.scrollHeight - reader.clientHeight) reader.scrollTop = top; });
     }
   }
 }
 const persistedWorkspaceSignatures = new Map();
+let restorableDocumentIds = new Set();
+let restoringWorkspace = false, positionTimer = 0;
+function rememberWorkspacePosition() {
+  if (restoringWorkspace || !current.path || !current.documentId || transitionLocked || $('document-view').hidden) return;
+  current.workspacePosition = {
+    mode: documentMode, scroll: $('reader-scroll').scrollTop,
+    sourceScroll: $('document-source').scrollTop, anchor: typeof documentViewportAnchor === 'function' ? documentViewportAnchor() : null
+  };
+  persistWorkspace();
+}
+function scheduleWorkspacePosition() {
+  if (restoringWorkspace || transitionLocked || !current.path || !current.documentId) return;
+  clearTimeout(positionTimer);
+  positionTimer = setTimeout(rememberWorkspacePosition, 220);
+}
+for (const id of ['reader-scroll', 'document-source']) $(id).addEventListener('scroll', scheduleWorkspacePosition, { passive: true });
+window.addEventListener('pagehide', rememberWorkspacePosition);
+function restoreWorkspacePosition(doc) {
+  for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [$('document-source'), doc.view?.sourceScroll]]) {
+    const behavior = element.style.scrollBehavior;
+    element.style.scrollBehavior = 'auto';
+    element.scrollTop = top || 0;
+    element.style.scrollBehavior = behavior;
+  }
+  return Number.isFinite(doc.view?.anchor) && typeof restoreDocumentViewportAnchor === 'function' && restoreDocumentViewportAnchor(doc.view.anchor);
+}
 function persistWorkspace() {
-  const layout = { paths: [...documents.values()].filter(d => d.path && d.content === d.saved).map(d => d.path), activePath: current.path };
-  // documentEdited runs on every keystroke. Only the clean-path list and the
-  // active path affect the restorable layout, so avoid two synchronous
-  // localStorage writes while the user is simply typing in one document.
+  if (restoringWorkspace) return;
+  const restorable = [...documents.values()].filter(doc => doc.path && doc.content === doc.saved);
+  restorableDocumentIds = new Set(restorable.map(doc => doc.documentId));
+  const layout = {
+    paths: restorable.map(doc => doc.path),
+    activePath: current.path,
+    folder: activeFolder ? { path: activeFolder.path, expanded: [...expandedFolders] } : null,
+    views: restorable.flatMap(doc => {
+      const view = doc.workspacePosition || doc.view;
+      return view ? [{ path: doc.path, mode: view.mode, scroll: view.scroll, sourceScroll: view.sourceScroll, anchor: view.anchor }] : [];
+    })
+  };
+  // documentEdited runs on every keystroke. Only write when the restorable
+  // paths or the debounced view snapshots actually change.
   const signature = JSON.stringify(layout);
   if (persistedWorkspaceSignatures.get(workspaceWindowLabel) === signature) return;
   persistedWorkspaceSignatures.set(workspaceWindowLabel, signature);
@@ -87,13 +172,45 @@ function restorableWorkspaceLayout() {
   const paths = Array.isArray(main.paths) ? main.paths.filter(path => typeof path === 'string' && path) : [];
   const storedWindows = preferences.get('workspaceWindowLayouts', {}), windows = storedWindows && typeof storedWindows === 'object' && !Array.isArray(storedWindows) ? Object.values(storedWindows) : [];
   for (const layout of windows) for (const path of Array.isArray(layout?.paths) ? layout.paths : []) if (typeof path === 'string' && path && !paths.some(existing => samePath(existing, path))) paths.push(path);
-  return { paths, activePath: main.activePath };
+  const folder = typeof main.folder?.path === 'string' && main.folder.path
+    ? { path: main.folder.path, expanded: Array.isArray(main.folder.expanded) ? main.folder.expanded.filter(key => typeof key === 'string') : [] }
+    : null;
+  const views = new Map();
+  for (const layout of [main, ...windows]) for (const view of Array.isArray(layout?.views) ? layout.views : []) {
+    if (typeof view?.path !== 'string' || !view.path || views.has(pathKey(view.path))) continue;
+    views.set(pathKey(view.path), {
+      mode: ['reading', 'edit', 'source'].includes(view.mode) ? view.mode : undefined,
+      scroll: Number.isFinite(view.scroll) ? Math.max(0, view.scroll) : 0,
+      sourceScroll: Number.isFinite(view.sourceScroll) ? Math.max(0, view.sourceScroll) : 0,
+      anchor: Number.isFinite(view.anchor) ? Math.max(0, view.anchor) : null
+    });
+  }
+  return { paths, activePath: typeof main.activePath === 'string' ? main.activePath : null, folder, views };
+}
+async function loadBackgroundTab(path, view) {
+  if ([...documents.values()].some(doc => samePath(doc.path || doc.originalPath, path))) return;
+  const data = await invoke('open_document', { path, reuseExisting: true, background: true });
+  if (!data?.documentId || typeof data.content !== 'string' || typeof data.path !== 'string') throw new Error('The document could not be opened.');
+  if (documents.has(data.documentId)) return;
+  registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view });
 }
 let renderedTabs = '', tabDrag = null, suppressTabClick = false;
 function renderTabs() {
   const strip = $('document-tabs'); if (!strip) return;
   if (tabDrag?.dragging) { tabDrag.needsRender = true; return; }
-  strip.hidden = !documents.size && !current.active && !activeFolder; const signature = [...documents.values()].map(d => [d.documentId, d.path, d.name, d.content !== d.saved, d === current]).join('|'); if (signature === renderedTabs) return; renderedTabs = signature; const list = $('tab-list'); list.replaceChildren();
+  strip.hidden = !documents.size && !current.active && !activeFolder; const signature = [...documents.values()].map(d => [d.documentId, d.path, d.name, d.content !== d.saved, d === current]).join('|'); if (signature === renderedTabs) return; renderedTabs = signature; const list = $('tab-list');
+  const focusedTab = document.activeElement?.closest('.tab-item');
+  const focusedId = focusedTab?.querySelector('.document-tab')?.id;
+  const closeFocused = document.activeElement?.classList.contains('tab-close');
+  list.replaceChildren();
+  const view = $('document-view');
+  if (documents.has(current.documentId)) {
+    view.setAttribute('role', 'tabpanel');
+    view.setAttribute('aria-labelledby', `tab-${current.documentId}`);
+  } else {
+    view.removeAttribute('role');
+    view.removeAttribute('aria-labelledby');
+  }
   for (const doc of documents.values()) {
     const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
     tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
@@ -122,6 +239,8 @@ function renderTabs() {
       else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
     });
   }
+  const newFocus = focusedId && $(focusedId);
+  if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
 }
 function animateTabPositions(before, list) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -222,10 +341,8 @@ async function closeWorkspaceDocument(doc = current) {
   doc.closing = true; const lockActive = doc === current;
   try {
   if (lockActive) setTransitionLocked(true);
-  await recoveryWriter.flush(doc);
-  await invoke('recovery_saved', { documentId: doc.documentId, revision: doc.revision || 0 });
   await invoke('close_document', { documentId: doc.documentId });
-  await recoveryWriter.discard(doc).catch(error => recoveryWriter.warning(String(error?.message || error)));
+  await recoveryWriter.discard(doc).catch(() => {});
   if (companionDocument === doc) closeReadingCompanion(); clearTimeout(autoSaveTimers.get(doc.documentId)); autoSaveTimers.delete(doc.documentId);
   // Do not carry the in-flight close flags into the reopen snapshot: save()
   // refuses a document that still looks like it is closing.
@@ -291,13 +408,8 @@ async function reviewWindowClose(registerCancel = null, isCancelled = () => fals
     [{ label: 'Cancel', value: 'cancel' }, { label: many ? 'Discard all' : 'Discard', value: 'discard', style: 'destructive' }, { label: many ? 'Save all' : 'Save', value: 'save', style: 'suggested' }], registerCancel);
   if (choice === 'cancel' || isCancelled()) return { approved: false, discards: [] };
   if (choice === 'discard') {
-    // Make every discarded buffer durable first, but do NOT retire recovery
-    // here. The backend retires it only after actual native destruction, so a
-    // later failure/cancel/timeout leaves the live dirty document recoverable.
-    for (const doc of edited) { if (isCancelled()) return { approved: false, discards: [] }; await recoveryWriter.flush(doc, true); }
-    if (isCancelled()) return { approved: false, discards: [] };
-    await Promise.all([...documents.values()].map(doc => recoveryWriter.flush(doc, true)));
-    if (isCancelled()) return { approved: false, discards: [] };
+    // Native destruction retires recovery for the discarded documents. A
+    // failed close leaves drafts and the live buffers intact for retry.
     return {
       approved: true,
       discards: edited.filter(doc => doc.documentId).map(doc => ({ documentId: doc.documentId }))
@@ -309,8 +421,6 @@ async function reviewWindowClose(registerCancel = null, isCancelled = () => fals
     const live = documents.get(doc.documentId) || doc;
     if (live.content !== live.saved) return { approved: false, discards: [] };
   }
-  if (isCancelled()) return { approved: false, discards: [] };
-  await Promise.all([...documents.values()].map(doc => recoveryWriter.flush(doc, true)));
   return { approved: !isCancelled(), discards: [] };
 }
 
@@ -402,20 +512,109 @@ async function ensureDirtyRecovery() {
   }
 }
 
-async function reviewRecovery() {
+async function reviewRecovery({ quiet = false, defer = false } = {}) {
   const dialog = $('recovery-dialog');
   if (dialog.open) return;
-  let drafts; try { drafts = await invoke('recovery_list'); const warnings = await invoke('recovery_warnings'); if (Array.isArray(warnings) && warnings.length) recoveryWriter.warning(warnings.map(w => w.message).join(' ')); } catch { return; }
-  if (Array.isArray(drafts)) drafts = drafts.filter(draft => draft && typeof draft === 'object' && !documents.has(draft.documentId));
-  if (!Array.isArray(drafts) || !drafts.length) return;
+  let drafts;
+  try {
+    drafts = await invoke('recovery_list');
+    const warnings = await invoke('recovery_warnings');
+    recoveryWriter.warning(Array.isArray(warnings) && warnings.length ? warnings.map(w => w.message).join(' ') : null, 'recovery-list');
+  } catch (error) {
+    recoveryWriter.warning(`Could not check recovery drafts. ${errorMessage(error)}`, 'recovery-list', reviewRecovery);
+    if (!quiet) toast('Could not check recovery drafts. Try Recover documents again.');
+    return;
+  }
+  drafts = Array.isArray(drafts) ? drafts.filter(draft => draft && !documents.has(draft.documentId)) : [];
+  availableRecoveryIds = new Set(drafts.map(draft => draft.documentId));
+  renderRecoveryNotice();
+  if (!availableRecoveryIds.size) {
+    if (!quiet) toast('No unfinished drafts to recover.');
+    return;
+  }
+  if (defer) return;
   const rows = $('recovery-rows'); rows.replaceChildren();
   for (const draft of drafts) {
-    const row = document.createElement('label'), check = document.createElement('input'); check.type = 'checkbox'; check.checked = true; check.value = draft.documentId;
-    const text = document.createElement('span'); text.textContent = `${draft.name}\n${draft.originalPath || 'Unsaved document'}\n${new Date(draft.snapshotTime).toLocaleString()}`; row.append(check, text); rows.append(row);
+    const card = document.createElement('div');
+    card.className = 'recovery-draft';
+    const row = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = true;
+    check.value = draft.documentId;
+    const text = document.createElement('span');
+    text.textContent = `${draft.name}\n${draft.originalPath || 'Unsaved document'}\n${new Date(draft.snapshotTime).toLocaleString()}`;
+    row.append(check, text);
+    const previewButton = document.createElement('button');
+    previewButton.type = 'button';
+    previewButton.className = 'button small recovery-preview-button';
+    previewButton.textContent = 'Preview draft';
+    previewButton.setAttribute('aria-label', `Preview draft ${draft.name}`);
+    previewButton.setAttribute('aria-expanded', 'false');
+    const preview = document.createElement('div');
+    preview.className = 'recovery-preview';
+    preview.hidden = true;
+    previewButton.onclick = async () => {
+      preview.hidden = !preview.hidden;
+      previewButton.setAttribute('aria-expanded', String(!preview.hidden));
+      if (preview.hidden || preview.querySelector('textarea')) return;
+      previewButton.disabled = true;
+      preview.textContent = 'Loading draft…';
+      try {
+        const restored = await invoke('recovery_restore', { documentId: draft.documentId, preview: true });
+        if (!restored || typeof restored.content !== 'string') throw new Error('Draft preview unavailable.');
+        const destination = document.createElement('p');
+        destination.textContent = restored.path ? `Restores to ${restored.path}` : 'Recovers as an unsaved document.';
+        const input = document.createElement('textarea');
+        input.setAttribute('aria-label', `Draft contents for ${draft.name}`);
+        input.readOnly = true;
+        input.value = restored.content;
+        preview.replaceChildren(destination, input);
+      } catch (error) { preview.textContent = errorMessage(error); }
+      finally { previewButton.disabled = false; }
+    };
+    card.append(row, previewButton, preview);
+    rows.append(card);
   }
   $('recovery-not-now').onclick = () => dialog.close();
-  $('recovery-restore').onclick = async () => { const ids = [...rows.querySelectorAll('input:checked')].map(c => c.value); dialog.close(); await enqueue(async () => { for (const documentId of ids) { const restored = await invoke('recovery_restore', { documentId }); if (!restored?.documentId || typeof restored.content !== 'string') continue; const doc = { ...restored, saved: typeof restored.saved === 'string' ? restored.saved : null, active: true }; if (documents.has(documentId)) { await activateDocument(documents.get(documentId)); continue; } registerDocument(doc); await activateDocument(doc); } }); };
-  $('recovery-discard').onclick = async () => { const ids = [...rows.querySelectorAll('input:checked')].map(c => c.value); dialog.close(); if (!ids.length) return; if (await ask('Discard unfinished work?', 'The selected recovery copies will be permanently removed.', [{ label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }]) === 'discard') { try { for (const documentId of ids) await recoveryWriter.discard({ documentId }); } catch (error) { toast(error); } } else await reviewRecovery(); };
+  const selectedIds = () => [...rows.querySelectorAll('input:checked')].map(check => check.value);
+  const forgetDraft = id => { availableRecoveryIds.delete(id); renderRecoveryNotice(); };
+  $('recovery-restore').onclick = async () => {
+    const ids = selectedIds();
+    dialog.close();
+    await enqueue(async () => {
+      for (const documentId of ids) {
+        try {
+          if (documents.has(documentId)) {
+            await activateDocument(documents.get(documentId));
+          } else {
+            const restored = await invoke('recovery_restore', { documentId });
+            if (!restored?.documentId || typeof restored.content !== 'string') continue;
+            const doc = { ...restored, saved: typeof restored.saved === 'string' ? restored.saved : null, active: true };
+            recoveryWriter.restored(doc);
+            registerDocument(doc);
+            await activateDocument(doc);
+          }
+          forgetDraft(documentId);
+        } catch (error) { toast(error); }
+      }
+    });
+  };
+  $('recovery-discard').onclick = async () => {
+    const ids = selectedIds();
+    dialog.close();
+    if (!ids.length) return;
+    const choice = await ask('Discard unfinished work?', 'The selected recovery copies will be permanently removed.', [
+      { label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }
+    ]);
+    if (choice !== 'discard') { await reviewRecovery(); return; }
+    for (const documentId of ids) {
+      try {
+        await recoveryWriter.discard({ documentId });
+        forgetDraft(documentId);
+      } catch (error) { toast(error); }
+    }
+  };
   return new Promise(resolve => { dialog.addEventListener('close', resolve, { once: true }); dialog.showModal(); $('recovery-not-now').focus(); });
 }
 

@@ -699,6 +699,7 @@ fn bootstrap(
 fn open_document(
     path: String,
     reuse_existing: Option<bool>,
+    background: Option<bool>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
@@ -707,6 +708,7 @@ fn open_document(
     if *state.picker_active.lock().unwrap() {
         return Err("Finish choosing a file or folder first.".into());
     }
+    let background = background.unwrap_or_default();
     if let Ok(path) = Path::new(&path).canonicalize() {
         let registry = state.documents.lock().unwrap();
         if let Some((id, _)) = registry
@@ -715,14 +717,18 @@ fn open_document(
             .find(|(_, doc)| doc.as_ref().is_some_and(|doc| doc.path == path))
         {
             if registry.owner(id) != webview.label() {
-                if let Some(owner) = app.get_webview_window(registry.owner(id)) {
-                    let _ = owner.unminimize();
-                    let _ = owner.set_focus();
+                if !background {
+                    if let Some(owner) = app.get_webview_window(registry.owner(id)) {
+                        let _ = owner.unminimize();
+                        let _ = owner.set_focus();
+                    }
                 }
-                return Err(
+                let message = if background {
+                    "This file is open in another window."
+                } else {
                     "This file is open in another window. Its owning window has been focused."
-                        .into(),
-                );
+                };
+                return Err(message.into());
             }
         }
     }
@@ -730,6 +736,7 @@ fn open_document(
         webview.label(),
         Path::new(&path),
         reuse_existing.unwrap_or(true),
+        !background,
     )?;
     Ok(data)
 }

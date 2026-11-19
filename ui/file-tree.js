@@ -5,7 +5,11 @@ function workspaceEntry(path) {
   return activeFolder && (samePath(path, activeFolder.path) || isWithin(path, activeFolder.path))
     ? folderEntries.find(entry => samePath(entry.path, path)) || { path, name: basename(path), directory: false, depth: 0 } : null;
 }
-function treeRow(path) { return [...$('folder-items').querySelectorAll('.folder-entry')].find(row => samePath(row.dataset.path, path)); }
+let treeFocusPath = null;
+function treeRow(path) {
+  if (!path) return null;
+  return [...$('folder-items').querySelectorAll('.folder-entry')].find(row => samePath(row.dataset.path, path));
+}
 function treeJoin(parent, name) { return parent.replace(/[\\/]$/, '') + (parent.includes('\\') ? '\\' : '/') + name; }
 function treeAffected(entry) { return [...documents.values()].filter(doc => samePath(doc.path, entry.path) || entry.directory && isWithin(doc.path, entry.path)); }
 function closeTreeMenu(restore = false) {
@@ -79,7 +83,7 @@ function editTreeName(action, entry) {
 async function refreshTreeEntries(focusPath) {
   if (!activeFolder) return;
   const scrollTop = $('folder-items').scrollTop;
-  const listing = await invoke('open_folder', { path: activeFolder.path }); if (!listing || !Array.isArray(listing.entries)) throw new Error('The folder could not be read.'); folderEntries = listing.entries;
+  updateFolderListing(await invoke('open_folder', { path: activeFolder.path }));
   renderFolderEntries(); syncFolderSelection();
   if (focusPath) treeRow(focusPath)?.focus({ preventScroll: true });
   $('folder-items').scrollTop = scrollTop;
@@ -172,7 +176,7 @@ async function trashTreeEntry(entry) {
       } else {
         // Native trash has committed. Close clean sessions without a second prompt.
         doc.path = null; doc.closing = true;
-        try { await invoke('close_document', { documentId: doc.documentId }); documents.delete(doc.documentId); await recoveryWriter.discard(doc).catch(error => recoveryWriter.warning(errorMessage(error))); }
+        try { await invoke('close_document', { documentId: doc.documentId }); documents.delete(doc.documentId); await recoveryWriter.discard(doc).catch(() => {}); }
         finally { doc.closing = false; }
       }
     }
@@ -200,6 +204,14 @@ function initializeFileTree() {
     else if (event.key === 'Tab') { closeTreeMenu(); treeMenuOrigin?.focus({ preventScroll: true }); }
     if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
   };
+  $('folder-items').addEventListener('focusin', event => {
+    const row = event.target.closest('.folder-entry');
+    if (!row) return;
+    const previous = $('folder-items').querySelector('.folder-entry[tabindex="0"]');
+    if (previous && previous !== row) previous.tabIndex = -1;
+    row.tabIndex = 0;
+    treeFocusPath = row.dataset.path;
+  });
   $('folder-items').addEventListener('keydown', event => {
     if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     const rows = [...$('folder-items').querySelectorAll('.folder-entry')];
@@ -216,16 +228,17 @@ function initializeFileTree() {
     if (event.key === 'ArrowRight') {
       if (!entry.directory) return;
       if (row.getAttribute('aria-expanded') !== 'true') {
-        expandedFolders.add(pathKey(entry.path)); renderFolderEntries();
+        expandedFolders.add(pathKey(entry.path)); renderFolderEntries(); persistWorkspace();
         const next = [...$('folder-items').querySelectorAll('.folder-entry')];
         const at = next.findIndex(item => samePath(item.dataset.path, entry.path));
-        (next[at + 1] || next[at])?.focus();
+        const child = next[at + 1];
+        if (child && isWithin(child.dataset.path, entry.path)) child.focus();
       } else {
         const child = rows[index + 1];
         if (child && isWithin(child.dataset.path, entry.path)) child.focus();
       }
     } else if (entry.directory && row.getAttribute('aria-expanded') === 'true') {
-      expandedFolders.delete(pathKey(entry.path)); renderFolderEntries(); treeRow(entry.path)?.focus();
+      expandedFolders.delete(pathKey(entry.path)); renderFolderEntries(); persistWorkspace(); treeRow(entry.path)?.focus();
     } else treeRow(dirname(entry.path))?.focus();
   });
   document.addEventListener('pointerdown', event => { if (!event.target.closest('#tree-menu,#folder-new')) closeTreeMenu(); });

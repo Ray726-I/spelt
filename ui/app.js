@@ -53,10 +53,7 @@ function saveState() {
   if (saveMachine.state === 'saving') return { text: 'Saving…', state: 'saving' };
   if (saveMachine.state === 'error') return { text: 'Save failed', state: 'error' };
   if (saveMachine.state === 'paused') return { text: 'Paused', state: 'paused' };
-  if (saveMachine.state === 'clean') return { text: 'Saved', state: 'saved' };
-  // Compact dirty label: the short "Edited" keeps the indicator footprint
-  // near the old Saved width so no wide gap is reserved. The full
-  // "Unsaved changes" meaning lives in the accessible name and tooltip.
+  if (saveMachine.state === 'clean') return owner.path ? { text: 'Saved', state: 'saved' } : { text: 'Untitled', state: 'untitled' };
   return { text: 'Edited', state: 'dirty' };
 }
 function commandError(error) {
@@ -88,8 +85,9 @@ function updateTitle() {
   // these values, so when none of them changed there is nothing to write: the
   // name, dirty flag and save state are stable for the whole typing burst.
   const state = saveState();
+  const protection = owner.documentId && owner.content !== owner.saved ? recoveryWriter.protection(owner) : '';
   const key = [name, owner.documentId || '', owner.path || activeFolder?.path || '', owner.active ? 1 : 0,
-    (owner.content !== owner.saved) ? 1 : 0, state.text, state.state, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
+    (owner.content !== owner.saved) ? 1 : 0, state.text, state.state, protection, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
   if (key === renderedTitleKey) return;
   renderedTitleKey = key;
   syncDocumentMode();
@@ -103,19 +101,18 @@ function updateTitle() {
   $('dirty-dot').hidden = !(owner.content !== owner.saved);
   const saveButton = $('save'), isDirty = (owner.content !== owner.saved);
   saveButton.classList.toggle('is-dirty', isDirty);
-  const saveLabel = !owner.active ? 'Save (Ctrl+S)'
-    : isDirty ? `Save (Ctrl+S) — unsaved changes in ${owner.name}` : 'Save (Ctrl+S) — all changes saved';
-  saveButton.setAttribute('aria-label', saveLabel);
-  saveButton.title = saveLabel;
   saveButton.dataset.state = state.state;
   const saveStateElement = $('save-state');
-  saveStateElement.textContent = state.text;
+  saveStateElement.textContent = state.state === 'dirty' && protection === 'recoverable' ? 'Draft' : state.text;
   saveStateElement.dataset.state = state.state;
-  // The short "Edited" label still announces the full meaning to assistive
-  // technology and hover, so nothing is lost by staying compact.
-  const accessibleText = state.state === 'dirty' ? 'Unsaved changes' : state.state === 'paused' ? 'Automatic saving paused' : state.text;
+  saveStateElement.dataset.protection = protection;
+  const protectionText = protection === 'recoverable' ? 'Draft recoverable'
+    : protection === 'unavailable' ? 'Recovery unavailable' : 'Draft protection pending';
+  const accessibleText = state.state === 'dirty' ? `Unsaved changes. ${protectionText}.`
+    : state.state === 'paused' ? 'Automatic saving paused'
+    : state.state === 'saved' && owner.path ? 'Saved to file' : state.text;
   const stateTitle = state.state === 'error' && ownerStatus?.error ? ownerStatus.error
-    : state.state === 'dirty' ? 'Unsaved changes' : state.state === 'paused' ? 'Automatic saving paused — save to review.' : '';
+    : state.state === 'dirty' ? accessibleText : state.state === 'paused' ? 'Automatic saving paused — save to review.' : '';
   saveStateElement.title = stateTitle;
   const compactSaveLabel = `Save (Ctrl+S) — ${state.state === 'error' ? `Save failed: ${ownerStatus?.error || ''}` : accessibleText}`;
   saveButton.title = compactSaveLabel;
@@ -215,7 +212,7 @@ function goHome() {
       activeFolder = null; folderEntries = []; expandedFolders.clear(); folderVisible = true;
       setLineEnding(null);
       mode = 'read'; root.dataset.mode = mode;
-      showWelcome(); status('');
+      showWelcome(); persistWorkspace(); status('');
     } finally {
       setTransitionLocked(false);
     }
@@ -494,7 +491,7 @@ function enqueue(action) {
   });
   return queue;
 }
-async function openPath(path, confirmed = false) {
+async function openPath(path, confirmed = false, view = null) {
   const existing = !confirmed && [...documents.values()].find(doc => samePath(doc.path, path));
   if (existing) return activateDocument(existing);
   if (!current.documentId && !confirmed && !(await allowDiscard())) return false;
@@ -513,16 +510,19 @@ async function openPath(path, confirmed = false) {
     if (!confirmed && document.documentId && documents.has(document.documentId)) return await activateDocument(documents.get(document.documentId), false);
     ++renderGeneration;
     previewSnapshot = null;
-    current = { ...document, name: document.name || basename(document.path), saved: document.content, writable: document.writable !== false, active: true };
+    current = { ...document, name: document.name || basename(document.path), saved: document.content, writable: document.writable !== false, active: true, view };
     const previousVersion = current.documentId && documents.get(current.documentId);
     if (confirmed && previousVersion) { current.revision = Math.max(current.revision || 0, previousVersion.revision || 0); await recoveryWriter.saved(previousVersion, previousVersion.revision || 0); }
     registerDocument(current);
     if (companionDocument && companionDocument !== current && current.documentId && companionDocument.documentId === current.documentId) companionDocument = current;
-    resetDocumentPresentation(); recordDocumentNavigation(current.path);
+    resetDocumentPresentation(view?.mode === 'edit' && !current.writable ? 'reading' : view?.mode);
+    recordDocumentNavigation(current.path);
     if (!document.documentId && activeFolder && !samePath(document.path, activeFolder.path) && !isWithin(document.path, activeFolder.path)) { activeFolder = null; folderEntries = []; expandedFolders.clear(); }
     if (activeFolder) expandParentsOf(document.path);
     setLineEnding(document.lineEnding || null);
-    showDocument(); focusPane('main'); $('reader-scroll').scrollTop = 0; await refreshEditorSurface(); scheduleCompanionRender(0); addRecent(current.path);
+    showDocument(); focusPane('main'); $('reader-scroll').scrollTop = 0; await refreshEditorSurface();
+    restoreWorkspacePosition(current);
+    scheduleCompanionRender(0); addRecent(current.path);
     // A picker/menu opener is hidden after opening; do not strand keyboard
     // focus on <body>. Leave focus alone when the user opened from the tree.
     if (!globalThis.document.activeElement || globalThis.document.activeElement === globalThis.document.body) $('reader-scroll').focus({ preventScroll: true });
@@ -666,12 +666,20 @@ function renderFolderEntries() {
   const scrollTop = $('folder-items').scrollTop;
   const previousFocus = document.activeElement?.closest?.('.folder-entry')?.dataset.path || null;
   list.replaceChildren();
-  if (!activeFolder) { renderedFolder = { path: null, entries: folderEntries }; return; }
+  if (!activeFolder) {
+    $('folder-scan-status').hidden = true;
+    renderedFolder = { path: null, entries: folderEntries };
+    return;
+  }
   $('folder-name').textContent = activeFolder.name || activeFolder.path;
   $('folder-name').title = activeFolder.path;
   for (const entry of folderEntries) {
     if (!entryIsVisible(entry)) continue;
     const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'treeitem');
+    button.setAttribute('aria-level', String((entry.depth || 0) + 1));
+    button.tabIndex = -1;
     button.className = `folder-entry${entry.directory ? ' directory' : ''}${samePath(current.path, entry.path) ? ' selected' : ''}`;
     button.style.setProperty('--depth', entry.depth);
     button.title = entry.path;
@@ -681,7 +689,7 @@ function renderFolderEntries() {
       button.setAttribute('aria-expanded', String(expanded));
       const chevron = icon('chevron'); chevron.classList.add('tree-chevron'); button.append(chevron);
       const folderIcon = icon(expanded ? 'folder-open' : 'folder'); folderIcon.classList.add('tree-folder'); button.append(folderIcon);
-      button.onclick = () => { expanded ? expandedFolders.delete(pathKey(entry.path)) : expandedFolders.add(pathKey(entry.path)); renderFolderEntries(); };
+      button.onclick = () => { expanded ? expandedFolders.delete(pathKey(entry.path)) : expandedFolders.add(pathKey(entry.path)); renderFolderEntries(); persistWorkspace(); };
     } else {
       const spacer = document.createElement('span'); spacer.className = 'tree-spacer'; button.append(spacer);
       const glyph = fileIcon(entry.name || entry.path); glyph.classList.add('tree-file'); button.append(glyph);
@@ -692,6 +700,8 @@ function renderFolderEntries() {
     bindTreeEntry(button, entry);
     list.append(button);
   }
+  const tabStop = treeRow(previousFocus || treeFocusPath) || treeRow(current.path) || list.querySelector('.folder-entry');
+  if (tabStop) tabStop.tabIndex = 0;
   if (!folderEntries.length) {
     const empty = document.createElement('div'); empty.className = 'sidebar-empty';
     const title = document.createElement('strong'); title.textContent = 'No Markdown files';
@@ -720,8 +730,36 @@ function syncFolderSelection() {
     else button.removeAttribute('aria-current');
   }
 }
-async function openFolderPath(path, confirmed = false) {
-  if (documents.size) { const listing = await invoke('open_folder', { path }); if (!listing || !Array.isArray(listing.entries)) throw new Error('The folder could not be read.'); activeFolder = { path: listing.path, name: listing.name || basename(listing.path) }; folderEntries = listing.entries; expandedFolders.clear(); folderVisible = true; outlineVisible = false; clearFolderSearch(); if ($('document-view').hidden) { showDocument(); await refreshEditorSurface(); } renderFolderEntries(); dockTab = 'files'; dockVisible = true; dockAutoClosed = false; dockAutoClosedTab = null; renderNavigationDock(); if (!current.active) ($('folder-items').querySelector('.folder-entry') || $('folder-new'))?.focus({ preventScroll: true }); return true; }
+function updateFolderListing(listing) {
+  if (!listing || !Array.isArray(listing.entries)) throw new Error('The folder could not be read.');
+  activeFolder = { path: listing.path, name: listing.name || basename(listing.path) };
+  folderEntries = listing.entries;
+  const limits = [];
+  if (listing.skipped) limits.push(`${listing.skipped} unreadable ${listing.skipped === 1 ? 'entry' : 'entries'}`);
+  if (listing.truncated) limits.push('scan limit reached');
+  const notice = $('folder-scan-status');
+  notice.textContent = limits.length ? `Folder listing is partial (${limits.join(', ')}).` : '';
+  notice.hidden = limits.length === 0;
+}
+function adoptFolderListing(listing, expanded) {
+  updateFolderListing(listing);
+  expandedFolders = new Set(expanded);
+  folderVisible = true;
+  outlineVisible = false;
+  clearFolderSearch();
+  if (current.path) expandParentsOf(current.path);
+  persistWorkspace();
+}
+async function openFolderPath(path, confirmed = false, { focus = true, expanded = [] } = {}) {
+  if (documents.size) {
+    adoptFolderListing(await invoke('open_folder', { path }), expanded);
+    if ($('document-view').hidden) { showDocument(); await refreshEditorSurface(); }
+    renderFolderEntries();
+    dockTab = 'files'; dockVisible = true; dockAutoClosed = false; dockAutoClosedTab = null;
+    renderNavigationDock();
+    if (focus && !current.active) ($('folder-items').querySelector('.folder-entry') || $('folder-new'))?.focus({ preventScroll: true });
+    return true;
+  }
   if (!confirmed && !(await allowDiscard())) return false;
   // The scan and the backend document reset are asynchronous, so protect the
   // outgoing document as soon as departure is approved. Otherwise typing during
@@ -737,10 +775,8 @@ async function openFolderPath(path, confirmed = false) {
     await invoke('new_document');
     if (companionDocument === current) closeReadingCompanion();
     ++renderGeneration;
-    activeFolder = { path: listing.path, name: listing.name || basename(listing.path) }; folderEntries = listing.entries;
-    clearFolderSearch();
-    expandedFolders.clear(); folderVisible = true;
     current = { path: null, name: 'Untitled.md', content: '', saved: '', active: false };
+    adoptFolderListing(listing, expanded);
     previewSnapshot = null; $('find-bar').hidden = true; $('replace-bar').hidden = true; syncFindMachine();
     setLineEnding(null);
     mode = 'read'; root.dataset.mode = mode;
@@ -751,13 +787,9 @@ async function openFolderPath(path, confirmed = false) {
     showDocument(); $('reader-scroll').scrollTop = 0; status('');
     $('folder-empty').querySelector('h1').textContent = folderEntries.some(entry => !entry.directory) ? 'Folder opened' : 'No Markdown files';
     $('folder-empty').querySelector('p').textContent = folderEntries.some(entry => !entry.directory) ? 'Open file explorer (Ctrl+B) or use Quick open (Ctrl+P) to choose a Markdown file.' : 'This folder has no Markdown files. Open another folder to browse it.';
-    const limits = [];
-    if (listing.skipped) limits.push(`${listing.skipped} unreadable ${listing.skipped === 1 ? 'entry was' : 'entries were'} skipped`);
-    if (listing.truncated) limits.push('only the first 5,000 entries are shown');
-    if (limits.length) toast(`Folder opened with limits: ${limits.join('; ')}.`);
     // The picker/menu opener is gone; put keyboard focus on the first file so
     // the tree can be browsed without tabbing through the whole chrome.
-    ($('folder-items').querySelector('.folder-entry') || $('folder-new'))?.focus({ preventScroll: true });
+    if (focus) ($('folder-items').querySelector('.folder-entry') || $('folder-new'))?.focus({ preventScroll: true });
     return true;
   } finally {
     setTransitionLocked(false);
@@ -768,6 +800,45 @@ function requestOpenLocation(path) {
     if (await invoke('path_is_directory', { path })) return openFolderPath(path);
     return openPath(path);
   });
+}
+async function restoreStartupWorkspace(layout, launchPaths) {
+  const unavailable = new Map();
+  const recordFailure = path => { unavailable.set(pathKey(path), path); status(''); };
+  restoringWorkspace = true;
+  try {
+    for (const path of launchPaths) await requestOpenLocation(path);
+    if (!current.active && !activeFolder) {
+      const paths = layout.paths || [];
+      const remembered = [...new Set([paths.find(path => samePath(path, layout.activePath)), ...paths].filter(Boolean))];
+      await enqueue(async () => {
+        if (current.active || activeFolder) return;
+        for (const path of remembered) {
+          try {
+            if (await openPath(path, false, layout.views?.get(pathKey(path)))) break;
+          } catch { recordFailure(path); }
+        }
+      });
+    }
+    if (layout.folder && !activeFolder) {
+      await enqueue(async () => {
+        try { await openFolderPath(layout.folder.path, false, { focus: !current.active, expanded: layout.folder.expanded }); }
+        catch { recordFailure(layout.folder.path); }
+      });
+    }
+    for (const path of layout.paths || []) {
+      if (unavailable.has(pathKey(path))) continue;
+      try { await loadBackgroundTab(path, layout.views?.get(pathKey(path))); }
+      catch { recordFailure(path); }
+    }
+  } finally {
+    restoringWorkspace = false;
+    persistWorkspace();
+    if (unavailable.size) {
+      const names = [...unavailable.values()].slice(0, 3).map(basename).join(', ');
+      const remaining = unavailable.size > 3 ? ` and ${unavailable.size - 3} more` : '';
+      toast(`Could not restore ${unavailable.size} workspace ${unavailable.size === 1 ? 'item' : 'items'} (${names}${remaining}).`);
+    }
+  }
 }
 async function save(saveAs = false, force = false, owner = current, automatic = false) {
   if (!owner.active || owner.closing) return false;
@@ -1823,12 +1894,19 @@ async function start() {
   await invoke('ready').catch(() => {});
   workspaceWindowLabel = state.windowLabel || 'main';
   const startupLayout = workspaceWindowLabel === 'main' && preferences.get('restoreSession', true) ? restorableWorkspaceLayout() : {};
-  if (state.pendingTransfer) await mountTransferredDocument(state.pendingTransfer);
-  else if (workspaceWindowLabel === 'main') await reviewRecovery();
-  const layout = startupLayout;
-  for (const path of Array.isArray(state.paths) ? state.paths : []) if (typeof path === 'string' && path) requestOpenLocation(path);
-  for (const path of layout.paths || []) enqueue(async () => { if ([...documents.values()].some(doc => samePath(doc.path || doc.originalPath, path))) return; await openPath(path); });
-  if (layout.activePath) enqueue(async () => { const doc = [...documents.values()].find(d => samePath(d.path, layout.activePath)); if (doc) await activateDocument(doc); });
+  const launchPaths = Array.isArray(state.paths) ? state.paths.filter(path => typeof path === 'string' && path) : [];
+  if (state.pendingTransfer) {
+    await mountTransferredDocument(state.pendingTransfer);
+    for (const path of launchPaths) requestOpenLocation(path);
+  }
+  else {
+    const mainWindow = workspaceWindowLabel === 'main';
+    const reviewBeforeRestore = mainWindow && !launchPaths.length;
+    void (reviewBeforeRestore ? reviewRecovery({ quiet: true }) : Promise.resolve())
+      .then(() => restoreStartupWorkspace(startupLayout, launchPaths))
+      .then(() => mainWindow && !reviewBeforeRestore && reviewRecovery({ quiet: true, defer: true }))
+      .catch(toast);
+  }
   await window.__TAURI__.webview?.getCurrentWebview?.()?.onDragDropEvent?.(event => {
     const type = event.payload?.type, paths = Array.isArray(event.payload?.paths) ? event.payload.paths : [];
     if (type === 'enter') updateDropOverlay(paths);

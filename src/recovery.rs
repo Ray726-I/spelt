@@ -198,13 +198,36 @@ impl Store {
         }
         let mut floor = self.floor(&record.document_id)?;
         let previous = self.restore(&record.document_id).ok();
-        if floor.retired
-            || record.revision <= floor.revision
-            || record.revision <= floor.high_water
+        if floor.retired || record.revision <= floor.revision {
+            return Err("Stale recovery revision".into());
+        }
+        if record.revision <= floor.high_water
             || previous
                 .as_ref()
                 .is_some_and(|r| record.revision <= r.revision)
         {
+            // The previous attempt may have written the generation and then
+            // failed before its ordering record became durable. Replay only a
+            // byte-identical draft with the same baseline and revision.
+            if record.revision >= floor.high_water
+                && self
+                    .generation(&record.document_id, "current")
+                    .is_ok_and(|current| {
+                        current.revision == record.revision
+                            && current.content == record.content
+                            && current.name == record.name
+                            && current.original_path == record.original_path
+                            && current.baseline_fingerprint == record.baseline_fingerprint
+                            && current.bom == record.bom
+                            && current.crlf == record.crlf
+                    })
+            {
+                floor.high_water = record.revision;
+                return self.atomic(
+                    &self.path(&record.document_id, "floor")?,
+                    &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
+                );
+            }
             return Err("Stale recovery revision".into());
         }
         let id = record.document_id.clone();
@@ -296,6 +319,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_replays_an_identical_snapshot_but_rejects_reused_revisions() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::new(directory.path().to_path_buf());
+        store.write(record(1)).unwrap();
+        let mut retry = record(1);
+        retry.snapshot_time += 1;
+        store.write(retry.clone()).unwrap();
+        retry.content.push_str("changed");
+        assert!(store.write(retry).is_err());
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 1");
+    }
     fn record(revision: u64) -> Record {
         Record {
             document_id: "doc-1".into(),

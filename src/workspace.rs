@@ -354,6 +354,7 @@ impl Registry {
         window: &str,
         path: &Path,
         reuse: bool,
+        activate: bool,
     ) -> Result<(String, Document), String> {
         let canonical = path.canonicalize().map_err(|e| e.to_string())?;
         if let Some((id, _)) = self
@@ -365,11 +366,13 @@ impl Registry {
         }
         let main_active = self.active.clone();
         let (id, data) = self.open_with_reuse(path, reuse)?;
-        if window != "main" {
+        if window != "main" || !activate {
             self.active = main_active;
         }
         self.owners.insert(id.clone(), window.into());
-        self.activate_for(window, &id)?;
+        if activate {
+            self.activate_for(window, &id)?;
+        }
         Ok((id, data))
     }
     pub fn begin_transfer(
@@ -554,11 +557,14 @@ mod tests {
         std::fs::write(&a, "a").unwrap();
         std::fs::write(&b, "b").unwrap();
         let mut r = Registry::default();
-        let (first, _) = r.open_for("main", &a, true).unwrap();
-        r.open_for("workspace-test", &b, true).unwrap();
+        let (first, _) = r.open_for("main", &a, true, true).unwrap();
+        let (background, _) = r.open_for("workspace-test", &b, true, false).unwrap();
+        assert_eq!(r.active.as_deref(), Some(first.as_str()));
+        assert!(!r.window_active.contains_key("workspace-test"));
+        r.activate_for("workspace-test", &background).unwrap();
         assert_eq!(r.id_for("main", None, true).unwrap(), first);
         std::fs::write(&a, "external").unwrap();
-        assert!(r.open_for("workspace-test", &a, false).is_err());
+        assert!(r.open_for("workspace-test", &a, false, true).is_err());
         assert!(r.save(&first, &a, "edit", false).is_err());
     }
     #[test]

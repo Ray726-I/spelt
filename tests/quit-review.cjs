@@ -53,8 +53,8 @@ async function editedSession(id, content, saved, path = `/tmp/${id}.md`) {
     } finally { await session.close(); }
   }
 
-  // Discard is durable before destruction, closes only via the existing
-  // close_window command, and keeps the quit lock through the pending native
+  // Discard closes only via the existing close_window command and keeps
+  // the quit lock through the pending native
   // destruction so a queued autosave cannot write the discarded text.
   {
     const session = await editedSession('discard-doc', 'discarded text', 'saved text');
@@ -81,14 +81,12 @@ async function editedSession(id, content, saved, path = `/tmp/${id}.md`) {
     } finally { await session.close(); }
   }
 
-  // A recovery cleanup failure blocks destruction and reports cancellation.
+  // Explicit Discard can close a window even when recovery is unavailable.
   {
     const session = await editedSession('recovery-doc', 'unsaved recovery', 'saved recovery');
     try {
       const { page } = session;
       await page.evaluate(() => {
-        // A non-strict flush may run from rememberDocument and swallow the
-        // error; the strict close path must still surface it.
         recoveryWriter.changed(current);
         const original = window.__TAURI__.core.invoke;
         window.__TAURI__.core.invoke = (command, args = {}) => command === 'recovery_write'
@@ -97,12 +95,14 @@ async function editedSession(id, content, saved, path = `/tmp/${id}.md`) {
       });
       await fire(page, 'request-close', { quitToken: 73 });
       await page.waitForSelector('#confirm-dialog[open]');
+      await page.waitForFunction(() => $('recovery-warning').textContent.includes('recovery disk full'));
       await page.getByRole('button', { name: 'Discard', exact: true }).click();
-      await page.waitForFunction(() => calls.some(call => call.command === 'quit_window_cancel'));
-      assert.equal(await page.evaluate(() => calls.some(call => call.command === 'close_window')), false, 'recovery failure must prevent destruction');
-      assert.equal(await page.evaluate(() => documents.has('recovery-doc')), true);
-      assert.equal(await page.evaluate(() => quitCloseState), null);
-      assert.equal(await page.evaluate(() => transitionLocked), false);
+      await page.waitForFunction(() => calls.some(call => call.command === 'close_window'));
+      assert.deepEqual(await page.evaluate(() => calls.find(call => call.command === 'close_window').args), {
+        quitToken: 73, discardRecovery: [{ documentId: 'recovery-doc' }]
+      });
+      assert.equal(await page.evaluate(() => calls.some(call => call.command === 'quit_window_cancel')), false);
+      assert.equal(await page.evaluate(() => transitionLocked), true);
     } finally { await session.close(); }
   }
 
@@ -164,5 +164,5 @@ async function editedSession(id, content, saved, path = `/tmp/${id}.md`) {
     } finally { await session.close(); }
   }
 
-  console.log('PASS: sequential quit cancel, discard durability, autosave suppression, recovery failure, and timeout safety.');
+  console.log('PASS: sequential quit, discard during recovery failure, autosave suppression, and timeout safety.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

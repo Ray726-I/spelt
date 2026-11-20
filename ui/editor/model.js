@@ -316,17 +316,21 @@ let sourceParseCount = 0, sourceParseBytes = 0, rebaseFast = 0, rebaseWalk = 0;
 export function resetEditorStats() { sourceParseCount = 0; sourceParseBytes = 0; rebaseFast = 0; rebaseWalk = 0; }
 export function editorStats() { return { sourceParses: sourceParseCount, sourceParseBytes, rebaseFast, rebaseWalk }; }
 
-// Attach a canonical parse to the document the committed transaction actually
-// produced. A source-first commit replaces the whole editor document with the
-// candidate's content Fragment, and ProseMirror keeps that Fragment's identity
-// when nothing repaired the transaction. Every top-level node in `doc` is then
-// the same immutable instance the parse produced, so segment nodes and ledger
-// owners (keyed by position in that same tree) are already anchored: only the
-// ledger's document pointer needs to move. Rebasing in that case would walk
-// every descendant and re-check every owner for no change at all.
+function sharesTopLevelNodes(first, second) {
+  if (first.content === second.content) return true;
+  if (first.childCount !== second.childCount) return false;
+  for (let index = 0; index < first.childCount; index++) {
+    if (first.child(index) !== second.child(index)) return false;
+  }
+  return true;
+}
+
+// A local replacement gives the transaction a new root fragment. If its
+// immutable children are all the candidate's own nodes, every descendant
+// and ledger owner is already attached.
 export function attachModel(parsed, doc) {
   const ledger = parsed.ledger;
-  if (ledger && ledger.doc === parsed.doc && parsed.doc.content === doc.content && parsed.segments.length === doc.childCount) {
+  if (ledger && ledger.doc === parsed.doc && parsed.segments.length === doc.childCount && sharesTopLevelNodes(parsed.doc, doc)) {
     ledger.doc = doc;
     rebaseFast++;
     return { ...parsed, doc, segments: parsed.segments, ledger };

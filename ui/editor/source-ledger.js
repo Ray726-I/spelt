@@ -1122,6 +1122,22 @@ function findRunRich(runs, position, bias) {
   return sorted[0];
 }
 
+export function ownerAtRichStart(ledger, position, type) {
+  const { owners } = ledger;
+  let low = 0, high = owners.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (owners[middle].pmFrom < position) low = middle + 1;
+    else high = middle;
+  }
+  for (let index = low; index < owners.length; index++) {
+    const owner = owners[index];
+    if (owner.pmFrom !== position) break;
+    if (owner.type === type) return owner;
+  }
+  return null;
+}
+
 function ownerAtSource(owners, offset) {
   let best = null;
   for (const owner of owners) {

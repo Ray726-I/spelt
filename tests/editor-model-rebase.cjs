@@ -215,6 +215,23 @@ for (const source of [ATLAS, atlasSource]) {
     assert.equal(updateSource(model.doc, model).source, source, 'fragment-identity commit round-trips the exact source');
   }
 
+  // Replace the changed block only. Its siblings and descendants keep
+  // their identity even though the transaction creates a different Fragment.
+  {
+    const parsed = parseSource(source);
+    const original = parsed.doc;
+    const index = 1, before = original.child(0).nodeSize;
+    const previous = original.copy(original.content.replaceChild(index,
+      schema.nodes.heading.create({ level: 1 }, schema.text('Before editing'))));
+    const state = EditorState.create({ schema, doc: previous });
+    const committed = state.tr.replaceWith(before, before + previous.child(index).nodeSize, original.child(index)).doc;
+    assert.notEqual(committed.content, original.content);
+    resetEditorStats();
+    const model = attachModel(parsed, committed);
+    assert.equal(editorStats().rebaseWalk, 0, 'a local replacement keeps all candidate node identities');
+    assertOwnerNodesBound(model, 'local commit');
+  }
+
   // --- Repair / divergence fallbacks --------------------------------------
   // Case 3: an appendTransaction repair changed one block. The previous
   // behavior (full walk, then a fresh ledger because the old one no longer

@@ -4,8 +4,8 @@ const esbuild = require('esbuild');
 const path = require('node:path');
 const { Transform } = require('prosemirror-transform');
 const outfile = path.resolve('target/editor-source-ledger-burst.cjs');
-esbuild.buildSync({ stdin: { contents: "export {tryTextEdits,trySourceCardEdit} from './ui/editor/source-edits.js'; export {parseSource,schema} from './ui/editor/model.js'; export {mapSource,mapRich} from './ui/editor/source-ledger.js';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
-const { tryTextEdits, trySourceCardEdit, parseSource, schema, mapSource, mapRich } = require(outfile);
+esbuild.buildSync({ stdin: { contents: "export {tryTextEdits,trySourceCardEdit} from './ui/editor/source-edits.js'; export {parseSource,schema,editorStats,resetEditorStats} from './ui/editor/model.js'; export {mapSource,mapRich} from './ui/editor/source-ledger.js';", resolveDir: process.cwd() }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
+const { tryTextEdits, trySourceCardEdit, parseSource, schema, editorStats, resetEditorStats, mapSource, mapRich } = require(outfile);
 const source = '# Burst\n\nOpening paragraph with enough words.\n\n' + ('| A | B |\n| --- | --- |\n| one | two |\n\nA **marked** paragraph.\n\n').repeat(400);
 let model = parseSource(source);
 const initial = model;
@@ -95,4 +95,46 @@ let card = parseSource(cardSource, { from: cardSource.indexOf('```'), to: cardSo
 let at = card.source.indexOf('beta') + 2;
 for (let i = 0; i < 20; i++) { card = trySourceCardEdit(card, { from: at, to: at, insert: 'q' }); assert.ok(card); at++; }
 assertEquivalent(card);
+// The text proof must apply inside a large table or list and to literal
+// fences, without reparsing unrelated rows, and preserve exact mappings.
+const structured = '# Large table\n\n| Label | Value |\n| --- | --- |\n'
+  + '| plain table words | another value |\n'.repeat(240)
+  + '\n> Quoted ordinary words.\n\n- Nested list words.\n\n```python\nfunction argument text\n```\n';
+const structuredBase = parseSource(structured);
+for (const needle of ['table words', 'ordinary words', 'list words', 'argument text']) {
+  let current = structuredBase;
+  let offset = structured.lastIndexOf(needle) + 3;
+  resetEditorStats();
+  for (let i = 0; i < 5; i++) {
+    const pos = mapSource(current.ledger, offset).pm;
+    const text = i === 2 ? (needle === 'argument text' ? '\n' : ',') : 'x';
+    const tr = new Transform(current.doc).insert(pos, schema.text(text));
+    current = tryTextEdits(current, [tr], tr.doc);
+    assert.ok(current); offset++;
+  }
+  assert.equal(editorStats().sourceParses, 0, `typing inside ${needle} uses its verified literal source run`);
+  assertEquivalent(current);
+}
+// Moving from one run to another should not flatten a large document
+// on the very next keystroke. Later moves may settle a bounded chain.
+{
+  let current = parseSource(source);
+  const editAt = needle => {
+    const at = current.source.lastIndexOf(needle) + 1;
+    const position = mapSource(current.ledger, at).pm;
+    const tr = new Transform(current.doc).insert(position, schema.text('z', current.doc.resolve(position).marks()));
+    current = tryTextEdits(current, [tr], tr.doc);
+    assert.ok(current);
+  };
+  editAt('Opening');
+  let reads = 0;
+  current.ledger.owners = new Proxy(current.ledger.owners, { get(target, key, receiver) {
+    if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) reads++;
+    return Reflect.get(target, key, receiver);
+  } });
+  editAt('paragraph.');
+  assert.ok(reads < 150, `moving to another run should keep the next edit local, observed ${reads} owner reads`);
+  for (const needle of ['marked', 'one', 'two', 'marked']) editAt(needle);
+  assertEquivalent(current);
+}
 console.log('PASS: large-document typing rebases only local ledger records and retains exact immutable snapshots across runs.');

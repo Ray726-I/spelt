@@ -10,7 +10,7 @@ import { inputRules, wrappingInputRule, textblockTypeInputRule, InputRule } from
 import MarkdownIt from 'markdown-it';
 import { decodeHTML, decodeHTMLAttribute } from 'entities';
 import { schema, parseSource, updateSource, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, safeDestination, INLINE_HTML_SPAN_TAGS } from './model.js';
-import { buildLedger, applySourcePatches } from './source-ledger.js';
+import { buildLedger, applySourcePatches, ownerAtRichStart } from './source-ledger.js';
 import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit } from './source-edits.js';
 import { createHeadingMetadata } from './headings.js';
 import { parser as markdownParser, GFM } from '@lezer/markdown';
@@ -355,16 +355,28 @@ export function createRichEditor(parent, options) {
     return enclosure;
   }
 
-  // Commit a canonical parse through the existing view. model.js reattaches
-  // the parse to the document ProseMirror actually produced (including the
-  // identity fast path) before the result is adopted.
-  function commitCandidate(candidate, nextSelection, typing, sourceEdit) {
-    const size = view.state.doc.content.size;
+  // The incremental candidate shares the original nodes outside the edited
+  // block. Dispatch its one replacement so the view can keep the rest of
+  // the document and its position maps.
+  function localSourceTransaction(candidate) {
+    const { doc } = view.state;
+    if (doc.childCount !== candidate.doc.childCount) return null;
+    const start = doc.content.findDiffStart(candidate.doc.content);
+    if (start === null) return view.state.tr;
+    const pos = doc.resolve(start), index = pos.index(0);
+    if (index >= doc.childCount) return null;
+    const from = pos.depth ? pos.before(1) : pos.pos;
+    const tr = view.state.tr.replaceWith(from, from + doc.child(index).nodeSize, candidate.doc.child(index));
+    return tr.doc.eq(candidate.doc) ? tr : null;
+  }
+
+  function commitCandidate(candidate, nextSelection, typing, sourceEdit, incremental) {
     const pmAnchor = sourceToRich(candidate, nextSelection.anchor);
     const pmHead = sourceToRich(candidate, nextSelection.head);
     let tr;
     try {
-      tr = view.state.tr.replaceWith(0, size, candidate.doc.content);
+      tr = (incremental && localSourceTransaction(candidate))
+        || view.state.tr.replaceWith(0, view.state.doc.content.size, candidate.doc.content);
       tr = tr.setSelection(TextSelection.between(tr.doc.resolve(pmAnchor), tr.doc.resolve(pmHead)));
       tr.setMeta('folio-source-commit', { model: candidate, selection: nextSelection, typing, sourceEdit });
     } catch {
@@ -408,7 +420,7 @@ export function createRichEditor(parent, options) {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
       return { handled: true, committed: false };
     }
-    let parsed;
+    let parsed, incremental = false;
     try {
       let sourceEdit = model.sourceEdit;
       if (sourceEdit) {
@@ -420,7 +432,7 @@ export function createRichEditor(parent, options) {
         editDebug.reason = '';
         parsed = trySourceCardEdit(model, { from, to, insert });
       } else parsed = trySourceEdit(model, { from, to, insert });
-      if (parsed) editDebug.sourceFast++;
+      if (parsed) { incremental = true; editDebug.sourceFast++; }
       else {
         if (!editDebug.reason && sourceEdit) editDebug.reason = 'source-card';
         editDebug.sourceFallback++;
@@ -438,7 +450,7 @@ export function createRichEditor(parent, options) {
     const relativeHead = nextSelection ? nextSelection.head : insert.length;
     const anchor = Math.max(0, Math.min(patched.source.length, from + relativeAnchor));
     const head = Math.max(0, Math.min(patched.source.length, from + relativeHead));
-    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert });
+    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert }, incremental);
     return { handled: true, committed };
   }
 
@@ -737,7 +749,7 @@ export function createRichEditor(parent, options) {
       if (!ledger) {
         try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); } catch { return null; }
       }
-      const owner = ledger?.owners?.find(entry => entry.pmFrom === pos && entry.type === 'code_block');
+      const owner = ledger && ownerAtRichStart(ledger, pos, 'code_block');
       let sourceFrom, sourceTo;
       if (owner?.confidence === 'exact' && owner.supported !== false) ({ sourceFrom, sourceTo } = owner);
       else {
@@ -1646,7 +1658,7 @@ export function createRichEditor(parent, options) {
         try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); }
         catch { return null; }
       }
-      const owner = ledger?.owners?.find(entry => entry.pmFrom === pos && entry.type === 'raw_block');
+      const owner = ledger && ownerAtRichStart(ledger, pos, 'raw_block');
       if (!owner || owner.confidence !== 'exact' || owner.supported === false) return null;
       if (!Number.isInteger(owner.sourceFrom) || !Number.isInteger(owner.sourceTo)) return null;
       if (owner.sourceFrom < 0 || owner.sourceTo > model.source.length || owner.sourceFrom > owner.sourceTo) return null;

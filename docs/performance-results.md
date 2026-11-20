@@ -1,5 +1,16 @@
 # Performance measurements — final implementation
 
+For a native Linux baseline, `npm run test:native-editor` reports launch to
+document title and time from the Save shortcut until the expected bytes and
+clean title are observable. These are Xvfb smoke measurements that include
+polling and synthetic keyboard dispatch. Use compositor presentation data for
+input-to-paint, and repeat measurements across cold launch, light documents,
+and large workspaces before setting budgets.
+
+Run `npm run bench:interactions -- --workspace` for a browser baseline of
+navigation-to-editor readiness and warm tab switching on the 100 KiB prose
+fixture. The harness uses a mocked native bridge and a next-frame sample.
+
 Measured on 2026-11-03 (Asia/Kolkata) during the performance-recovery work, which is now committed to `main`. This report supersedes the first implementation comparison: that iteration still rejected independent edits whenever an unrelated block had a partial mapping. The final comparison includes the owner-local eligibility, validated boundary affinity, and narrow plain-paragraph proof.
 
 ## Outcome
@@ -31,15 +42,25 @@ Environment: 13th Gen Intel(R) Core(TM) i5-13500H; linux 7.2.14-1-omarchy; Node 
 
 Run `npm run bench:keystrokes` and `node scripts/bench-interactions.cjs` separately, after building the editor bundle. Both emit JSON to stdout and progress to stderr. Chromium required sandbox escalation in this environment. Fixture/native export: `node scripts/bench-interactions.cjs --write-fixtures /tmp/folio-native-fixtures`. Corrected lifecycle-only diagnostics use `node scripts/bench-interactions.cjs --lifecycle-only`. An individual interaction fixture can be selected with `--fixtures tables150,tables500`. A separate bounded typing stress run uses `node scripts/bench-keystrokes.cjs --sizes 250 --chars 8 --warmup 2`.
 
+To sample typing across a 1 MiB document, run `node scripts/bench-keystrokes.cjs --sizes 1024 --positions start,middle,end --scenarios interior,boundary`. Each row includes parser and model-rebase counter deltas, incremental edit counts, and fallback reasons for timed edits. The historical rows use the default start position.
+
 Typing uses three warmups followed by 12 accepted edits for each scenario at each size. Stress uses two warmups and eight accepted edits. Each size starts a fresh browser; scenarios run in the reported order against that document. Plain and marked interiors, the end of a plain text run, alternating space/period, Backspace, Unicode insertText and synthetic composition are reported separately. Editing is near the beginning of the document. These fixtures do not model every syntax boundary.
 
-Canonical publication is measured in-page with a minimal `current.content` setter hook; it includes that hook but no geometry/trace instrumentation. Keyboard scenarios report keydown→source and beforeinput→source. Unicode and composition insertText have no keydown, so that column is empty. Synthetic compositionstart/end wrap browser insertText: this is a composition-path probe, **not an OS IME measurement**. Candidate windows, composition updates and native language input remain untested.
+Canonical publication is measured in-page with a minimal `current.content` setter hook; it includes that hook but no geometry/trace instrumentation. Keyboard scenarios report keydown→source and beforeinput→source. Unicode and composition insertText have no keydown, so that column is empty. Synthetic compositionstart/end wrap browser insertText: this is a composition-path probe, **not an OS IME measurement**. The timing benchmark excludes candidate windows and native language input. The separate `npm run test:native-ime` smoke exercises native input through fcitx5 and Mozc.
 
 Beforeinput→double-rAF is only a frame approximation: rAF executes before paint. It is not input-to-paint, EventTiming presentation data, GPU presentation, or native frame latency. The finalized harness also records supported EventTiming durations with a 16 ms threshold. These browser-rounded event→next-render estimates include warmup events, are not necessarily one entry per edit, and do not provide native presentation timestamps. Native presentation measurement remains open. Median below is the upper middle sample, p95 uses nearest rank, and worst is the maximum. Small samples give indicative distributions, not robust hardware-independent latency guarantees.
 
 Interactions use actual browser pointer moves, wheels, pointer capture on the contents divider, and browser viewport resizing, paced by rAF. Each fixture runs one warmup workload and one measured workload; frame sample counts are reported. Work includes cells/prose/gutters, preview scrolling, outline nested scrolling, sidebar dragging, viewport changes and a nested code pane wheel when mounted. The 300/1,000-heading fixtures collapse their top branch before the workloads. The 150/500-table fixtures have identical table/prose repetition. The media fixture includes long code, math and a blocked remote image; it does not measure image downloads/decoding.
 
 A fresh browser runs a separate diagnostic pass with geometry instrumentation and a DevTools timeline trace. Rectangle counts include the harness's few setup reads. FunctionCall and EventDispatch durations are diagnostic samples, not isolated application handler costs or CPU percentages; trace events may nest. Layout and style recalculation distributions are recorded separately. Do not sum nested durations. Timed frame samples include no geometry wrapper or tracing. Long tasks use the browser >50 ms observer definition. A separate fresh-browser lifecycle pass runs 10 prose document replacements and five tables150 replacements, with 550 ms settling, forced Chromium GC, JS heap/DOM/listener counters and overlay counts. These bounded diagnostics include bridge/harness retention and do not prove the absence of leaks. Browser close/reopen retention, native resident memory and clean app-open latency are unmeasured.
+
+## Large-document follow-up
+
+On the current Chromium fixture, the 1 MiB interior and run-boundary tests near the start went from 60.8 and 61.0 ms to 17.3 and 15.7 ms beforeinput→source p95. These runs used five warmups and 20 measured edits per case. The same tests at 250 KiB measured 5.3 and 5.4 ms after the change. A 15-edit interior test at 1 MiB measured 18.2, 16.9, and 19.8 ms near the start, middle, and end. In the separate seven-scenario run, p95 ranged from 4.5 to 6.1 ms at 250 KiB and 13.3 to 19.5 ms at 1 MiB, including synthetic composition.
+
+After the audit fixes, a 20-edit Chromium run measured 5.2 and 3.6 ms p95 at 250 KiB, and 12.6 and 11.3 ms at 1 MiB, for interior and run-boundary source updates.
+
+Documents with at least 1,500 top-level blocks defer rendering work for short offscreen paragraphs in wide viewports on supporting engines. Until one of those paragraphs has been rendered, its reserved height is one line. Long and multiline paragraphs, inline media, narrow viewports, and print use full layout.
 
 ## Capture provenance
 

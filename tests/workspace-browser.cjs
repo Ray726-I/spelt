@@ -154,12 +154,20 @@ const { openEditor } = require('./editor-browser.cjs');
   assert.equal(await page.evaluate(() => current.closing), undefined, 'reopened tabs are not stuck in the closing state');
   await page.evaluate(() => {
    const original = window.__TAURI__.core.invoke;
-   window.__TAURI__.core.invoke = (cmd, args) => cmd === 'recovery_discard' && args.documentId === current.documentId ? new Promise(resolve => { window.releaseDiscard = resolve; }) : original(cmd, args);
+    const id = current.documentId;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (args?.documentId === id && cmd === 'close_document') return new Promise(resolve => { window.releaseClose = resolve; });
+      if (args?.documentId === id && cmd === 'recovery_discard') return new Promise(resolve => { window.releaseDiscard = resolve; });
+      return original(cmd, args);
+    };
    window.closePending = closeWorkspaceDocument(current);
   });
-  await page.waitForFunction(() => !!window.releaseDiscard);
+  await page.waitForFunction(() => !!window.releaseClose);
   assert.equal(await page.evaluate(() => { const before = current.content; editor.replaceContent('too late'); return current.content === before; }), true, 'committing closure locks the outgoing editor');
-  await page.evaluate(() => window.releaseDiscard()); await page.evaluate(() => window.closePending);
+  await page.evaluate(() => window.releaseClose());
+  await page.waitForFunction(() => !!window.releaseDiscard && !documents.has('reopened-external'));
+  assert.equal(await page.evaluate(() => window.closePending), true, 'closing the tab completes while the journal is stalled');
+  await page.evaluate(() => window.releaseDiscard());
   assert.deepEqual(s.errors, []);
   await page.screenshot({ path: '/tmp/folio-workspace-tabs.png' });
   console.log('workspace tabs/history/reopen, save isolation, recovery review and close cancellation passed');

@@ -63,7 +63,43 @@ async function lifecycle(page, cdp, count) {
   }
   return { replacements: count, settleMs: 550, note: 'Forced-GC Chromium JS heap and CDP DOM counters only; repeated document replacement, not native resident memory or a proof of no leaks. Replacement wall time includes harness roundtrips and settling.', samples };
 }
+async function workspaceTimings(source) {
+  const session = await openEditor(source, undefined, { defaultMode: true });
+  try {
+    const timings = await session.page.evaluate(async () => {
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      await nextFrame();
+      const navigationToEditorMs = performance.now();
+      current.documentId ||= 'workspace-benchmark-a';
+      registerDocument(current);
+      const first = current;
+      const content = '# Second document\n\n' + first.content;
+      const second = { ...first, documentId: 'workspace-benchmark-b', path: '/tmp/workspace-benchmark-b.md', name: 'Second document', content, saved: content };
+      registerDocument(second);
+      const tabSwitchMs = [];
+      for (let i = 0; i < 15; i++) {
+        const next = i % 2 === 0 ? second : first;
+        const start = performance.now();
+        if (!await activateDocument(next) || current !== next) throw Error('Benchmark tab did not activate');
+        await nextFrame();
+        if (i >= 3) tabSwitchMs.push(performance.now() - start);
+      }
+      return { navigationToEditorMs, tabSwitchMs };
+    });
+    if (session.errors.length) throw Error(session.errors.join('\n'));
+    return { browser: session.browser.version(), navigationToEditorMs: timings.navigationToEditorMs, tabSwitchMs: stats(timings.tabSwitchMs) };
+  } finally { await session.close(); }
+}
 async function run() {
+  if (process.argv.includes('--workspace')) {
+    const result = await workspaceTimings(fixtures.prose);
+    console.log(JSON.stringify({
+      fixture: '100 KiB prose',
+      note: 'One navigation sample and 12 warm tab switches in headless Chromium with mocked IPC. The next animation frame is an editor readiness proxy.',
+      ...result
+    }, null, 2));
+    return;
+  }
   if (process.argv.includes('--write-fixtures')) {
     const directory = process.argv[process.argv.indexOf('--write-fixtures') + 1];
     fs.mkdirSync(directory, { recursive: true });

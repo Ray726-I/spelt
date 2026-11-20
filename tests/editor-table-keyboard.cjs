@@ -79,6 +79,14 @@ const cells = page => page.locator('#preview table td').allInnerTexts();
       assert.match(await text(page), /\|\s*1\s*\|\s*2\s*\|/, 'existing cell content survives a Tab-selected Enter');
       assert.equal(await rows(page), 3, 'entering a Tab-selected cell adds no row');
       assert.deepEqual(await cells(page), ['1', '2', '3', '4'], 'no cell value is cleared');
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.type('x');
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+      assert.equal(await sliceOf(page, await sel(page)), '1', 'undo restores the original full-cell selection');
+      await page.keyboard.press('Enter');
+      assert.equal(await page.locator('#preview table td').first().locator('br:not(.ProseMirror-trailingBreak)').count(), 1,
+        'the restored range edits normally after undo and is no longer a Tab navigation range');
+      assert.equal(await rows(page), 3, 'replacing a selected cell value with a line break preserves the table');
       assert.deepEqual(requests, []);
       assert.deepEqual(errors, []);
       console.log('PASS: Tab-selected Enter enters the cell without deleting its value; Tab/Shift-Tab still navigate.');

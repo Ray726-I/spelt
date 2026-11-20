@@ -63,6 +63,27 @@ const { openEditor } = require('./editor-browser.cjs');
       } finally { window.Worker = NativeWorker; }
     });
     assert.equal(await page.evaluate(() => current.content), 'Y aaa!\n', 'a scheduled edit refresh must not cancel explicit replacement');
+    const largeFind = await page.evaluate(async () => {
+      const NativeWorker = window.Worker;
+      let workers = 0;
+      window.Worker = class extends NativeWorker { constructor(...args) { super(...args); workers++; } };
+      try {
+        editor.replaceContent('Title\n\n' + 'Filler paragraph.\n\n'.repeat(8000) + 'One a.b, some axb, another a.b.\n');
+        $('find-regex').setAttribute('aria-pressed', 'false');
+        $('find-input').value = 'a.b';
+        const first = updateFind();
+        const asynchronous = first instanceof Promise;
+        await first;
+        const literalCount = $('find-result').textContent;
+        $('find-input').value = 'axb';
+        await updateFind();
+        return { asynchronous, literalCount, nextCount: $('find-result').textContent, workers };
+      } finally { window.Worker = NativeWorker; }
+    });
+    assert.equal(largeFind.asynchronous, true, 'large literal find runs off the main thread');
+    assert.equal(largeFind.literalCount, '1 / 2', 'literal punctuation remains escaped in the worker');
+    assert.equal(largeFind.nextCount, '1 / 1');
+    assert.ok(largeFind.workers <= 1, 'completed searches share a worker');
     assert.deepEqual(s.errors, []);
     console.log('PASS: bounded regex search/replace, cancellation, normal matching and Unicode empty matches');
   } finally { await s.close(); }

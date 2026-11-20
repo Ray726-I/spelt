@@ -13,7 +13,14 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.waitForFunction(() => !document.getElementById('view-menu').hidden);
 
     // Structure and focus.
-    assert.equal(await page.getByRole('dialog', { name: 'Document preferences' }).count(), 1);
+    assert.equal(await page.getByRole('dialog', { name: 'Settings' }).count(), 1);
+    assert.equal(await page.locator('#preference-auto-save').isVisible(), false, 'workspace toggles stay in Workspace');
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+    assert.equal(await page.locator('#preference-auto-save').isVisible(), true);
+    assert.equal(await page.locator('#preference-font').isVisible(), false);
+    await page.locator('#preference-auto-save').check();
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    await page.locator('#preference-font').focus();
     assert.equal(await page.locator('#view-menu-button').getAttribute('aria-expanded'), 'true');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'preference-font', 'opening focuses the first preference');
     const fontFocus = await page.evaluate(() => {
@@ -45,8 +52,7 @@ const { openEditor } = require('./editor-browser.cjs');
         controls: [
           right(document.getElementById('preference-font')),
           right(document.getElementById('preference-theme')),
-          right(output),
-          right(document.getElementById('preference-open-edit'))
+          right(output)
         ],
         labelLefts: new Set(rowLabels.map(label => Math.round(label.getBoundingClientRect().left))).size,
         clipped: labels.filter(label => label.scrollWidth > label.clientWidth + 1).map(label => label.textContent),
@@ -125,10 +131,12 @@ const { openEditor } = require('./editor-browser.cjs');
 
     // Switches read as one control: clicking the row or the switch toggles the
     // preference, and the rendering toggles live behind the disclosure.
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
     await page.locator('.preference-row', { hasText: 'Open documents in Edit mode' }).click();
     assert.equal(await page.evaluate(() => localStorage.getItem('folio.openInEditMode')), 'false');
     await page.locator('.preference-row', { hasText: 'Open documents in Edit mode' }).click();
     assert.equal(await page.evaluate(() => localStorage.getItem('folio.openInEditMode')), 'true');
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     // Touchpad pinch is no longer a whole-app preference: page pinch is always
     // suppressed and the expanded viewer owns diagram zoom.
     assert.equal(await page.locator('#preference-touchpad-zoom').count(), 0, 'obsolete touchpad zoom toggle is gone');
@@ -146,17 +154,25 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.locator('#width-toggle').click();
     assert.equal(await page.locator('#width-toggle').getAttribute('aria-pressed'), 'false');
 
-    // Keyboard: Tab stays inside the panel and wraps, Escape dismisses and
-    // returns focus to the trigger.
-    await page.locator('#preference-font').focus();
-    const focusables = await page.evaluate(() => preferencesFocusables().length);
-    for (let index = 1; index < focusables; index++) await page.keyboard.press('Tab');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'preferences-close', 'Tab wraps to the first control');
+    // Tab can leave this non-modal panel, and Escape returns to the opener.
+    await page.locator('#source-snapshot').focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#view-menu').isHidden(), true);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'view-menu-button');
+    await page.locator('#view-menu-button').click();
+    await page.locator('#preferences-close').focus();
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'source-snapshot', 'Shift+Tab wraps from the top');
+    assert.equal(await page.locator('#view-menu').isHidden(), true);
+    await page.locator('#view-menu-button').click();
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => document.getElementById('view-menu').hidden), true);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'view-menu-button', 'Escape returns focus to the preferences button');
+
+    await page.locator('#reader-scroll').focus();
+    await page.keyboard.press('Control+Comma');
+    assert.equal(await page.getByRole('dialog', { name: 'Settings' }).isVisible(), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'reader-scroll');
 
     // The command palette closes the panel instead of stacking over it.
     await page.locator('#view-menu-button').click();
@@ -186,6 +202,7 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(reset.font, 'sans');
     assert.equal(reset.storedWidth, 'null');
     assert.equal(reset.open, true, 'reset does not dismiss the panel');
+    assert.equal(await page.evaluate(() => preferences.get('autoSaveFiles', false)), true, 'resetting appearance keeps workspace settings');
 
     // The panel never leaves the window: a narrow, short viewport would place
     // a trigger-anchored 372px surface off the left edge without clamping.
@@ -200,6 +217,13 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.ok(placement.top >= 8, `panel top edge stays on screen (got ${placement.top})`);
     assert.ok(placement.bottom <= placement.viewport[1] - 8, `panel bottom edge stays on screen (got ${placement.bottom})`);
     assert.equal(await page.evaluate(() => document.querySelector('.preferences-body').scrollHeight > document.querySelector('.preferences-body').clientHeight), true, 'the body scrolls instead of overflowing');
+
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => goHome());
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    assert.equal(await page.locator('#source-snapshot').isVisible(), false, 'welcome settings only offer app-wide controls');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'welcome-settings');
 
     assert.deepEqual(session.errors, []);
     console.log('PASS: preferences panel layout, snapping, coalesced restyle, deferred theme, switches, reset and viewport clamp');

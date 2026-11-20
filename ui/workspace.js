@@ -59,6 +59,7 @@ function documentEdited(doc = current) {
 }
 function rememberDocument() {
   if (!current.documentId) return;
+  finishEditorComposition();
   editor?.checkpoint(); editor?.captureSelection?.();
   current.view = { editor: editor?.captureSession(), mode: documentMode, readOnly: documentReadOnly,
     scroll: $('reader-scroll').scrollTop, sourceScroll: $('document-source').scrollTop,
@@ -342,7 +343,7 @@ async function closeWorkspaceDocument(doc = current) {
   try {
   if (lockActive) setTransitionLocked(true);
   await invoke('close_document', { documentId: doc.documentId });
-  await recoveryWriter.discard(doc).catch(() => {});
+  void recoveryWriter.discard(doc).catch(() => {});
   if (companionDocument === doc) closeReadingCompanion(); clearTimeout(autoSaveTimers.get(doc.documentId)); autoSaveTimers.delete(doc.documentId);
   // Do not carry the in-flight close flags into the reopen snapshot: save()
   // refuses a document that still looks like it is closing.
@@ -399,7 +400,10 @@ async function reopenDocument() {
 async function reviewWindowClose(registerCancel = null, isCancelled = () => false) {
   rememberDocument(); await Promise.allSettled([...documentSaves.values()]); const edited = [...documents.values()].filter(d => d.content !== d.saved);
   if (current.active && !documents.has(current.documentId) && current.content !== current.saved) edited.push(current);
-  if (!edited.length) return { approved: !isCancelled(), discards: [] };
+  const cleanDrafts = () => [...documents.values()].filter(doc =>
+    doc.content === doc.saved && recoveryWriter.states.get(doc.documentId)?.savedRevision != null)
+    .map(doc => ({ documentId: doc.documentId }));
+  if (!edited.length) return { approved: !isCancelled(), discards: cleanDrafts() };
   const names = edited.map(doc => doc.name);
   const many = names.length > 1;
   const listed = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
@@ -412,7 +416,7 @@ async function reviewWindowClose(registerCancel = null, isCancelled = () => fals
     // failed close leaves drafts and the live buffers intact for retry.
     return {
       approved: true,
-      discards: edited.filter(doc => doc.documentId).map(doc => ({ documentId: doc.documentId }))
+      discards: [...cleanDrafts(), ...edited.filter(doc => doc.documentId).map(doc => ({ documentId: doc.documentId }))]
     };
   }
   for (const doc of edited) {
@@ -421,7 +425,7 @@ async function reviewWindowClose(registerCancel = null, isCancelled = () => fals
     const live = documents.get(doc.documentId) || doc;
     if (live.content !== live.saved) return { approved: false, discards: [] };
   }
-  return { approved: !isCancelled(), discards: [] };
+  return { approved: !isCancelled(), discards: cleanDrafts() };
 }
 
 // Application quit is sequential: the backend targets one window at a time
@@ -554,11 +558,13 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
     const preview = document.createElement('div');
     preview.className = 'recovery-preview';
     preview.hidden = true;
+    let loading = false;
     previewButton.onclick = async () => {
       preview.hidden = !preview.hidden;
       previewButton.setAttribute('aria-expanded', String(!preview.hidden));
-      if (preview.hidden || preview.querySelector('textarea')) return;
-      previewButton.disabled = true;
+      if (preview.hidden || loading || preview.querySelector('textarea')) return;
+      loading = true;
+      preview.setAttribute('aria-busy', 'true');
       preview.textContent = 'Loading draft…';
       try {
         const restored = await invoke('recovery_restore', { documentId: draft.documentId, preview: true });
@@ -571,7 +577,11 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
         input.value = restored.content;
         preview.replaceChildren(destination, input);
       } catch (error) { preview.textContent = errorMessage(error); }
-      finally { previewButton.disabled = false; }
+      finally {
+        loading = false;
+        preview.removeAttribute('aria-busy');
+        previewButton.textContent = 'Preview draft';
+      }
     };
     card.append(row, previewButton, preview);
     rows.append(card);

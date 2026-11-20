@@ -249,7 +249,7 @@ function renderNavigationDock() {
   $('folder-search').hidden = !(show && dockTab === 'search' && activeFolder);
   $('search-divider').hidden = $('folder-search').hidden;
   const outlineStateCurrent = typeof outlineStateDocument !== 'undefined' && outlineStateDocument === current;
-  const outlineAvailable = Boolean(current.active && !documentLimited && (!outlineStateCurrent || outlineEntries.length > 0));
+  const outlineAvailable = Boolean(current.active && (!outlineStateCurrent || outlineEntries.length > 0));
   // Showing the panel must also fill it: resizes and first shows can unhide
   // it without any outline refresh having run (or after one early-returned
   // while hidden), which otherwise leaves a visible "No headings" panel.
@@ -304,9 +304,7 @@ function toggleDock(tab) {
   else setFolderVisible(true);
 }
 function setOutline(visible, persist = true) {
-  // Contents needs a formatted document; the rail disables the mode before
-  // this runs, and an over-limit document has no editor headings to list.
-  if (visible && (!current.active || documentLimited || (typeof outlineStateDocument !== 'undefined' && outlineStateDocument === current && !outlineEntries.length))) return;
+  if (visible && (!current.active || (typeof outlineStateDocument !== 'undefined' && outlineStateDocument === current && !outlineEntries.length))) return;
   outlineVisible = visible;
   if (visible) { dockTab = 'outline'; dockVisible = true; dockAutoClosed = false; dockAutoClosedTab = null; folderVisible = false; }
   else if (dockTab === 'outline') dockVisible = false;
@@ -451,10 +449,36 @@ window.matchMedia('(max-width:640px)').addEventListener('change', event => {
   renderNavigationDock();
 });
 let confirmQueue = Promise.resolve();
-function ask(title, message, choices, registerCancel = null) {
+function ask(title, message, choices, registerCancel = null, comparison = null) {
   const show = () => new Promise(resolve => {
+    closeAllMenus(true);
+    const returnFocus = document.activeElement;
     const dialog = $('confirm-dialog'); $('confirm-title').textContent = title; $('confirm-message').textContent = message; $('confirm-actions').replaceChildren();
-    const finish = value => { dialog.close(); dialog.removeEventListener('cancel', cancel); if (registerCancel) registerCancel(null); resolve(value); };
+    let comparisonPane = null;
+    if (comparison) {
+      comparisonPane = document.createElement('div');
+      comparisonPane.className = 'conflict-comparison';
+      for (const [name, text] of comparison) {
+        const label = document.createElement('label');
+        const heading = document.createElement('span');
+        heading.textContent = name;
+        const input = document.createElement('textarea');
+        input.readOnly = true;
+        input.spellcheck = false;
+        input.value = text;
+        label.append(heading, input);
+        comparisonPane.append(label);
+      }
+      dialog.classList.add('has-conflict-comparison');
+      $('confirm-actions').before(comparisonPane);
+    }
+    const finish = value => {
+      dialog.close(); dialog.removeEventListener('cancel', cancel);
+      if (document.activeElement === document.body && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+      comparisonPane?.remove(); dialog.classList.remove('has-conflict-comparison');
+      if (registerCancel) registerCancel(null);
+      resolve(value);
+    };
     const cancel = event => { event.preventDefault(); finish('cancel'); };
     dialog.addEventListener('cancel', cancel);
     if (registerCancel) registerCancel(() => finish('cancel'));
@@ -843,7 +867,10 @@ async function restoreStartupWorkspace(layout, launchPaths) {
 async function save(saveAs = false, force = false, owner = current, automatic = false) {
   if (!owner.active || owner.closing) return false;
   if (!saveAs && ((owner === current ? documentReadOnly : owner.view?.readOnly) || owner.writable === false)) { toast('This document is read-only. Use Save as to create a writable copy.'); return false; }
-  if (owner === current) editor?.checkpoint();
+  if (owner === current) {
+    finishEditorComposition();
+    editor?.checkpoint();
+  }
   const snapshot = owner.content, savedRevision = owner.revision || 0, previousPath = owner.path;
   const setSaveStatus = value => { owner.saveStatus = value; if (owner.view) owner.view.saveStatus = value; if (owner === current) saveStatus = value; if (owner === focusedDocument()) updateTitle(); };
   if (owner === current && !automatic) status('Saving…'); setSaveStatus('saving');
@@ -851,7 +878,23 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     const saved = await invoke('save_document', { documentId: owner.documentId, content: snapshot, saveAs, force });
     if (!saved || typeof saved !== 'object' || typeof saved.path !== 'string') { setSaveStatus(null); if (owner === current) status(''); return false; }
     const pathChanged = saved.path !== previousPath;
-    owner.path = saved.path; owner.name = saved.name || basename(saved.path); owner.saved = snapshot; owner.autoSavePaused = false; if (saveAs) { owner.writable = true; if (owner === current) documentReadOnly = false; } await recoveryWriter.saved(owner, savedRevision); renderTabs(); persistWorkspace(); setSaveStatus(null);
+    if (saved.lineEnding) {
+      owner.lineEnding = saved.lineEnding;
+      if (owner === current) setLineEnding(owner.lineEnding);
+    }
+    owner.path = saved.path;
+    owner.name = saved.name || basename(saved.path);
+    owner.saved = snapshot;
+    owner.autoSavePaused = false;
+    if (saveAs) {
+      owner.writable = true;
+      if (owner === current) documentReadOnly = false;
+    }
+    // Edits can arrive while the captured revision is writing. Journal the
+    // live buffer against the new disk baseline, above any previous clean floor.
+    if (owner.documentId && owner.content !== snapshot) documentEdited(owner);
+    void recoveryWriter.saved(owner, savedRevision);
+    renderTabs(); persistWorkspace(); setSaveStatus(null);
     if (automatic) {
       // Background autosave must stay invisible: no status flash, recent-list
       // churn or preview rebuild while the user is typing.
@@ -866,7 +909,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     }
     if (!$('disk-banner').hidden) { $('disk-banner').hidden = true; syncDocumentChrome(); }
     addRecent(owner.path); status('Saved');
-    await renderPreview();
+    if (pathChanged) await renderPreview();
     return true;
   } catch (error) {
     status('');
@@ -876,11 +919,34 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     // The conflict is unresolved while the dialog is open: report unsaved
     // changes, never Saving… or Saved, until the user picks an outcome.
     setSaveStatus(null);
-    const choice = await ask('This file changed on disk', 'Another app changed this file. Reload the disk version, or overwrite it with your current document.', [
-      { label: 'Cancel', value: 'cancel' }, { label: 'Reload', value: 'reload' }, { label: 'Overwrite', value: 'overwrite', style: 'destructive' }
-    ]);
+    const title = 'This file changed on disk';
+    const message = 'Reload discards your current edits. Overwrite replaces the disk version. Save a copy keeps your edits in a separate file.';
+    const choices = [
+      { label: 'Cancel', value: 'cancel' },
+      { label: 'Save a copy…', value: 'copy' },
+      { label: 'Reload', value: 'reload' },
+      { label: 'Overwrite', value: 'overwrite', style: 'destructive' }
+    ];
+    let choice = await ask(title, message, [choices[0], { label: 'Compare versions…', value: 'compare' }, ...choices.slice(1)]);
+    if (choice === 'compare') {
+      let onDisk;
+      try { onDisk = await invoke('document_disk_version', { documentId: owner.documentId }); }
+      catch (error) {
+        choice = await ask(title, `${message} The disk version could not be read. ${errorMessage(error)}`, choices);
+      }
+      if (typeof onDisk === 'string') {
+        choice = await ask('Compare versions', message, choices, null, [
+          ['Your edits', owner.content], ['On disk', onDisk]
+        ]);
+      }
+    }
+    if (choice === 'copy') {
+      const path = await invoke('duplicate_document', { documentId: owner.documentId, content: owner.content });
+      if (path) { addRecent(path); toast(`Saved a copy to ${path}`); }
+      return false;
+    }
     if (choice === 'overwrite') return save(saveAs, true, owner);
-    if (choice === 'reload') { await openPath(owner.path, true); return true; }
+    if (choice === 'reload') return Boolean(await openPath(owner.path, true));
     return false;
   }
 }
@@ -908,8 +974,8 @@ function newDocument(sample = false) {
       const nativeDocument = await invoke('new_document'); ++renderGeneration;
       previewSnapshot = null;
       const content = sample ? SAMPLE : '';
-      current = { ...nativeDocument, path: null, name: sample ? 'Welcome.md' : nativeDocument?.documentId ? `Untitled ${++unnamedNumber}.md` : 'Untitled.md', content, saved: sample && nativeDocument?.documentId ? '' : content, writable: true, active: true };
-      registerDocument(current); if (dirty()) documentEdited();
+      current = { ...nativeDocument, path: null, name: sample ? 'Welcome.md' : nativeDocument?.documentId ? `Untitled ${++unnamedNumber}.md` : 'Untitled.md', content, saved: content, writable: true, active: true };
+      registerDocument(current);
       resetDocumentPresentation(sample ? undefined : 'edit');
       setLineEnding(null);
       showDocument(); focusPane('main'); $('reader-scroll').scrollTop = 0; await refreshEditorSurface(); scheduleCompanionRender(0); if (!sample) editor?.focus();
@@ -943,6 +1009,7 @@ function allCommands() {
     { label: 'Recover documents…', icon: 'refresh', action: reviewRecovery },
     { label: 'Reopen closed tab', icon: 'refresh', action: () => enqueue(reopenDocument) },
     { label: 'Welcome screen', icon: 'home', action: goHome },
+    { label: 'Settings…', icon: 'view', shortcut: 'Ctrl+,', action: () => openPreferencesPanel() },
     { label: 'All documents…', icon: 'tab-search', shortcut: 'Ctrl+Shift+A', detail: 'Search open tabs', scope: 'documents' },
     { label: 'Quit', icon: 'close', shortcut: 'Ctrl+Q', action: requestQuit }
   ];
@@ -1239,19 +1306,23 @@ function documentSearchPattern(query) {
   return new RegExp(pattern,enabled('find-case')?'gu':'giu');
 }
 const regexSearch = new RegexSearch();
+const WORKER_FIND_THRESHOLD = 128 * 1024;
 let findVersion = 0, findPending = null;
 function cancelFindSearch() { ++findVersion; regexSearch.cancel(); findPending = null; }
 function findMatches(query) {
   cancelFindSearch();
   const result = []; if (!query) return result;
   let search; try { search = documentSearchPattern(query); } catch { return result; }
-  if ($('find-regex').getAttribute('aria-pressed') === 'true') {
-    const owner = current, source = current.content, version = findVersion;
+  const regex = $('find-regex').getAttribute('aria-pressed') === 'true';
+  const source = current.content;
+  if (regex || source.length >= WORKER_FIND_THRESHOLD) {
+    const owner = current, version = findVersion;
     matches = []; findIndex = -1; clearHighlights();
     $('find-result').textContent = 'Searching…'; syncFindMachine();
-    const pending = regexSearch.run({ source, pattern: search.source, flags: search.flags }).then(result => {
-      if (version !== findVersion || current !== owner || current.content !== source || $('find-input').value !== query) return null;
+    const pending = regexSearch.run({ source, pattern: search.source, flags: search.flags, literal: !regex }).then(result => {
+      if (version !== findVersion) return null;
       findPending = null;
+      if (current !== owner || current.content !== source || $('find-input').value !== query) return null;
       if (!result) return null;
       if (result.error) { $('find-result').textContent = result.error; syncFindMachine(); return null; }
       return result.matches;
@@ -1260,9 +1331,9 @@ function findMatches(query) {
     return pending;
   }
   let match;
-  while (result.length < 2000 && (match = search.exec(current.content))) {
+  while (result.length < 2000 && (match = search.exec(source))) {
     result.push({ from: match.index, to: match.index + match[0].length });
-    if (!match[0].length) search.lastIndex += current.content.codePointAt(search.lastIndex) > 0xffff ? 2 : 1;
+    if (!match[0].length) search.lastIndex += source.codePointAt(search.lastIndex) > 0xffff ? 2 : 1;
   }
   return result;
 }
@@ -1305,20 +1376,36 @@ function refreshFindOffsets(direction) {
 function revealSourceMatch(match) {
   const input = $('document-source');
   input.setSelectionRange(match.from, match.to);
-  const line = current.content.slice(0, match.from).split('\n').length - 1;
-  const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 20;
-  if (line * lineHeight < input.scrollTop || (line + 1) * lineHeight > input.scrollTop + input.clientHeight) {
-    input.scrollTop = Math.max(0, line * lineHeight - input.clientHeight / 3);
+  const style = getComputedStyle(input), lineHeight = parseFloat(style.lineHeight) || 20;
+  const position = sourceTopAtOffset(input, match.from) ?? sourceLineTopAtOffset(input, match.from);
+  const top = position + parseFloat(style.paddingTop);
+  if (top < input.scrollTop || top + lineHeight > input.scrollTop + input.clientHeight) {
+    input.scrollTop = Math.max(0, top - input.clientHeight / 3);
   }
 }
+function syncFindSourceHint() {
+  const button = $('find-show-source'), match = matches[findIndex];
+  button.hidden = !match || documentMode === 'source' || editor?.sourceRangeVisible?.(match.from, match.to) !== false;
+}
+$('find-show-source').onclick = () => {
+  const match = matches[findIndex];
+  if (!match || findSource !== current.content) { updateFind(findIndex); return; }
+  setDocumentMode('source');
+  const owner = current;
+  requestAnimationFrame(() => {
+    if (current !== owner || documentMode !== 'source') return;
+    revealSourceMatch(match);
+    $('document-source').focus({ preventScroll: true });
+  });
+};
 function nextFind(direction) {
-  clearTimeout(findRefreshTimer);
   const query = $('find-input').value;
   if (!query) { cancelFindSearch(); matches = []; findIndex = -1; $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
   if (findPending) {
     const owner = current, source = current.content;
     return findPending.then(found => { if (found && current === owner && current.content === source) nextFind(direction); });
   }
+  clearTimeout(findRefreshTimer);
   if (findSource !== current.content) {
     const refreshed = refreshFindOffsets(direction);
     if (refreshed instanceof Promise) {
@@ -1389,7 +1476,8 @@ function setDocumentWidth(full, persist = true) {
 }
 function toggleDocumentWidth() { setDocumentWidth(!wideLayout); }
 function closeAllMenus(returnFocus = false) {
-  for (const id of ['open-menu', 'view-menu', 'folio-menu', 'edit-menu', 'application-view-menu', 'go-menu', 'help-menu', 'document-mode-menu', 'document-more-menu', 'open-recent-menu', 'tree-menu', 'tab-context-menu']) {
+  closePreferencesPanel(returnFocus);
+  for (const id of ['open-menu', 'folio-menu', 'edit-menu', 'application-view-menu', 'go-menu', 'help-menu', 'document-mode-menu', 'document-more-menu', 'open-recent-menu', 'tree-menu', 'tab-context-menu']) {
     const menu = $(id);
     if (menu && !menu.hidden) {
       // Read focus before hiding: hiding a menu whose container itself holds
@@ -1472,7 +1560,7 @@ document.addEventListener('keydown', event => {
 $('home').onclick = goHome;
 $('open-file').onclick = $('welcome-open').onclick = openEntry;
 $('open-file').onclick = openEntry;
-$('open-folder').onclick = openFolderEntry;
+$('open-folder').onclick = $('welcome-open-folder').onclick = openFolderEntry;
 $('picker-toggle').onclick = () => { toggleFilePicker(); };
 $('open-file').addEventListener('keydown', event => {
   if (event.altKey && event.key === 'ArrowDown') { event.preventDefault(); $('menu-file-button').click(); }
@@ -1494,14 +1582,15 @@ for (const tab of document.querySelectorAll('[data-dock-tab]')) {
   tab.addEventListener('click', () => toggleDock(tab.dataset.dockTab));
 }
 document.querySelector('[data-rail-action="find"]').addEventListener('click', () => {
-  if (focusedPane === 'companion') { $('companion-find').hidden ? openCompanionFind() : closeCompanionFind(true); return; }
-  if (!$('companion-find').hidden) { closeCompanionFind(false); return; }
+  const companionFind = $('companion-find');
+  if (focusedPane === 'companion' && companionFind) { companionFind.hidden ? openCompanionFind() : closeCompanionFind(true); return; }
+  if (companionFind && !companionFind.hidden) { closeCompanionFind(false); return; }
   if (activeFolder) { toggleDock('search'); return; }
   if ($('find-bar').hidden) openFind();
   else closeFind();
 });
 $('dock-open-folder').onclick = openFolderEntry;
-$('folder-refresh').onclick = () => activeFolder && enqueue(async () => { const listing = await invoke('open_folder', { path: activeFolder.path }); if (!listing || !Array.isArray(listing.entries)) throw new Error('The folder could not be read.'); activeFolder = { path: listing.path, name: listing.name }; folderEntries = listing.entries; renderFolderEntries(); });
+$('folder-refresh').onclick = () => activeFolder && enqueue(() => refreshTreeEntries());
 $('new').onclick = () => newDocument(); $('sample').onclick = () => newDocument(true);
 $('save').onclick = () => requestSave();
 $('outline-close').onclick = () => { setOutline(false); document.querySelector('[data-dock-tab="outline"]')?.focus(); };
@@ -1515,7 +1604,8 @@ function followHeadingLink(fragment) {
   // closed and its normal background refresh is deferred.
   refreshEditorOutline(true);
   let id; try { id = decodeURIComponent(fragment.replace(/^#/, '')); } catch { return; }
-  const heading = outlineEntries.find(entry => entry.id === id || entry.id === `doc-${id}`);
+  const heading = outlineEntries.find(entry => entry.id === id) ||
+    outlineEntries.find(entry => entry.id === `doc-${id}`);
   if (heading) { jumpToSource(headingCaretOffset(heading.offset)); heading.element?.scrollIntoView({ block: 'start' }); }
   else document.getElementById(id)?.scrollIntoView({ block: 'start' });
 }
@@ -1557,8 +1647,7 @@ function imageReadonlyMessage() {
 }
 function imageDropInsertion() {
   if (documentMode === 'source') return sourceCaret($('document-source'));
-  if ($('preview').contains(document.activeElement)) return editor?.getSelection?.() || { anchor: current.content.length, head: current.content.length };
-  return { anchor: current.content.length, head: current.content.length };
+  return editor?.getSelection?.() || { anchor: current.content.length, head: current.content.length };
 }
 function readFileBase64(file) {
   return new Promise((resolve, reject) => {
@@ -1620,29 +1709,43 @@ function insertImageMarkdown(markdown, selection) {
   const head = Math.max(0, Math.min(Number(selection?.head ?? length), length));
   return Boolean(editor.insertMarkdown?.(markdown, { anchor, head }));
 }
+async function finishImageInsertion(saved, owner, documentPath, content, selection) {
+  if (!saved || typeof saved.name !== 'string' || !saved.name) throw new Error('The image could not be saved beside the document.');
+  const markdown = `![](${saved.name})`;
+  if (current === owner && current.active && current.path === documentPath && current.content === content && imageCanBeAdded() && insertImageMarkdown(markdown, selection)) {
+    status('Image added beside the document');
+    return true;
+  }
+  const canInsert = () => current === owner && current.active && current.path === documentPath && imageCanBeAdded();
+  const actions = [
+    { label: 'Dismiss', value: 'cancel' },
+    { label: 'Copy Markdown link', value: 'copy', style: 'suggested' }
+  ];
+  if (canInsert()) actions.push({ label: 'Insert at current cursor', value: 'insert' });
+  const choice = await ask('Image saved', `“${saved.name}” was saved beside the original document. Its Markdown link is ready to insert.`, actions);
+  if (choice === 'insert') {
+    if (canInsert() && insertImageMarkdown(markdown, imageDropInsertion())) {
+      status('Image added beside the document');
+      return true;
+    }
+    toast('The document became unavailable. The image file is still saved.');
+  }
+  if (choice === 'copy') { await navigator.clipboard.writeText(markdown); toast('Markdown image link copied.'); }
+  return false;
+}
 async function saveClipboardImage(payload, selection) {
   const owner = current;
+  const documentPath = owner.path, content = owner.content;
   const data = payload.file ? await readFileBase64(payload.file) : payload.data;
   const size = payload.file ? payload.file.size : payload.size;
   if (size > MAX_PASTED_IMAGE_BYTES) throw new Error("The pasted image exceeds Folio's 10 MB image limit.");
-  const documentPath = owner.path;
   const saved = await invoke('save_pasted_image', { documentId: owner.documentId, data, mime: payload.mime });
-  if (owner !== current || !current.active) return true;
-  if (current.path !== documentPath) throw new Error('The document moved while the image was saving, so no link was inserted.');
-  if (!saved || typeof saved.name !== 'string' || !saved.name) throw new Error('The image could not be saved beside the document.');
-  if (!insertImageMarkdown(`![](${saved.name})`, selection)) throw new Error('The image was saved, but its Markdown could not be inserted.');
-  status('Image added beside the document');
-  return true;
+  return finishImageInsertion(saved, owner, documentPath, content, selection);
 }
 async function importDroppedImage(path, selection) {
-  const owner = current, documentPath = owner.path;
+  const owner = current, documentPath = owner.path, content = owner.content;
   const saved = await invoke('import_document_image', { documentId: owner.documentId, path });
-  if (owner !== current || !current.active) return true;
-  if (current.path !== documentPath) throw new Error('The document moved while the image was saving, so no link was inserted.');
-  if (!saved || typeof saved.name !== 'string' || !saved.name) throw new Error('The image could not be saved beside the document.');
-  if (!insertImageMarkdown(`![](${saved.name})`, selection)) throw new Error('The image was saved, but its Markdown could not be inserted.');
-  status('Image added beside the document');
-  return true;
+  return finishImageInsertion(saved, owner, documentPath, content, selection);
 }
 async function addDroppedPaths(paths) {
   const images = [], others = [];
@@ -1662,7 +1765,7 @@ async function addDroppedPaths(paths) {
         insertion = imageDropInsertion();
       }
       for (const path of images) {
-        try { await importDroppedImage(path, insertion); }
+        try { if (!await importDroppedImage(path, insertion)) break; }
         catch (error) { toast(error); break; }
         insertion = imageDropInsertion();
       }
@@ -1701,6 +1804,7 @@ document.addEventListener('paste', event => {
 // document-level Replace shortcut can run. Keep Folio's shortcut consistent
 // while the formatted editor has focus.
 document.addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
       event.key.toLowerCase() === 'h' && event.target.closest?.('#preview .ProseMirror') &&
       !event.target.closest('input,textarea') && !$('editor-action-dialog').open) {
@@ -1712,7 +1816,7 @@ document.addEventListener('keydown', event => {
 // Capture application-wide shortcuts before inputs and editor widgets can stop
 // key events. A native window must still be focused to receive these events.
 window.addEventListener('keydown', event => {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.keyCode === 229) return;
   const key = event.key.toLowerCase();
   let action;
   if (event.shiftKey && key === 'p') action = () => $('command-dialog').open ? $('command-dialog').close() : openCommands();
@@ -1723,15 +1827,17 @@ window.addEventListener('keydown', event => {
   event.preventDefault(); event.stopPropagation(); action();
 }, true);
 document.addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229) return;
   const control = event.ctrlKey || event.metaKey;
   if (control && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'a') { event.preventDefault(); openCommands('documents'); return; }
   if (event.defaultPrevented) return;
+  if (!control && !['Escape', 'F11', 'F6'].includes(event.key)) return;
   // Any modal dialog owns the keyboard. Keeping a hard-coded list here let
   // shortcuts fire behind Folio Lab, the tree-move dialog and the diagram
   // viewer.
   if (document.querySelector('dialog[open]')) return;
   if (event.key === 'Escape') {
-    if (!$('companion-find').hidden && $('find-bar').hidden) { closeCompanionFind(false); return; }
+    if ($('companion-find') && !$('companion-find').hidden && $('find-bar').hidden) { closeCompanionFind(false); return; }
     if (!$('find-bar').hidden) closeFind();
     else if (document.body.classList.contains('focus-mode')) document.body.classList.remove('focus-mode');
     else if (narrowDrawers() && dockVisible && document.activeElement?.closest?.('.navigation-rail,#outline,#file-browser,#folder-search')) {
@@ -1744,11 +1850,17 @@ document.addEventListener('keydown', event => {
   if (event.key === 'F6' && companionDocument) { event.preventDefault(); const pane=focusedPane==='main'?'companion':'main'; focusPane(pane); $(pane==='main'?'reader-scroll':'companion-scroll').focus(); return; }
   if (!control) return;
   const key = event.key.toLowerCase();
+  if (key === ',' && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    if ($('view-menu').hidden) openPreferencesPanel();
+    else closePreferencesPanel(true);
+    return;
+  }
   if (!event.altKey && !event.shiftKey && key === 'p') { event.preventDefault(); openCommands('files'); return; }
   if (!event.altKey && !event.shiftKey && ['1','2','3'].includes(key) && current.active) { event.preventDefault(); setDocumentMode({1:'reading',2:'edit',3:'source'}[key]); return; }
   if (!event.altKey && key === '\\' && current.active) { event.preventDefault(); companionDocument ? closeReadingCompanion() : showReadingCompanion(); return; }
   if (key === 't') { event.preventDefault(); event.shiftKey ? enqueue(reopenDocument) : newDocument(); return; }
-  if (event.ctrlKey && key === 'tab' && documents.size) {
+  if (event.ctrlKey && !event.metaKey && !event.altKey && key === 'tab' && documents.size) {
     event.preventDefault();
     const tabs = [...documents.values()], index = tabs.indexOf(current);
     const target = tabs[(index + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
@@ -1772,7 +1884,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (key === 'z' || key === 'y') {
-    if (event.target.matches('input,textarea')) return;
+    if (event.target.matches('input,textarea,select') || event.target.closest?.('#view-menu')) return;
     event.preventDefault(); enqueue(() => undoRedo(key === 'y' || event.shiftKey));
   }
   else if (key === 'o') { event.preventDefault(); event.shiftKey ? openFolderEntry() : openEntry(); }
@@ -1885,6 +1997,7 @@ async function start() {
     listen('system-theme', event => { omarchy = event.payload; if (selectedTheme === 'omarchy') applyTheme('omarchy', false); else if ($('command-dialog').open) renderCommands(); })
   ]);
   const state = (await invoke('bootstrap')) || {}; setPlatform(state.platform); nativePlatform = state.platform; omarchy = state.theme;
+  $('welcome-open-modifier').textContent = ['macos', 'darwin'].includes(state.platform) ? '⌘' : 'Ctrl';
   await initializeNativeMenu();
   if (preferences.get('theme', null) === null && omarchy?.colors) selectedTheme = 'omarchy';
   applyTheme(selectedTheme, false);

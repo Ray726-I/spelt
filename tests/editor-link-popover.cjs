@@ -82,6 +82,13 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
     await page.screenshot({ path: '/tmp/folio-link-popover.png' });
     await page.evaluate(() => editor.replaceContent(current.content + '\nChanged.\n'));
     assert.equal(await popup.count(), 0, 'document changes dismiss stale actions');
+    await page.evaluate(() => {
+      editor.selectRange(current.content.indexOf('Body'));
+      const data = new DataTransfer();
+      data.setData('text/html', '<a href="https://example.org/imported">Imported</a> <a href="/local/&#9;notes">Invalid link</a>');
+      $('preview').querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    assert.ok((await page.evaluate(() => current.content)).includes('[Imported](https://example.org/imported) Invalid link'), 'HTML-only paste retains safe links and invalid link labels');
     assert.deepEqual(s.errors, []);
     console.log('PASS: link popover actions, direct shortcuts, Read mode, dismissal, undo and narrow layout');
   } finally { await s.close(); bundle.cleanup(); }

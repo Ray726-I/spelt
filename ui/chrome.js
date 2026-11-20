@@ -1,11 +1,19 @@
 'use strict';
 // Application menus and per-document presentation; the editor owns text/history.
 let documentMode = 'reading', documentReadOnly = false;
+let sourceComposition = null;
 let documentNavigation = [], documentNavigationIndex = -1, navigatingHistory = false;
 function documentWritable() { return focusedPane !== 'companion' && current.active && current.writable !== false && !documentReadOnly && !transitionLocked; }
 function sourceCaret(input) {
   const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = input;
   return direction === 'backward' ? { anchor: end, head: start } : { anchor: start, head: end };
+}
+function flushSourceComposition() {
+  if (sourceComposition?.owner !== current || documentMode !== 'source' || !documentWritable()) return;
+  const input = $('document-source');
+  if (input.value === current.content) return;
+  if (editor) editor.replaceSource(input.value, sourceCaret(input), true, sourceComposition.before, sourceComposition);
+  else if (documentLimited) changeContent(input.value);
 }
 function restoreSourceCaret() {
   if (documentMode !== 'source' || !editor) return;
@@ -19,6 +27,103 @@ function restoreSourceCaret() {
   if (line * lineHeight < input.scrollTop || (line + 1) * lineHeight > input.scrollTop + input.clientHeight) {
     input.scrollTop = Math.max(0, line * lineHeight - input.clientHeight / 3);
   }
+}
+function sourceLineAtViewport(input) {
+  const style = getComputedStyle(input);
+  return Math.max(0, Math.floor((input.scrollTop + Math.max(0, 36 - parseFloat(style.paddingTop))) / (parseFloat(style.lineHeight) || 20)));
+}
+function withWrappedSourceLayout(input, measure) {
+  // The large-file fallback uses unwrapped lines. Keep wrapping measurement
+  // bounded even for documents the formatted editor can normally open.
+  if (input.value.length > 512 * 1024 || !input.clientWidth) return null;
+  const style = getComputedStyle(input);
+  const probe = document.createElement('div');
+  const width = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  Object.assign(probe.style, {
+    position: 'fixed', top: '0', left: '0', visibility: 'hidden', pointerEvents: 'none',
+    width: `${Math.max(1, width)}px`, fontFamily: style.fontFamily, fontSize: style.fontSize,
+    fontWeight: style.fontWeight, fontStyle: style.fontStyle, lineHeight: style.lineHeight,
+    letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing,
+    tabSize: style.tabSize, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
+    wordBreak: style.wordBreak, direction: style.direction
+  });
+  probe.textContent = input.value + '\u200b';
+  probe.setAttribute('aria-hidden', 'true');
+  document.body.append(probe);
+  const range = document.createRange(), text = probe.firstChild;
+  const top = offset => {
+    range.setStart(text, offset); range.setEnd(text, offset + 1);
+    return range.getBoundingClientRect().top;
+  };
+  try {
+    const first = top(0);
+    return measure(offset => top(offset) - first);
+  } finally { probe.remove(); }
+}
+function sourceUsesWrapping(input) { return input.wrap !== 'off' && getComputedStyle(input).whiteSpace !== 'pre'; }
+function sourceLineTopAtOffset(input, offset) {
+  const value = input.value;
+  let line = 0;
+  for (let index = value.indexOf('\n'); index >= 0 && index < offset; index = value.indexOf('\n', index + 1)) line++;
+  return line * (parseFloat(getComputedStyle(input).lineHeight) || 20);
+}
+function sourceTopAtOffset(input, offset) {
+  return sourceUsesWrapping(input) ? withWrappedSourceLayout(input, topAt => topAt(offset)) : sourceLineTopAtOffset(input, offset);
+}
+function sourceOffsetAtViewport(input) {
+  const value = input.value;
+  if (sourceUsesWrapping(input)) {
+    return withWrappedSourceLayout(input, topAt => {
+      const target = input.scrollTop + Math.max(0, 36 - parseFloat(getComputedStyle(input).paddingTop));
+      const firstAfter = threshold => {
+        let start = 0, end = value.length;
+        while (start < end) {
+          const middle = (start + end) >>> 1;
+          if (topAt(middle) < threshold) start = middle + 1;
+          else end = middle;
+        }
+        return start;
+      };
+      const possible = firstAfter(target + .5);
+      const found = topAt(possible) <= target + .5 ? possible : Math.max(0, possible - 1);
+      return firstAfter(topAt(found) - .5);
+    });
+  }
+  let offset = 0;
+  for (let line = sourceLineAtViewport(input); line > 0; line--) {
+    const end = value.indexOf('\n', offset);
+    if (end < 0) break;
+    offset = end + 1;
+  }
+  return offset;
+}
+function documentViewportAnchor() {
+  const source = $('document-source'), reader = $('reader-scroll');
+  if (documentMode === 'source') return sourceOffsetAtViewport(source);
+  const bounds = reader.getBoundingClientRect();
+  const surface = $('preview').querySelector('.ProseMirror')?.getBoundingClientRect();
+  if (!surface) return null;
+  const left = Math.max(bounds.left, surface.left) + 12;
+  for (const inset of [36, 60, 90]) {
+    const offset = editor?.sourceAtCoords?.({ left, top: bounds.top + inset });
+    if (offset != null) return offset;
+  }
+  return null;
+}
+function restoreDocumentViewportAnchor(offset) {
+  if (!Number.isInteger(offset) || offset < 0 || offset > current.content.length) return false;
+  if (documentMode === 'source') {
+    const input = $('document-source'), style = getComputedStyle(input);
+    const top = sourceTopAtOffset(input, offset);
+    if (top === null) return false;
+    input.scrollTop = Math.max(0, top + parseFloat(style.paddingTop) - 36);
+    return true;
+  }
+  const rect = editor?.coordsAtSource?.(offset);
+  if (!rect) return false;
+  const reader = $('reader-scroll'), bounds = reader.getBoundingClientRect();
+  reader.scrollTo({ top: reader.scrollTop + rect.top - bounds.top - 36, behavior: 'instant' });
+  return true;
 }
 function syncDocumentMode() {
   // The machine is authoritative for mode, but older restore paths (and tests)
@@ -40,33 +145,33 @@ function syncDocumentMode() {
   if (editor && documentMode === 'source' && !editor.isSource?.()) editor.setSourceOnly?.(true);
   if (editor && documentMode !== 'source' && editor.isSource?.()) editor.setSourceOnly?.(false);
   if (editor && editor.isLocked() !== locked && !transitionLocked) editor.setLocked(locked);
-  $('document-source').readOnly = locked || !editor;
-  if (documentMode === 'source' && $('document-source').value !== current.content) {
-    $('document-source').value = current.content;
+  const source = $('document-source');
+  source.readOnly = locked || (!editor && !documentLimited);
+  const composingSource = sourceComposition?.owner === current && document.activeElement === source && !source.readOnly;
+  if (documentLimited) $('document-source').setAttribute('wrap', 'off');
+  else $('document-source').removeAttribute('wrap');
+  if (documentMode === 'source' && !composingSource && source.value !== current.content) {
+    source.value = current.content;
   }
-  if (documentMode === 'source' && editor?.isSource?.()) restoreSourceCaret();
+  if (documentMode === 'source' && editor?.isSource?.() && !composingSource) restoreSourceCaret();
   $('document-source').hidden = !current.active || documentMode !== 'source';
   $('preview').hidden = current.active && documentMode === 'source';
   const modeButton = $('document-mode-button');
-  $('document-mode-label').textContent = documentReadOnly ? 'Read-only' : { reading: 'Read', edit: 'Edit', source: 'Source' }[documentMode];
+  $('document-mode-label').textContent = { reading: 'Read', edit: 'Edit', source: 'Source' }[documentMode];
   const modeLabel = $('document-mode-label').textContent;
-  const nextLabel = { reading: 'Read', edit: 'Edit', source: 'Source' }[nextDocumentMode()];
-  $('document-mode-group').dataset.mode = documentReadOnly ? 'readonly' : documentMode;
-  // The toggle can only offer Edit when the file is writable; otherwise the
-  // caret menu remains the way to reach Source.
-  modeButton.disabled = documentReadOnly || protectedFile || transitionLocked || documentLimited;
-  $('document-mode-menu-button').disabled = transitionLocked || documentLimited;
-  const blockedLabel = documentReadOnly ? 'Read-only — choose a mode from the menu' : documentLimited ? 'Too large to format — read-only Markdown' : 'Not writable — choose a mode from the menu';
-  modeButton.setAttribute('aria-label', modeButton.disabled ? blockedLabel : `${modeLabel} — switch to ${nextLabel}`);
-  modeButton.title = modeButton.disabled ? blockedLabel : `${modeLabel} — switch to ${nextLabel}`;
-  modeButton.querySelector('use').setAttribute('href', protectedFile || documentReadOnly ? '#i-lock' : documentMode === 'reading' ? '#i-read' : documentMode === 'source' ? '#i-code' : '#i-edit');
+  $('document-mode-group').dataset.mode = documentMode;
+  $('document-lock-state').hidden = !documentReadOnly || protectedFile;
+  modeButton.disabled = transitionLocked;
+  modeButton.setAttribute('aria-label', `Choose document mode — ${modeLabel}${documentReadOnly ? ', Read-only lock enabled' : ''}`);
+  modeButton.title = `Choose document mode (${modeLabel})`;
+  modeButton.querySelector('use').setAttribute('href', documentMode === 'reading' ? '#i-read' : documentMode === 'source' ? '#i-code' : '#i-edit');
   $('filesystem-permission').hidden = !current.active || !protectedFile;
   for (const button of document.querySelectorAll('button[data-document-mode]')) {
     button.setAttribute('aria-checked', String(button.dataset.documentMode === documentMode));
-    button.disabled = transitionLocked || documentLimited || (protectedFile && button.dataset.documentMode === 'edit');
-    button.title = button.disabled ? 'This file is not writable. Use Save as to create a writable copy.' : '';
+    button.disabled = transitionLocked || (documentLimited && button.dataset.documentMode !== 'source') || (protectedFile && button.dataset.documentMode === 'edit');
+    button.title = documentLimited && button.dataset.documentMode !== 'source' ? 'Formatted views are unavailable for this file.' : protectedFile && button.dataset.documentMode === 'edit' ? 'This file is not writable. Use Save as to create a writable copy.' : '';
   }
-  $('lock-document').disabled = protectedFile || transitionLocked || documentLimited;
+  $('lock-document').disabled = protectedFile || transitionLocked;
   $('lock-document').setAttribute('aria-checked', String(documentReadOnly || protectedFile));
   $('lock-document').setAttribute('aria-pressed', String(documentReadOnly || protectedFile));
   $('lock-document').setAttribute('aria-label', 'Open as read-only');
@@ -88,23 +193,19 @@ function syncDocumentMode() {
     const action = button.dataset.appAction;
     if (['save', 'save-as', 'close', 'copy-path', 'rename', 'reveal', 'duplicate', 'html', 'pdf', 'find', 'replace', 'heading', 'top', 'bottom', 'reading', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'].includes(action)) button.disabled = !current.active;
     if (['rename', 'reveal', 'copy-path'].includes(action)) button.disabled = !current.path;
-    if (['undo', 'redo', 'cut', 'paste', 'replace'].includes(action)) button.disabled = !documentWritable() || documentMode === 'reading' || !editor;
+    if (['undo', 'redo', 'cut', 'paste', 'replace'].includes(action)) {
+      const usableSource = documentLimited && documentMode === 'source' && action !== 'replace';
+      button.disabled = !documentWritable() || documentMode === 'reading' || (!editor && !usableSource);
+    }
     if (action === 'find') button.disabled = !current.active && !activeFolder;
     if (action === 'back') button.disabled = documentNavigationIndex <= 0;
     if (action === 'forward') button.disabled = documentNavigationIndex >= documentNavigation.length - 1;
   });
   if (typeof scheduleNativeMenuSync === 'function') scheduleNativeMenuSync();
 }
-// The caret menu owns Source; the primary control stays a Read/Edit toggle so
-// writing mode and reading mode are one click apart.
-function nextDocumentMode() {
-  if (documentMode === 'edit') return 'reading';
-  return current.writable === false ? 'reading' : 'edit';
-}
-function toggleDocumentMode() { setDocumentMode(nextDocumentMode()); }
 function setDocumentMode(next) {
   if (focusedPane === 'companion') focusPane('main');
-  if (documentLimited && current.active) { toast('This document is too large to format. Its complete Markdown is shown read-only.'); return; }
+  if (documentLimited && next !== 'source') { toast('Formatted views are unavailable. You can use Source.'); return; }
   if (!current.active || transitionLocked || !['reading', 'edit', 'source'].includes(next)) return;
   if (typeof closeEditorPopups === 'function') closeEditorPopups();
   if (next === 'edit' && current.writable === false) { toast('Filesystem permissions prevent editing. Use Save as to create a writable copy.'); return; }
@@ -125,23 +226,31 @@ function setDocumentMode(next) {
   const fraction = range ? previous.scrollTop / range : 0;
   const readerTop = reader.scrollTop;
   const crossingSource = (previousMode === 'source') !== (next === 'source');
+  const anchor = crossingSource ? documentViewportAnchor() : null;
   const leavingSource = previousMode === 'source' && next !== 'source';
   const enteringSource = previousMode !== 'source' && next === 'source';
   if (!modeMachine.send(event, { mode: next })) return;
   if (enteringSource) editor?.setSourceOnly?.(true);
   if (leavingSource) editor?.setSourceOnly?.(false);
   syncDocumentMode(); closeAllMenus();
+  syncFindSourceHint();
   if (next === 'source') source.focus({ preventScroll: true });
   else if (next === 'edit') editor?.focus();
+  else reader.focus({ preventScroll: true });
   const target = next === 'source' ? source : reader;
-  // Layout is already mounted in both modes. Mapping the scroll fraction is
-  // constant-time and avoids reparsing large Markdown documents on each switch.
-  const restore = () => { target.scrollTop = crossingSource ? fraction * Math.max(0, target.scrollHeight - target.clientHeight) : readerTop; };
+  const owner = current;
+  const restore = () => {
+    if (current !== owner || documentMode !== next) return;
+    if (crossingSource && restoreDocumentViewportAnchor(anchor)) return;
+    target.scrollTop = crossingSource ? fraction * Math.max(0, target.scrollHeight - target.clientHeight) : readerTop;
+  };
   restore(); requestAnimationFrame(restore);
+  if (typeof scheduleWorkspacePosition === 'function') scheduleWorkspacePosition();
 }
 function toggleDocumentReadOnly() {
   if (focusedPane === 'companion') focusPane('main');
   if (!current.active || transitionLocked || current.writable === false) return;
+  finishEditorComposition();
   syncModeMachine();
   if (!modeMachine.send('TOGGLE_LOCK', { source: 'user' })) return;
   syncDocumentMode();
@@ -267,6 +376,7 @@ function applyDocumentPreferences() {
   $('preference-auto-save').checked = preferences.get('autoSaveFiles', false) === true;
   $('preference-restore-session').checked = preferences.get('restoreSession', true) !== false;
   $('preference-open-edit').checked = preferences.get('openInEditMode', true) !== false;
+  $('preference-file-picker').value = filePicker();
   applyCodeWrap();
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
@@ -291,28 +401,46 @@ function preferencesFocusables() {
   return [...$('view-menu').querySelectorAll('button,select,input,summary')]
     .filter(element => !element.disabled && element.offsetParent !== null && !element.closest('.preference-disclosure:not([open])'));
 }
+let preferencesOrigin = null, preferencesReturnFocus = null;
+function showSettingsSection(section) {
+  for (const button of $('view-menu').querySelectorAll('[data-settings-section]')) {
+    const active = button.dataset.settingsSection === section;
+    button.setAttribute('aria-pressed', String(active));
+    $(button.getAttribute('aria-controls')).hidden = !active;
+  }
+  const appearance = section === 'appearance';
+  $('preferences-reset').hidden = !appearance;
+  $('preferences-workspace-reset').hidden = appearance;
+  $('source-snapshot').hidden = !appearance || !current.active;
+  $('view-menu').querySelector('.preferences-body').scrollTop = 0;
+}
 // The panel is fixed, not positioned by CSS: it is taller than a menu and must
 // stay inside the window on narrow or short screens, so its place is computed
 // from the trigger and re-clamped when the panel or the window changes size.
 function positionPreferencesPanel() {
   const menu = $('view-menu');
   if (menu.hidden) return;
-  const anchor = $('view-menu-button').getBoundingClientRect();
   const width = menu.offsetWidth, height = menu.offsetHeight, edge = 8;
-  const left = Math.max(edge, Math.min(anchor.right - width, innerWidth - width - edge));
-  let top = anchor.bottom + 8;
+  const anchor = $('view-menu-button').getClientRects()[0];
+  const left = Math.max(edge, Math.min(anchor ? anchor.right - width : (innerWidth - width) / 2, innerWidth - width - edge));
+  let top = anchor ? anchor.bottom + 8 : Math.max(edge, (innerHeight - height) / 2);
   if (top + height + edge > innerHeight) top = Math.max(edge, innerHeight - height - edge);
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 }
-function openPreferencesPanel() {
+function openPreferencesPanel(origin = document.activeElement) {
   const menu = $('view-menu');
   if (!menu.hidden) return;
+  closeEditorPopups();
   closeAllMenus();
+  preferencesOrigin = origin?.matches?.('[aria-controls="view-menu"]') ? origin :
+    [$('view-menu-button'), $('welcome-settings')].find(button => button.getClientRects().length);
+  preferencesReturnFocus = origin !== document.body && origin?.getClientRects?.().length ? origin : preferencesOrigin;
   applyDocumentPreferences();
+  showSettingsSection('appearance');
   menu.hidden = false;
   positionPreferencesPanel();
-  $('view-menu-button').setAttribute('aria-expanded', 'true');
+  preferencesOrigin?.setAttribute('aria-expanded', 'true');
   menuMachine.send('OPEN', { id: 'view-menu' });
   $('preference-font').focus();
 }
@@ -321,19 +449,31 @@ function closePreferencesPanel(returnFocus = false) {
   if (menu.hidden) return;
   const restore = returnFocus && menu.contains(document.activeElement);
   menu.hidden = true;
-  $('view-menu-button').setAttribute('aria-expanded', 'false');
-  if (restore) $('view-menu-button').focus();
+  preferencesOrigin?.setAttribute('aria-expanded', 'false');
+  syncMenuMachine();
+  if (restore) {
+    const target = preferencesReturnFocus?.getClientRects().length ? preferencesReturnFocus : preferencesOrigin;
+    target?.focus({ preventScroll: true });
+  }
 }
 function initializePreferencesPanel() {
   const menu = $('view-menu'), trigger = $('view-menu-button');
   trigger.addEventListener('click', event => {
     event.stopPropagation();
-    menu.hidden ? openPreferencesPanel() : closePreferencesPanel(true);
+    if (menu.hidden) openPreferencesPanel(trigger);
+    else closePreferencesPanel();
   });
   trigger.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' && menu.hidden) { event.preventDefault(); openPreferencesPanel(); }
+    if (event.key === 'ArrowDown' && menu.hidden) { event.preventDefault(); openPreferencesPanel(trigger); }
     else if (event.key === 'Escape' && !menu.hidden) { event.preventDefault(); closePreferencesPanel(true); }
   });
+  $('welcome-settings').onclick = () => {
+    if (menu.hidden) openPreferencesPanel($('welcome-settings'));
+    else closePreferencesPanel();
+  };
+  for (const button of menu.querySelectorAll('[data-settings-section]')) {
+    button.onclick = () => showSettingsSection(button.dataset.settingsSection);
+  }
   $('preferences-close').onclick = () => closePreferencesPanel(true);
   window.addEventListener('resize', positionPreferencesPanel);
   // Opening the rendering disclosure grows the panel; keep it on screen.
@@ -342,9 +482,9 @@ function initializePreferencesPanel() {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePreferencesPanel(true); return; }
     if (event.key !== 'Tab') return;
     const controls = preferencesFocusables(), index = controls.indexOf(document.activeElement);
-    if (index === -1) return;
-    if (!event.shiftKey && index === controls.length - 1) { event.preventDefault(); controls[0].focus(); }
-    else if (event.shiftKey && index === 0) { event.preventDefault(); controls[controls.length - 1].focus(); }
+    if (index !== (event.shiftKey ? 0 : controls.length - 1)) return;
+    event.preventDefault();
+    closePreferencesPanel(true);
   });
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
@@ -365,6 +505,7 @@ function initializePreferencesPanel() {
   $('preference-auto-save').onchange = event => { preferences.set('autoSaveFiles', event.target.checked); for (const doc of documents.values()) scheduleAutomaticSave(doc); };
   $('preference-restore-session').onchange = event => preferences.set('restoreSession', event.target.checked);
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
+  $('preference-file-picker').onchange = event => setFilePicker(event.target.value);
   $('preference-code-wrap').onchange = event => setCodeWrapEnabled(event.target.checked);
   for (const name of ['tasks', 'tables', 'code']) $('preference-' + name).onchange = event => { preferences.set('render-' + name, event.target.checked); applyDocumentPreferences(); };
   $('preference-font').onchange = event => applyReadingFont(event.target.value);
@@ -379,9 +520,17 @@ function initializePreferencesPanel() {
     });
   };
   $('preferences-reset').onclick = () => {
-    for (const key of ['openInEditMode', 'codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'headingStyle', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
+    for (const key of ['codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'headingStyle', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
     zoomText(0, true); applyReadingFont('sans'); applyTheme('system');
     setDocumentWidth(false); applyDocumentPreferences();
+  };
+  $('preferences-workspace-reset').onclick = () => {
+    preferences.set('autoSaveFiles', false);
+    preferences.set('restoreSession', true);
+    preferences.set('openInEditMode', true);
+    setFilePicker('folio');
+    for (const doc of documents.values()) scheduleAutomaticSave(doc);
+    applyDocumentPreferences();
   };
 }
 
@@ -394,7 +543,7 @@ function showHelp(shortcuts = false) {
     const mac = ['macos', 'darwin'].includes(String(nativePlatform || '').toLowerCase());
     const nativeMacMenu = mac && $('app-menubar').hidden;
     let table;
-    for (const [label, key] of [['Open file', 'Ctrl+O'], ['Open folder', 'Ctrl+Shift+O'], ['Quick open folder file', 'Ctrl+P'], ['New document', 'Ctrl+N / Ctrl+T'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Save / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y'], ['Cut / Copy / Paste', 'Ctrl+X / Ctrl+C / Ctrl+V'], ['Select all', 'Ctrl+A'], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', 'Ctrl+Shift+F'], ['File explorer', 'Ctrl+B'], ['Bold / italic in Edit mode', 'Ctrl+B / Ctrl+I (in document)'], ['Read / Edit / Source', 'Ctrl+1 / Ctrl+2 / Ctrl+3'], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', 'Ctrl+\\'], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', 'Ctrl+Shift+P'], ['All documents (search open tabs)', 'Ctrl+Shift+A'], ['Fullscreen', 'F11'], ['Zoom in / out / reset', 'Ctrl++ / Ctrl+- / Ctrl+0'], ['Document text size', 'Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0'], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
+    for (const [label, key] of [['Open file', 'Ctrl+O'], ['Settings', mac ? 'Command+,' : 'Ctrl+,'], ['Open folder', 'Ctrl+Shift+O'], ['Quick open folder file', 'Ctrl+P'], ['New document', 'Ctrl+N / Ctrl+T'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Save / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y'], ['Cut / Copy / Paste', 'Ctrl+X / Ctrl+C / Ctrl+V'], ['Select all', 'Ctrl+A'], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', 'Ctrl+Shift+F'], ['File explorer', 'Ctrl+B'], ['Bold / italic in Edit mode', 'Ctrl+B / Ctrl+I (in document)'], ['Read / Edit / Source', 'Ctrl+1 / Ctrl+2 / Ctrl+3'], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', 'Ctrl+\\'], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', 'Ctrl+Shift+P'], ['All documents (search open tabs)', 'Ctrl+Shift+A'], ['Fullscreen', 'F11'], ['Zoom in / out / reset', 'Ctrl++ / Ctrl+- / Ctrl+0'], ['Document text size', 'Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0'], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
       const group = label === 'Open file' ? 'Files' : label === 'Undo / Redo' ? 'Editing' : label === 'File explorer' ? 'Navigation and view' : null;
       if(group){const heading=document.createElement('h3');heading.textContent=group;table=document.createElement('table');content.append(heading,table);}
       const row = table.insertRow(); row.insertCell().textContent = label; row.insertCell().textContent = key;
@@ -478,7 +627,10 @@ function replaceMatches(all) {
   editor.replaceContent(next); syncDocumentMode(); updateFind();
 }
 function jumpToSource(offset) {
-  if (documentMode === 'source') { const input = $('document-source'); input.focus(); input.setSelectionRange(offset, offset); const line = current.content.slice(0, offset).split('\n').length - 1; input.scrollTop = Math.max(0, line * parseFloat(getComputedStyle(input).lineHeight) - input.clientHeight / 3); }
+  if (documentMode === 'source') {
+    $('document-source').focus({ preventScroll: true });
+    revealSourceMatch({ from: offset, to: offset });
+  }
   else editor?.selectRange(offset);
 }
 // Standalone exports render math and diagrams with the same local assets as
@@ -534,7 +686,7 @@ async function exportDocumentHtml() {
 }
 
 function runAppAction(action) {
-  closeAllMenus();
+  closeAllMenus(true);
   if (focusedPane === 'companion') { if (action === 'find') return openCompanionFind(); if (action === 'close') return closeReadingCompanion(); if (['undo','redo','cut','paste','replace','rename','duplicate'].includes(action)) return; }
   const actions = {
     open: openEntry, folder: openFolderEntry, new: () => newDocument(), home: goHome,
@@ -602,8 +754,7 @@ async function renameDocument() {
 }
 function initializeChrome() {
   for (const id of ['file', 'edit', 'view', 'go', 'help']) setupMenu('menu-' + id + '-button', id === 'file' ? 'open-menu' : id === 'view' ? 'application-view-menu' : id + '-menu');
-  $('document-mode-button').onclick = toggleDocumentMode;
-  setupMenu('document-mode-menu-button', 'document-mode-menu'); setupMenu('document-more-button', 'document-more-menu');
+  setupMenu('document-mode-button', 'document-mode-menu'); setupMenu('document-more-button', 'document-more-menu');
   const moreButton = $('document-more-button');
   let moreHoverTimer = 0;
   moreButton.addEventListener('pointerenter', event => {
@@ -653,23 +804,39 @@ function initializeChrome() {
     editor.setSourceSelection?.(selection);
     return selection;
   };
-  $('document-source').addEventListener('beforeinput', event => {
+  const sourceInput = $('document-source');
+  sourceInput.addEventListener('compositionstart', () => {
+    sourceComposition = { owner: current, before: sourceCaret(sourceInput) };
+  });
+  sourceInput.addEventListener('compositionend', () => {
+    const ended = sourceComposition;
+    flushSourceComposition();
+    queueMicrotask(() => { if (sourceComposition === ended) sourceComposition = null; });
+  });
+  sourceInput.addEventListener('focusout', () => {
+    flushSourceComposition();
+    sourceComposition = null;
+  });
+  sourceInput.addEventListener('beforeinput', event => {
     sourceBeforeInput = syncSourceSelection() || { anchor: $('document-source').selectionStart, head: $('document-source').selectionEnd };
     sourceInputType = event.inputType || 'insertText';
   });
-  $('document-source').addEventListener('input', event => {
+  sourceInput.addEventListener('input', event => {
     const input = $('document-source');
-    if (!documentWritable() || documentMode !== 'source' || !editor) { input.value = current.content; return; }
+    if (!documentWritable() || documentMode !== 'source') { input.value = current.content; return; }
     const before = sourceBeforeInput;
     const typing = ['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'].includes(event.inputType || sourceInputType);
     sourceBeforeInput = null;
     sourceInputType = 'insertText';
-    editor.replaceSource(input.value, sourceCaret(input), typing, before || undefined);
+    const composition = sourceComposition?.owner === current ? sourceComposition : null;
+    if (editor) editor.replaceSource(input.value, sourceCaret(input), typing, before || composition?.before, composition);
+    else if (documentLimited) changeContent(input.value);
     if (input.value !== current.content) input.value = current.content;
   });
   for (const event of ['select', 'click', 'keyup']) $('document-source').addEventListener(event, syncSourceSelection);
-  $('document-source').addEventListener('keydown', event => {
-    if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) { event.preventDefault(); undoRedo(event.key.toLowerCase() === 'y' || event.shiftKey); syncDocumentMode(); }
+  sourceInput.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (editor && (event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) { event.preventDefault(); undoRedo(event.key.toLowerCase() === 'y' || event.shiftKey); syncDocumentMode(); }
   });
   $('replace-one').onclick = () => replaceMatches(false); $('replace-all').onclick = () => replaceMatches(true);
   $('help-close').onclick = () => $('help-dialog').close();

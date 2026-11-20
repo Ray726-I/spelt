@@ -13,15 +13,20 @@ const { openEditor } = require('./editor-browser.cjs');
   assert.ok(Math.abs(actual-saved)<3,`tab must restore scroll ${saved}, got ${actual}`);
   await page.keyboard.press('Control+h');
   await page.locator('#find-input').fill('Paragraph');
+  await page.locator('#find-case').click();
+  await page.locator('#replace-input').fill('A replacement');
   await page.waitForTimeout(100);
   assert.equal(await page.locator('#replace-bar').isVisible(),true,'replace bar is open on the active tab');
   await page.locator('.document-tab').nth(1).click(); await page.waitForFunction(()=>current.name==='b.md' && !busy);
   assert.equal(await page.locator('#replace-bar').isVisible(),false,'replace bar is per-tab');
+  assert.equal(await page.locator('#find-case').getAttribute('aria-pressed'), 'false', 'a new tab uses its own search options');
   await page.locator('.document-tab').nth(0).click(); await page.waitForFunction(()=>current.name==='a.md' && !busy);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'tab-doc-1','clicking a tab focuses it for keyboard navigation');
   await page.keyboard.press('ArrowRight'); await page.waitForFunction(()=>current.name==='b.md' && !busy);
   await page.keyboard.press('ArrowLeft'); await page.waitForFunction(()=>current.name==='a.md' && !busy);
   assert.equal(await page.locator('#replace-bar').isVisible(),true,'returning to a tab restores its replace bar');
+  assert.equal(await page.locator('#find-case').getAttribute('aria-pressed'), 'true', 'returning restores the tab’s case option');
+  assert.equal(await page.locator('#replace-input').inputValue(), 'A replacement', 'returning restores the tab’s replacement text');
   await page.evaluate(() => { $('find-input').value = 'Paragraph'; updateFind(); nextFind(1); nextFind(1); });
   await page.locator('.document-tab').nth(1).click(); await page.waitForFunction(()=>current.name==='b.md' && !busy);
   await page.locator('.document-tab').nth(0).click(); await page.waitForFunction(()=>current.name==='a.md' && !busy);
@@ -69,6 +74,37 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.keyboard.press('Control+w');
   await page.waitForFunction(()=>documents.size===0 && !busy);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'welcome-open','closing the last tab focuses the welcome action');
+  const supportsSkipping = await page.evaluate(() => CSS.supports('content-visibility', 'auto') && CSS.supports('contain-intrinsic-block-size', 'auto 1lh'));
+  if (supportsSkipping) {
+    const line = 'A long paragraph wraps on the screen and uses multiple lines of layout. '.repeat(8);
+    const large = Array.from({ length: 1500 }, (_, i) =>
+      `Block ${i}. ${i % 2 ? line.trim() : 'A short paragraph.'}`).join('\n\n');
+    await page.evaluate(async content => {
+      const invoke = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = async (command, args = {}) => {
+        if (command === 'open_document' && args.path === '/large.md') return { documentId: 'doc-large', path: args.path, name: 'large.md', content, writable: true };
+        return invoke(command, args);
+      };
+      await requestOpen('/large.md');
+      const paragraphs = document.querySelectorAll('.ProseMirror > p');
+      paragraphs[125].scrollIntoView({ block: 'start', behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, large);
+    assert.equal(await page.locator('.ProseMirror > p').first().evaluate(node => getComputedStyle(node).contentVisibility),
+      'auto', 'short paragraphs can skip layout in the same document');
+    assert.equal(await page.locator('.ProseMirror > p').last().evaluate(node => getComputedStyle(node).contentVisibility),
+      'visible', 'long wrapped paragraphs keep their actual layout height');
+    const anchor = await page.evaluate(() => documentViewportAnchor());
+    assert.ok(anchor > large.indexOf('Block 100.'), 'the large tab has a viewport anchor well inside the document');
+    await page.evaluate(() => requestOpen('/small.md'));
+    await page.locator('#tab-doc-large').click();
+    await page.waitForFunction(() => current.name === 'large.md' && !busy);
+    await page.waitForFunction(() => !outlineFollowSuspended);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const restored = await page.evaluate(() => documentViewportAnchor());
+    assert.ok(restored !== null && Math.abs(restored - anchor) < line.length,
+      `large wrapped tab restores the same passage (${anchor} → ${restored})`);
+  }
   console.log('PASS: tab switching preserves scroll and tabs can be reordered');
  } finally { await s.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -182,7 +182,11 @@ const { openEditor } = require('./editor-browser.cjs');
 
     // Hovering the overflow button opens the picker without a click, and the
     // editor root is an anchor rather than a trigger: outside clicks dismiss.
+    // Escape dismissed the toolbar without changing the selection. Make a
+    // fresh selection, as a pointer gesture would after dismissal.
+    await selectSource('keyboard', 0);
     await selectSource('keyboard', 8);
+    assert.equal((await toolbar()).hidden, false, 'a new selection shows the dismissed toolbar again');
     await page.locator('.selection-format-button[data-action="more"]').hover();
     await page.locator('.folio-slash-menu').waitFor({ state: 'visible', timeout: 2500 });
     assert.equal(await page.locator('.folio-slash-menu').count(), 1, 'hover opens the block picker');

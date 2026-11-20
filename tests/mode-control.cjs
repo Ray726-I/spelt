@@ -2,99 +2,98 @@ const assert = require('node:assert/strict');
 const { openEditor } = require('./editor-browser.cjs');
 
 (async () => {
-  const session = await openEditor('# Document\n\nText\n', undefined, { reading: true });
+  const source = '# Document\n\n' + 'A long line that wraps at the source editor width. '.repeat(140)
+    + '\n\n## Passage\n\nSee the [manual](https://example.invalid/hidden-path).\n\n'
+    + 'Another paragraph below the heading.\n\n'.repeat(40);
+  const session = await openEditor(source, { width: 850, height: 740 }, { reading: true });
   try {
     const { page, errors } = session;
-    const state = () => page.evaluate(() => {
-      const group = document.getElementById('document-mode-group');
-      const main = document.getElementById('document-mode-button');
-      const menu = document.getElementById('document-mode-menu-button');
-      return {
-        mode: documentMode,
-        label: document.getElementById('document-mode-label').textContent,
-        groupMode: group.dataset.mode,
-        color: getComputedStyle(main).color,
-        background: getComputedStyle(main).backgroundColor,
-        caretWidth: document.getElementById('document-mode-menu-button').getBoundingClientRect().width,
-        menuHidden: document.getElementById('document-mode-menu').hidden,
-        expanded: menu.getAttribute('aria-expanded'),
-        mainExpanded: main.getAttribute('aria-expanded'),
-        mainHasPopup: main.getAttribute('aria-haspopup')
-      };
-    });
+    const selector = page.locator('#document-mode-button');
+    const menu = page.locator('#document-mode-menu');
+    const selected = page.locator('#document-mode-label');
+    const lock = page.locator('#document-lock-state');
 
-    // Separate targets: the label cycles modes; the caret opens the menu.
-    const box = await page.evaluate(() => {
-      const main = document.getElementById('document-mode-button').getBoundingClientRect();
-      const caret = document.getElementById('document-mode-menu-button').getBoundingClientRect();
-      return { mainTop: main.top, mainBottom: main.bottom, caretTop: caret.top, caretBottom: caret.bottom };
-    });
-    assert.ok(Math.abs(box.mainTop - box.caretTop) < 1 && Math.abs(box.mainBottom - box.caretBottom) < 1, 'the caret and label share one continuous height');
-    let current = await state();
-    assert.equal(current.label, 'Read');
-    assert.equal(current.groupMode, 'reading');
-    assert.equal(current.menuHidden, true);
-    assert.equal(current.mainExpanded, null, 'the cycling button is not the menu trigger');
-    assert.equal(current.mainHasPopup, null, 'the cycling button does not advertise a popup');
-    const readColor = current.color;
-    assert.equal(current.background, 'rgba(0, 0, 0, 0)', 'mode color stays on the text and icon');
-    assert.ok(current.caretWidth >= 24 && current.caretWidth <= 32, 'the caret meets the minimum target size while staying compact');
-
-    await page.locator('#document-mode-button').click();
-    await page.mouse.move(0, 0);
-    current = await state();
-    assert.equal(current.mode, 'edit');
-    assert.equal(current.label, 'Edit');
-    assert.equal(current.groupMode, 'edit');
-    assert.equal(current.menuHidden, true, 'toggling never opens the dropdown');
-    assert.equal(current.background, 'rgba(0, 0, 0, 0)', 'toggling does not tint the button background');
-    const editColor = current.color;
-
-    await page.locator('#document-mode-button').click();
-    await page.mouse.move(0, 0);
-    current = await state();
-    assert.equal(current.mode, 'reading', 'the toggle stops at Read instead of cycling into Source');
-
-    // Source lives in the caret menu only.
-    await page.locator('#document-mode-menu-button').click();
-    current = await state();
-    assert.equal(current.menuHidden, false, 'the caret still opens the dropdown');
-    assert.equal(current.expanded, 'true');
-    await page.getByRole('menuitemradio', { name: 'Source', exact: true }).click();
-    // The menu closes under the pointer; move clear of the split control so a
-    // lingering :hover tint cannot stand in for the selected-mode colour.
-    await page.mouse.move(0, 0);
-    current = await state();
-    assert.equal(current.mode, 'source');
-    assert.equal(current.label, 'Source');
-    assert.equal(current.groupMode, 'source');
-    assert.equal(current.background, 'rgba(0, 0, 0, 0)', 'source keeps a transparent button background');
-    const sourceColor = current.color;
-    assert.equal(new Set([readColor, editColor, sourceColor]).size, 3, 'each mode has its own selected color');
-
-    await page.locator('#document-mode-button').click();
-    await page.mouse.move(0, 0);
-    current = await state();
-    assert.equal(current.mode, 'edit', 'leaving Source with the toggle returns to Edit');
-    assert.equal(current.menuHidden, true, 'the toggle never opens the dropdown');
-
-    await page.locator('#document-mode-menu-button').click();
-    await page.getByRole('menuitemradio', { name: 'Read', exact: true }).click();
-    current = await state();
-    assert.equal(current.mode, 'reading');
-    assert.equal(current.label, 'Read');
-    assert.equal(current.menuHidden, true);
-    assert.equal(current.expanded, 'false', 'selecting a mode closes the dropdown');
-    await page.locator('#document-mode-menu-button').click();
+    assert.equal(await selected.textContent(), 'Read');
+    assert.equal(await selector.getAttribute('aria-haspopup'), 'menu');
+    assert.equal(await selector.getAttribute('aria-expanded'), 'false');
+    const colors = [];
+    for (const mode of ['Read', 'Edit', 'Source']) {
+      await selector.click();
+      assert.equal(await menu.isVisible(), true);
+      assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['Read', 'Edit', 'Source']);
+      await menu.getByRole('menuitemradio', { name: mode, exact: true }).click();
+      await page.mouse.move(0, 0);
+      assert.equal(await selected.textContent(), mode);
+      assert.equal(await selector.getAttribute('aria-expanded'), 'false');
+      colors.push(await selector.evaluate(button => getComputedStyle(button).color));
+    }
+    assert.equal(new Set(colors).size, 3, 'each mode has its own selected color');
+    await selector.click();
+    await menu.getByRole('menuitemcheckbox', { name: 'Open as read-only' }).click();
+    assert.equal(await selected.textContent(), 'Source');
+    assert.equal(await lock.isVisible(), true, 'lock is independent of presentation');
+    assert.equal(await page.locator('#document-source').evaluate(input => input.readOnly), true);
+    await selector.focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await menu.isVisible(), true);
     await page.keyboard.press('Escape');
-    const focusState = await page.evaluate(() => {
-      const group = document.getElementById('document-mode-group');
-      const caret = document.getElementById('document-mode-menu-button');
-      return { groupOutline: getComputedStyle(group).outlineStyle, caretOutline: getComputedStyle(caret).outlineStyle };
-    });
-    assert.equal(focusState.caretOutline, 'none', 'the caret does not draw a second focus box');
-    assert.equal(focusState.groupOutline, 'solid', 'the split control focuses as one shape');
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await selector.evaluate(button => document.activeElement === button && getComputedStyle(button).outlineStyle === 'solid'), true);
+    await selector.click();
+    await menu.getByRole('menuitemcheckbox', { name: 'Open as read-only' }).click();
+    await page.evaluate(() => setDocumentMode('reading'));
+    const anchor = source.indexOf('## Passage') + 3;
+    const position = await page.evaluate(async offset => {
+      restoreDocumentViewportAnchor(offset);
+      const before = documentViewportAnchor();
+      setDocumentMode('source');
+      await new Promise(requestAnimationFrame);
+      const input = $('document-source');
+      const sourceTop = sourceTopAtOffset(input, offset), sourceScroll = input.scrollTop;
+      const sourceOffset = documentViewportAnchor();
+      setDocumentMode('reading');
+      await new Promise(requestAnimationFrame);
+      const richOffset = documentViewportAnchor();
+      return { before, sourceTop, sourceScroll, sourceOffset, richOffset, offset };
+    }, anchor);
+    assert.ok(Math.abs(position.sourceOffset - anchor) < 100, `wrapped Source lands near the rendered passage: ${JSON.stringify(position)}`);
+    assert.ok(Math.abs(position.richOffset - anchor) < 100, `Read returns to the same passage: ${JSON.stringify(position)}`);
+    await page.evaluate(() => openFind());
+    await page.locator('#find-input').fill('hidden-path');
+    await page.locator('#find-show-source').click();
+    await page.waitForFunction(() => document.activeElement.id === 'document-source');
+    assert.equal(await page.locator('#document-source').evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), 'hidden-path');
+    assert.equal(await page.locator('#find-show-source').isHidden(), true, 'the source reveal action is hidden in Source mode');
+
+    await page.setViewportSize({ width: 1180, height: 740 });
+    const longSource = Array.from({ length: 1550 }, (_, index) => `Paragraph ${index} has its own line.`).join('\n\n');
+    const deferred = await page.evaluate(async text => {
+      setDocumentMode('edit');
+      await new Promise(requestAnimationFrame);
+      editor.replaceContent(text);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const offset = text.indexOf('Paragraph 1300') + 4;
+      const block = $('preview').querySelectorAll('.ProseMirror > p')[1300];
+      if (getComputedStyle(block).contentVisibility !== 'auto') return null;
+      const blockTop = block.getBoundingClientRect().top;
+      const coords = editor.coordsAtSource(offset);
+      restoreDocumentViewportAnchor(offset);
+      await new Promise(requestAnimationFrame);
+      const richBefore = documentViewportAnchor();
+      setDocumentMode('source');
+      await new Promise(requestAnimationFrame);
+      const sourceBefore = documentViewportAnchor();
+      setDocumentMode('edit');
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return { blockTop, coords, offset, richBefore, sourceBefore, restored: documentViewportAnchor() };
+    }, longSource);
+    if (deferred) {
+      assert.ok(deferred.blockTop > 1000 && Math.abs(deferred.coords.top - deferred.blockTop) < 20, 'an offscreen paragraph returns its real coordinates');
+      assert.ok(Math.abs(deferred.restored - deferred.offset) < 100, `Read/Source preserves a deferred passage: ${JSON.stringify(deferred)}`);
+    }
     assert.deepEqual(errors, []);
-    console.log('PASS: the main mode control toggles Read/Edit while the caret owns Source, with distinct selected colors.');
+    console.log('PASS: mode and lock controls, wrapped Source viewport anchors, and exact navigation to hidden Markdown matches.');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

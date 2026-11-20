@@ -85,6 +85,15 @@ await page.evaluate(()=>{const original=window.__TAURI__.core.invoke;window.__TA
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='activate_document')),false);
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='recovery_list')),false);
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='finish_window_transfer'&&c.args.token==='transfer-token')),true);
+  await destination.page.waitForFunction(() => calls.some(call => call.command === 'recovery_write' && call.args.documentId === 'transferred'));
+  const journal = await destination.page.evaluate(() => {
+   const ack = calls.findIndex(call => call.command === 'finish_window_transfer');
+   const write = calls.findIndex(call => call.command === 'recovery_write' && call.args.documentId === 'transferred');
+   return { ack, write, snapshot: calls[write].args };
+  });
+  assert.ok(journal.write > journal.ack, 'destination journals only after native ownership transfers');
+  assert.equal(journal.snapshot.content, 'moved source');
+  assert.ok(journal.snapshot.revision > 4, 'destination protects a new revision');
   assert.deepEqual(destination.errors,[]);
  } finally {await destination.close();}
 })().catch(e => {console.error(e);process.exitCode=1;});

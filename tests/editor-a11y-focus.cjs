@@ -67,7 +67,13 @@ const source = [
     assert.ok(reachable && reachable.focused, 'the block projection is keyboard focusable');
     assert.ok(reachable.tabIndex >= 0, 'the projection participates in keyboard focus order');
 
-    // 5. The read-only over-limit surface is labelled for assistive tech.
+    // 5. The reader's keyboard focus is visible even without an editing caret.
+    await page.evaluate(() => setDocumentMode('reading'));
+    await page.keyboard.press('Tab');
+    const reader = page.getByLabel('Markdown document', { exact: true });
+    await reader.focus();
+    assert.equal(await reader.evaluate(element => element.matches(':focus-visible')), true);
+    assert.equal(await reader.evaluate(element => getComputedStyle(element).outlineStyle), 'solid');
     assert.deepEqual(errors, []);
     console.log('PASS: focus returns from every in-place editor, block projections are keyboard focusable, and image alt text is preserved.');
   } finally { await session.close(); }

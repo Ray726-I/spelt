@@ -104,16 +104,20 @@
           <button id="welcome-open" class="button suggested large">
             <svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Open file…
           </button>
+          <button id="welcome-open-folder" class="button large" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Open folder…
+          </button>
           <button id="new" class="button large">
             <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New document
           </button>
         </div>
         <button id="sample" class="text-button welcome-sample">or try a sample document →</button>
+        <button id="welcome-settings" class="text-button welcome-sample" type="button" aria-haspopup="dialog" aria-controls="view-menu" aria-expanded="false">Settings</button>
         <section id="recent-section" class="welcome-recent" hidden>
           <div class="welcome-section-head"><h2>Recent</h2><span>Local files</span></div>
           <div id="recent-files" class="recent-files"></div>
         </section>
-        <p class="welcome-hint">Drop a file anywhere, or press <kbd>Ctrl</kbd><kbd>O</kbd></p>
+        <p class="welcome-hint">Drop a file anywhere, or press <kbd id="welcome-open-modifier">Ctrl</kbd><kbd>O</kbd></p>
       </div>
     </section>
 
@@ -124,57 +128,17 @@
     <div class="header-end">
       <span id="filesystem-permission" class="permission-state" hidden>Filesystem permissions · read-only</span>
       <div id="document-mode-group" class="menu-group document-control" data-mode="reading" hidden>
-        <button id="document-mode-button" class="button ghost mode-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-read"/></svg><span id="document-mode-label">Read</span></button>
-        <button id="document-mode-menu-button" class="mode-caret-button" type="button" aria-label="Choose document mode" title="Choose document mode" aria-haspopup="menu" aria-expanded="false" aria-controls="document-mode-menu"><svg class="icon mode-menu-caret" aria-hidden="true"><use href="#i-caret"/></svg></button>
+        <button id="document-mode-button" class="button ghost mode-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="document-mode-menu"><svg class="icon" aria-hidden="true"><use href="#i-read"/></svg><span id="document-mode-label">Read</span><svg id="document-mode-menu-button" class="icon mode-menu-caret" aria-hidden="true"><use href="#i-caret"/></svg></button>
         <div id="document-mode-menu" class="menu menu-right" role="menu" aria-label="Document mode" hidden>
           <button class="menu-item" role="menuitemradio" aria-checked="true" data-document-mode="reading" aria-label="Read">Read</button>
           <button class="menu-item" role="menuitemradio" aria-checked="false" data-document-mode="edit" aria-label="Edit">Edit</button>
           <button class="menu-item" role="menuitemradio" aria-checked="false" data-document-mode="source" aria-label="Source">Source</button>
           <div class="menu-separator" role="separator"></div>
           <button id="lock-document" class="menu-item" role="menuitemcheckbox" aria-checked="false" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Open as read-only</span></button>
-          <p class="menu-description">Read prevents accidental edits. Read-only protects the document in every mode.</p>
         </div>
+        <span id="document-lock-state" class="permission-state" hidden>Locked</span>
       </div>
-      <div class="menu-group document-control" id="view-group" hidden><button id="view-menu-button" class="icon-button" title="Document preferences" aria-label="Document preferences" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-menu"><svg class="icon" aria-hidden="true"><use href="#i-view"/></svg></button>
-        <div id="view-menu" class="menu preferences-panel" role="dialog" aria-modal="false" aria-labelledby="preferences-title" hidden>
-          <header class="preferences-head">
-            <h2 id="preferences-title" class="preferences-title">Document preferences</h2>
-            <button id="preferences-close" class="preferences-close" type="button" aria-label="Close document preferences" title="Close (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
-          </header>
-          <div class="preferences-body">
-            <section class="preference-group">
-              <h3 class="preference-heading">Typography</h3>
-              <label class="preference-row" for="preference-font"><span class="preference-label">Font family</span><span class="preference-select"><select id="preference-font"><option value="serif">Source Serif 4</option><option value="sans">Inter</option><option value="mono">JetBrains Mono</option></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
-              <label class="preference-row" for="preference-font-size"><span class="preference-label">Font size</span><span class="preference-slider"><input id="preference-font-size" type="range" min="12" max="40" step="1"><output id="preference-font-size-value" for="preference-font-size"></output></span></label>
-              <label class="preference-row" for="preference-line-height"><span class="preference-label">Line height</span><span class="preference-slider"><input id="preference-line-height" type="range" min="1.2" max="2.4" step="0.1"><output id="preference-line-height-value" for="preference-line-height"></output></span></label>
-              <label class="preference-row" for="preference-width"><span class="preference-label">Content width</span><span class="preference-slider"><input id="preference-width" type="range" min="480" max="1400" step="20"><output id="preference-width-value" for="preference-width"></output></span></label>
-              <label class="preference-row" for="preference-spacing"><span class="preference-label">Paragraph spacing</span><span class="preference-slider"><input id="preference-spacing" type="range" min="0.4" max="2.4" step="0.05"><output id="preference-spacing-value" for="preference-spacing"></output></span></label>
-            </section>
-            <section class="preference-group">
-              <h3 class="preference-heading">Appearance</h3>
-              <label class="preference-row" for="preference-theme"><span class="preference-label">Theme</span><span class="preference-select"><select id="preference-theme"></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
-            </section>
-            <section class="preference-group">
-              <h3 class="preference-heading">Reading</h3>
-              <label class="preference-row" for="preference-auto-save"><span class="preference-label">Save files automatically</span><input id="preference-auto-save" class="preference-switch" type="checkbox"></label><label class="preference-row" for="preference-restore-session"><span class="preference-label">Restore last session</span><input id="preference-restore-session" class="preference-switch" type="checkbox" checked></label><label class="preference-row" for="preference-open-edit"><span class="preference-label">Open documents in Edit mode</span><input id="preference-open-edit" class="preference-switch" type="checkbox" checked></label><label class="preference-row" for="preference-code-wrap"><span class="preference-label">Wrap long code lines</span><input id="preference-code-wrap" class="preference-switch" type="checkbox" checked></label>
-              <details class="preference-disclosure">
-                <summary><span class="preference-label">Markdown rendering</span><svg class="icon preference-disclosure-icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-                <label class="preference-row preference-subrow" for="preference-tasks"><span class="preference-label">Task lists</span><input id="preference-tasks" class="preference-switch" type="checkbox"></label>
-                <label class="preference-row preference-subrow" for="preference-tables"><span class="preference-label">Tables</span><input id="preference-tables" class="preference-switch" type="checkbox"></label>
-                <label class="preference-row preference-subrow" for="preference-code"><span class="preference-label">Code blocks</span><input id="preference-code" class="preference-switch" type="checkbox"></label>
-              </details>
-            </section>
-            <section class="preference-group">
-              <h3 class="preference-heading">Layout</h3>
-              <button id="width-toggle" class="preference-action" type="button" aria-pressed="false" aria-label="Use full document width" title="Use full document width"><svg class="icon preference-action-icon" aria-hidden="true"><use href="#i-width-expand"/></svg><span class="menu-text">Full document width</span><svg class="icon preference-check" aria-hidden="true"><use href="#i-check"/></svg></button>
-            </section>
-          </div>
-          <footer class="preferences-foot">
-            <button id="preferences-reset" class="preference-foot-action" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Reset preferences</span></button>
-            <button id="source-snapshot" class="preference-foot-action" type="button" title="Inspect and copy the exact Markdown"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><span>Inspect Markdown…</span></button>
-          </footer>
-        </div>
-</div>
+      <div class="menu-group document-control" id="view-group" hidden><button id="view-menu-button" class="icon-button" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-menu"><svg class="icon" aria-hidden="true"><use href="#i-view"/></svg></button></div>
       <span class="header-divider" aria-hidden="true"></span>
       <span id="save-state" class="save-state document-control" role="status" hidden></span>
       <button id="save" class="icon-button document-control" title="Save (Ctrl+S)" aria-label="Save" hidden><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg></button>
@@ -245,13 +209,14 @@
           <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
           <input id="find-input" type="search" placeholder="Find in document…" aria-label="Find in document">
           <span id="find-result" aria-live="polite"></span>
+          <button id="find-show-source" type="button" class="text-button" hidden>Show Markdown match</button>
           <button id="find-previous" class="icon-button tiny" aria-label="Previous match" title="Previous match"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
           <button id="find-next" class="icon-button tiny" aria-label="Next match" title="Next match"><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg></button>
           <button id="find-close" class="icon-button" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
         </div>
         <div id="replace-bar" class="find-bar" hidden><input id="replace-input" placeholder="Replace with…" aria-label="Replace with"><button id="replace-one" class="button small">Replace</button><button id="replace-all" class="button small">Replace all</button></div>
         <div id="editor-lock-note" class="editor-note" role="status" hidden>Locked · You can select, copy, follow links and load images. Unlock to make changes.</div>
-        <div id="editor-notice" class="editor-note" role="status" hidden>This document is too large or complex to format. Its complete Markdown is shown below, read-only; saving still writes the file unchanged.</div>
+        <div id="editor-notice" class="editor-note" hidden><span id="editor-notice-message" role="status"></span> <button id="retry-preview" type="button" class="button small" hidden>Retry formatted view</button></div>
         <template id="reading-guide-template"><div id="reading-guide-toolbar" class="reading-guide-toolbar" role="toolbar" aria-label="Reading Guide">
           <span class="reading-guide-title">Reading Guide</span><span id="reading-guide-position" aria-live="polite"></span>
           <button id="reading-guide-previous" class="icon-button tiny" aria-label="Previous paragraph" title="Previous paragraph"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
@@ -280,6 +245,61 @@
       <button id="zoom-in" class="icon-button tiny" aria-label="Zoom in (Ctrl+=)" title="Zoom in (Ctrl+=)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
     </div>
   </footer>
+
+  <div id="view-menu" class="menu preferences-panel" role="dialog" aria-modal="false" aria-labelledby="preferences-title" hidden>
+    <header class="preferences-head">
+      <h2 id="preferences-title" class="preferences-title">Settings</h2>
+      <button id="preferences-close" class="preferences-close" type="button" aria-label="Close settings" title="Close (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="settings-sections" role="group" aria-label="Settings sections">
+      <button type="button" data-settings-section="appearance" aria-controls="settings-appearance" aria-pressed="true">Appearance</button>
+      <button type="button" data-settings-section="workspace" aria-controls="settings-workspace" aria-pressed="false">Workspace</button>
+    </div>
+    <div class="preferences-body">
+      <div id="settings-appearance">
+        <section class="preference-group">
+          <h3 class="preference-heading">Color</h3>
+          <label class="preference-row" for="preference-theme"><span class="preference-label">Theme</span><span class="preference-select"><select id="preference-theme"></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+        </section>
+        <section class="preference-group">
+          <h3 class="preference-heading">Typography</h3>
+          <label class="preference-row" for="preference-font"><span class="preference-label">Font family</span><span class="preference-select"><select id="preference-font"><option value="serif">Source Serif 4</option><option value="sans">Inter</option><option value="mono">JetBrains Mono</option></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+          <label class="preference-row" for="preference-font-size"><span class="preference-label">Font size</span><span class="preference-slider"><input id="preference-font-size" type="range" min="12" max="40" step="1"><output id="preference-font-size-value" for="preference-font-size"></output></span></label>
+          <label class="preference-row" for="preference-line-height"><span class="preference-label">Line height</span><span class="preference-slider"><input id="preference-line-height" type="range" min="1.2" max="2.4" step="0.1"><output id="preference-line-height-value" for="preference-line-height"></output></span></label>
+          <label class="preference-row" for="preference-width"><span class="preference-label">Content width</span><span class="preference-slider"><input id="preference-width" type="range" min="480" max="1400" step="20"><output id="preference-width-value" for="preference-width"></output></span></label>
+          <label class="preference-row" for="preference-spacing"><span class="preference-label">Paragraph spacing</span><span class="preference-slider"><input id="preference-spacing" type="range" min="0.4" max="2.4" step="0.05"><output id="preference-spacing-value" for="preference-spacing"></output></span></label>
+        </section>
+        <section class="preference-group">
+          <h3 class="preference-heading">Reading</h3>
+          <label class="preference-row" for="preference-code-wrap"><span class="preference-label">Wrap long code lines</span><input id="preference-code-wrap" class="preference-switch" type="checkbox" checked></label>
+          <details class="preference-disclosure">
+            <summary><span class="preference-label">Markdown rendering</span><svg class="icon preference-disclosure-icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <label class="preference-row preference-subrow" for="preference-tasks"><span class="preference-label">Task lists</span><input id="preference-tasks" class="preference-switch" type="checkbox"></label>
+            <label class="preference-row preference-subrow" for="preference-tables"><span class="preference-label">Tables</span><input id="preference-tables" class="preference-switch" type="checkbox"></label>
+            <label class="preference-row preference-subrow" for="preference-code"><span class="preference-label">Code blocks</span><input id="preference-code" class="preference-switch" type="checkbox"></label>
+          </details>
+        </section>
+        <section class="preference-group">
+          <h3 class="preference-heading">Layout</h3>
+          <button id="width-toggle" class="preference-action" type="button" aria-pressed="false" aria-label="Use full document width" title="Use full document width"><svg class="icon preference-action-icon" aria-hidden="true"><use href="#i-width-expand"/></svg><span class="menu-text">Full document width</span><svg class="icon preference-check" aria-hidden="true"><use href="#i-check"/></svg></button>
+        </section>
+      </div>
+      <div id="settings-workspace" hidden>
+        <section class="preference-group">
+          <h3 class="preference-heading">Files and sessions</h3>
+          <label class="preference-row settings-explained" for="preference-auto-save"><span class="preference-label">Save files automatically<small id="settings-autosave-hint">Write changes to named, writable files as you edit.</small></span><input id="preference-auto-save" class="preference-switch" type="checkbox" aria-describedby="settings-autosave-hint"></label>
+          <label class="preference-row settings-explained" for="preference-restore-session"><span class="preference-label">Restore last session<small id="settings-restore-hint">Reopen your workspace the next time you launch Folio.</small></span><input id="preference-restore-session" class="preference-switch" type="checkbox" checked aria-describedby="settings-restore-hint"></label>
+          <label class="preference-row" for="preference-open-edit"><span class="preference-label">Open documents in Edit mode</span><input id="preference-open-edit" class="preference-switch" type="checkbox" checked></label>
+          <label class="preference-row" for="preference-file-picker"><span class="preference-label">File picker</span><span class="preference-select"><select id="preference-file-picker"><option value="folio">Folio</option><option value="native">System</option></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+        </section>
+      </div>
+    </div>
+    <footer class="preferences-foot">
+      <button id="preferences-reset" class="preference-foot-action" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Reset appearance</span></button>
+      <button id="preferences-workspace-reset" class="preference-foot-action" type="button" hidden>Reset workspace settings</button>
+      <button id="source-snapshot" class="preference-foot-action" type="button" title="Inspect and copy the exact Markdown"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><span>Inspect Markdown…</span></button>
+    </footer>
+  </div>
 
   <dialog id="lab-dialog" class="lab-dialog" aria-labelledby="lab-title">
     <header class="lab-header"><div><h2 id="lab-title">Folio Lab</h2><p>Optional extras for your workspace</p></div><button id="lab-close" class="icon-button" aria-label="Close Folio Lab"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>

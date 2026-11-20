@@ -1,21 +1,51 @@
 'use strict';
 // Shell adapter. The engines live in the locally bundled editor/ modules.
-let editor = null, editorDocument = null, editorPath = null, outlineTimer, fallbackCheckedContent = null, documentLimited = false;
+let editor = null, editorDocument = null, editorPath = null, outlineTimer, documentLimited = false;
 let outlineRevision = 0, outlineFallbackIdentity = 0;
-// Anything larger is shown read-only: ProseMirror would have to parse it in JS.
+// Larger files stay in Source to skip the rich editor's full parse.
 const MAX_RICH_LENGTH = 2 * 1024 * 1024;
+let previewLimitSource = null;
+function overRichByteLimit(content) {
+  return content.length > MAX_RICH_LENGTH ||
+    (content.length * 3 > MAX_RICH_LENGTH && new TextEncoder().encode(content).length > MAX_RICH_LENGTH);
+}
+function syncPreviewRetry(content) {
+  $('retry-preview').disabled = content === previewLimitSource || overRichByteLimit(content);
+}
 // Temporary protection while a queued open replaces the active document. This
 // is separate from the user's persistent Lock; it starts before native
 // open_document and ends after the replacement editor has mounted (or failed).
 let transitionLocked = false;
 function setTransitionLocked(next) {
+  if (next && !transitionLocked) finishEditorComposition();
   transitionLocked = Boolean(next);
   editor?.setTransitionLocked(transitionLocked);
   if (typeof current !== 'undefined') syncDocumentMode();
 }
-function closeEditorPopups() { editor?.closePopups?.(); }
-function changeContent(content) { if (editor) editor.replaceContent(content); else { current.content = content; documentEdited(); updateTitle(); scheduleStats(); } }
-function undoRedo(redo = false) { return editor?.undo(redo) || false; }
+function finishEditorComposition() {
+  if (typeof flushSourceComposition === 'function') flushSourceComposition();
+  editor?.finishComposition?.();
+}
+function closeEditorPopups() {
+  finishEditorComposition();
+  editor?.closePopups?.();
+}
+function changeContent(content) {
+  if (editor) { editor.replaceContent(content); return; }
+  if (content === current.content) return;
+  current.content = content;
+  documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
+  if (documentLimited) {
+    syncPreviewRetry(content);
+    scheduleEditorOutline(); scheduleFindRefresh();
+  }
+}
+function undoRedo(redo = false) {
+  if (editor) return editor.undo(redo);
+  if (!documentLimited || documentMode !== 'source' || !documentWritable()) return false;
+  $('document-source').focus({ preventScroll: true });
+  return document.execCommand(redo ? 'redo' : 'undo');
+}
 function editorPresentation(_show, locked, fallback) {
   // One editing surface: the document is always the formatted editor.
   mode = 'read'; root.dataset.mode = mode;
@@ -26,7 +56,7 @@ function editorPresentation(_show, locked, fallback) {
   lockButton.title = lockLabel;
   lockButton.querySelector('use')?.setAttribute('href', locked ? '#i-lock' : '#i-unlock');
   $('editor-lock-note').hidden = !locked;
-  $('editor-notice').hidden = !fallback;
+  if (!documentLimited) $('editor-notice').hidden = !fallback;
 
 }
 // Kept for blocks whose exact byte range the ledger cannot prove. Atoms with a
@@ -57,40 +87,40 @@ function headingCaretOffset(offset) {
   return match ? offset + match[0].length : offset;
 }
 function headingSlug(text) {
-  // Match the native renderer's heading-id convention: lowercase, drop
-  // punctuation but keep letters, digits, whitespace, hyphens and underscores,
-  // then turn every remaining whitespace character into a hyphen (runs are not
-  // collapsed, so "A & B" becomes "a--b" like the preview's own id).
-  return String(text).toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  // Comrak keeps letters, marks, numbers, connector punctuation, ASCII spaces,
+  // and hyphens. Only ASCII space becomes a hyphen.
+  return String(text).toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 function lineStartsFor(text) {
   const starts = [0];
   for (let index = 0; index < text.length; index++) if (text[index] === '\n') starts.push(index + 1);
   return starts;
 }
-function clearEditorOutline() {
-  outlineEntries = [];
-  // Mark the outline as not yet built so a later normal document can rebuild
-  // it; the rail stays disabled while documentLimited is true.
-  outlineStateDocument = null;
-  const list = $('outline-items'); list.replaceChildren();
-  const empty = document.createElement('p'); empty.className = 'sidebar-empty'; empty.textContent = 'Add a heading to build the outline.'; list.append(empty);
-  $('outline-count').textContent = 'No headings';
-  if (typeof dockVisible !== 'undefined' && dockTab === 'outline') dockVisible = false;
-  $('outline').hidden = true; $('outline-divider').hidden = true;
-  const tab = document.querySelector('[data-dock-tab="outline"]');
-  if (tab) {
-    tab.disabled = true;
-    tab.setAttribute('aria-pressed', 'false');
-    tab.title = 'Outline — add a heading first';
+function sourceOutline(text) {
+  const headings = [];
+  let fence = null, offset = 0, lineNumber = 0;
+  while (offset < text.length && headings.length < 1000) {
+    const next = text.indexOf('\n', offset);
+    const end = next < 0 ? text.length : next;
+    const line = text.slice(offset, Math.min(end, offset + 400));
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+    } else if (!fence) {
+      const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
+      if (heading) headings.push({ key: `source-heading-${offset}`, level: heading[1].length, text: heading[2].trim(), offset, lineNumber });
+    }
+    offset = end + 1;
+    lineNumber++;
   }
-  if (typeof renderNavigationDock === 'function') renderNavigationDock();
+  return headings;
 }
 function refreshEditorOutline(force = false) {
   if (!force && focusedPane === 'companion') { refreshCompanionOutline(); return; }
-  if (!editor || !current.active) return;
+  if ((!editor && !documentLimited) || !current.active) return;
   if (!force && $('outline').hidden && !(dockVisible && dockTab === 'outline')) return;
-  const headings = (!editor.isSource?.() && editor.getHeadings?.()) || window.FolioEditor.headings(current.content);
+  const headings = documentLimited ? sourceOutline(current.content) : (!editor.isSource?.() && editor.getHeadings?.()) || window.FolioEditor.headings(current.content);
   $('outline').hidden = !headings.length || !dockVisible || dockTab !== 'outline'; $('outline-divider').hidden = $('outline').hidden;
   const previousEntries = outlineEntries;
   const previousByKey = new Map((outlineStateDocument === current ? previousEntries : []).filter(entry => entry.key).map(entry => [entry.key, entry]));
@@ -99,7 +129,7 @@ function refreshEditorOutline(force = false) {
   let treeChanged = headings.length !== previousEntries.length;
   let lineStarts;
   const elements = [...$('preview').querySelectorAll('h1,h2,h3,h4,h5,h6')];
-  const seenIds = new Set();
+  const seenIds = new Set(), nextSuffix = new Map();
   let cursor = 0;
   for (const heading of headings) {
     let element = null;
@@ -121,10 +151,11 @@ function refreshEditorOutline(force = false) {
     const text = element && element.closest('.extension-preview') ? (element.textContent.trim() || semantic) : semantic;
     let id = element?.closest('.extension-preview') ? element.id : '';
     if (!id) {
-      const base = `doc-${headingSlug(text) || 'heading'}`;
-      id = base;
-      let suffix = 1;
-      while (seenIds.has(id)) id = `${base}-${suffix++}`;
+      const base = `doc-${headingSlug(text)}`;
+      let suffix = nextSuffix.get(base) || 0;
+      id = suffix ? `${base}-${suffix}` : base;
+      while (seenIds.has(id)) id = `${base}-${++suffix}`;
+      nextSuffix.set(base, suffix + 1);
     }
     seenIds.add(id);
     let entry = heading.key ? previousByKey.get(heading.key) : null;
@@ -161,7 +192,7 @@ function refreshEditorOutline(force = false) {
     if (entry.level !== heading.level) {
       entry.button.dataset.level = heading.level;
     }
-    Object.assign(entry, { id, element, offset: heading.offset, level: heading.level, text });
+    Object.assign(entry, { id, element, offset: heading.offset, level: heading.level, text, lineNumber: heading.lineNumber });
     nextEntries.push(entry);
   }
   outlineEntries = nextEntries;
@@ -217,9 +248,50 @@ function editValue({ title, value, placeholder = '' }) {
   });
 }
 
+function showSourceFallback(reason, failed = false) {
+  documentLimited = true;
+  previewLimitSource = failed ? null : current.content;
+  editor?.destroy(); editor = null; editorDocument = current; editorPath = current.path;
+  documentMode = 'source';
+  if (current.view) delete current.view.editor;
+  // Printed documents still have a selectable text projection. The textarea
+  // is the sole on-screen projection and owns its native undo history.
+  const printed = document.createElement('pre');
+  printed.className = 'document-over-limit';
+  $('preview').replaceChildren(printed);
+  $('editor-notice').hidden = false;
+  $('editor-notice-message').textContent = failed
+    ? 'The formatted view could not load. You can still work in Source.'
+    : 'This file is too large or complex for the formatted view. You can still work in Source.';
+  $('retry-preview').hidden = false;
+  syncPreviewRetry(current.content);
+  $('folder-empty').hidden = true;
+  syncDocumentMode(); refreshEditorOutline(true); syncDocumentChrome();
+  if (typeof renderNavigationDock === 'function') renderNavigationDock();
+  previewMachine.send(failed ? 'FAIL' : 'FALLBACK', { reason });
+  status('');
+}
+window.addEventListener('beforeprint', () => {
+  const printed = $('preview').querySelector('pre.document-over-limit');
+  if (printed) printed.textContent = current.content;
+});
+$('retry-preview').onclick = () => enqueue(async () => {
+  const owner = current;
+  const anchor = documentViewportAnchor();
+  const wasLocked = transitionLocked;
+  setTransitionLocked(true);
+  try {
+    editorDocument = null;
+    await mountUnifiedEditor();
+  } finally { setTransitionLocked(wasLocked); }
+  if (current !== owner || documentLimited) return;
+  setDocumentMode(current.writable === false ? 'reading' : 'edit');
+  restoreDocumentViewportAnchor(anchor);
+});
 async function mountUnifiedEditor() {
   if (!current.active) {
     editor?.destroy(); editor = null; editorDocument = null; documentLimited = false;
+    $('editor-notice').hidden = true;
     $('preview').replaceChildren();
     previewMachine.send('IDLE');
     return;
@@ -230,65 +302,48 @@ async function mountUnifiedEditor() {
     previewMachine.sync('ready', { documentId: current.documentId || null, reason: null }, 'editor');
     return;
   }
+  if (editorDocument === current && documentLimited) {
+    syncDocumentMode();
+    return;
+  }
   const documentAtOpen = current, generation = ++renderGeneration;
   previewMachine.send('MOUNT', { documentId: documentAtOpen.documentId || null });
   editor?.destroy(); editor = null; cancelMermaidPending();
   $('preview').replaceChildren();
   $('preview').classList.add('is-mounting');
   const finishMounting = () => $('preview').classList.remove('is-mounting');
-  try {
-    await loadAsset('vendor/editor/editor.js');
-    await loadAsset('vendor/editor/editor.css', true);
-  } catch (error) {
-    previewMachine.send('FAIL', { reason: 'assets' });
-    finishMounting();
-    throw error;
-  }
-  if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   // The native budgets are not the only ceiling: ProseMirror has to parse the
   // document again in JS, and the two-engine build refused anything over this
   // size. Check it first so an oversized file never pays a native render probe
   // it cannot use.
-  let limited = current.content.length > MAX_RICH_LENGTH ? 'source-bytes' : false;
+  let limited = overRichByteLimit(current.content) ? 'source-bytes' : false, failed = false;
   if (!limited) {
     try {
       const result = await invoke('preview_check', { content: current.content });
       limited = result?.limited ? String(result.limited) : false;
-    } catch { limited = true; }
+    } catch { limited = 'check'; failed = true; }
   }
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   if (limited) {
-    documentLimited = true; clearEditorOutline();
-    // The read-only projection is the only presentation for this document.
-    // Do not leave Edit/Source controls looking usable when no editor exists.
-    if (documentMode !== 'reading') documentMode = 'reading';
-    syncDocumentMode();
-    // ProseMirror cannot represent this document within the editor budgets, so
-    // a second text engine is not worth keeping for it. Show the complete
-    // Markdown read-only, keep Save exact, and never truncate.
-    const shown = document.createElement('pre');
-    shown.className = 'document-over-limit';
-    shown.setAttribute('role', 'region');
-    shown.setAttribute('aria-label', 'Markdown source, read-only');
-    shown.setAttribute('tabindex', '0');
-    shown.textContent = current.content;
-    $('preview').replaceChildren(shown);
-    $('editor-notice').hidden = false;
-    $('editor-notice').textContent = 'This document is too large or complex to format. Its complete Markdown is shown below, read-only; saving still writes the file unchanged.';
-    if (typeof syncDocumentChrome === 'function') syncDocumentChrome();
-    editorDocument = current; editorPath = current.path; fallbackCheckedContent = current.content;
-    previewMachine.send('FALLBACK', { reason: String(limited) });
+    showSourceFallback(String(limited), failed);
     finishMounting();
-    status('');
     return;
   }
+  try {
+    await loadAsset('vendor/editor/editor.js');
+    await loadAsset('vendor/editor/editor.css', true);
+  } catch {
+    if (current === documentAtOpen && generation === renderGeneration) showSourceFallback('assets', true);
+    finishMounting();
+    return;
+  }
+  if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   documentLimited = false;
   $('editor-notice').hidden = true;
   syncDocumentMode();
   let extensionCache = null, extensionContent = null, extensionRemote = null;
   const codeHighlightCache = new Map();
   editorDocument = current; editorPath = current.path;
-  fallbackCheckedContent = current.content;
   const editorOptions = {
     content: current.content, transitionLocked, richParent: $('preview'), scroller: $('reader-scroll'),
     onChange(content) { if (current !== documentAtOpen) return; outlineRevision++; current.content = content; documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
@@ -388,21 +443,8 @@ async function mountUnifiedEditor() {
     editor.restoreSession?.(current.view?.editor);
     syncDocumentMode();
   } catch {
-    // There is no second engine to retry into. Show the complete Markdown
-    // read-only so the document is still inspectable and Save stays exact.
-    const shown = document.createElement('pre');
-    shown.className = 'document-over-limit';
-    shown.textContent = current.content;
-    $('preview').replaceChildren(shown);
-    editor = null; editorDocument = null; documentLimited = true; clearEditorOutline();
-    if (documentMode !== 'reading') documentMode = 'reading';
-    syncDocumentMode();
-    previewMachine.send('FAIL', { reason: 'editor' });
-    $('editor-notice').hidden = false;
-    $('editor-notice').textContent = 'This document could not be opened in the editor. Its Markdown is shown read-only; your file is unchanged.';
-    if (typeof syncDocumentChrome === 'function') syncDocumentChrome();
-    finishMounting(); status('');
-    toast('This document could not be opened in the editor. Its Markdown is shown read-only; your file is unchanged.');
+    showSourceFallback('editor', true);
+    finishMounting();
     return;
   }
   syncDocumentMode();
@@ -415,11 +457,16 @@ async function mountUnifiedEditor() {
 
 $('lock-document').onclick = () => editor?.setLocked(!editor.isLocked());
 $('source-snapshot').onclick = openSourceSnapshot;
-$('source-snapshot-close').onclick = () => { $('source-dialog').close(); editor?.focus(); };
+function closeSourceSnapshot() {
+  $('source-dialog').close();
+  if (documentMode === 'source') $('document-source').focus({ preventScroll: true });
+  else editor?.focus();
+}
+$('source-snapshot-close').onclick = closeSourceSnapshot;
 $('source-snapshot-copy').onclick = async () => {
   try { await navigator.clipboard.writeText($('source-snapshot-text').value); $('source-snapshot-status').textContent = 'Snapshot copied.'; }
   catch { $('source-snapshot-text').focus(); $('source-snapshot-text').select(); document.execCommand('copy'); $('source-snapshot-status').textContent = 'Snapshot selected for copying.'; }
 };
 $('source-dialog').addEventListener('cancel', event => {
-  event.preventDefault(); $('source-dialog').close(); editor?.focus();
+  event.preventDefault(); closeSourceSnapshot();
 });

@@ -140,9 +140,12 @@ function syncFindMachine() {
   const bar = $('find-bar'), replace = $('replace-bar'), input = $('find-input');
   if (!bar) return;
   const state = bar.hidden ? 'closed' : replace && !replace.hidden ? 'replace' : 'find';
+  const count = typeof matches === 'undefined' ? 0 : matches.length;
+  $('replace-all').textContent = count ? `Replace all (${findCountLabel(count)})` : 'Replace all';
+  if (typeof syncFindSourceHint === 'function' && typeof matches !== 'undefined') syncFindSourceHint();
   findMachine.sync(state, findContext({
     query: input?.value || '',
-    matches: typeof matches === 'undefined' ? 0 : matches.length,
+    matches: count,
     index: typeof findIndex === 'undefined' ? -1 : findIndex,
     invalid: input?.getAttribute('aria-invalid') === 'true'
   }), 'render');

@@ -23,6 +23,20 @@ const { openEditor } = require('./editor-browser.cjs');
    await page.keyboard.press('Control+Shift+z');
    assert.equal(await page.evaluate(() => current.content), snapshots[i], 'redo restores exact deletion');
   }
+  const table = '| left | right |\n| --- | --- |\n| alpha | beta gamma |\n';
+  await page.evaluate(source => {
+   editor.replaceContent(source);
+   editor.selectRange(source.indexOf('beta gamma') + 'beta gamma'.length);
+  }, table);
+  await page.keyboard.press(deleteWord);
+  await page.keyboard.press(deleteWord);
+  await page.keyboard.press('Control+z');
+  assert.match(await page.evaluate(() => current.content), /\| alpha \| beta\s*\|/, 'undo restores just the last word deleted in the cell');
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.evaluate(() => current.content), table, 'undo restores the original table spelling');
+  await page.evaluate(() => editor.selectRange(current.content.indexOf('beta gamma')));
+  await page.keyboard.press(deleteWord);
+  assert.equal(await page.evaluate(() => current.content), table, 'word deletion at a cell boundary leaves neighboring cells intact');
   assert.deepEqual(session.errors, []);
   console.log('PASS: word deletions and repeated undo/redo preserve exact source.');
  } finally { await session.close(); }

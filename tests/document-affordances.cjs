@@ -62,6 +62,12 @@ const {openEditor}=require('./editor-browser.cjs');
   for(const width of [900,720]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`no page overflow at ${width}px`);}
   await page.screenshot({path:'/tmp/folio-polish-narrow.png'});
   await page.setViewportSize({width:1440,height:900});
+  await page.evaluate(() => {
+    const scroll = $('reader-scroll');
+    $('preview').style.minHeight = `${Math.ceil(scroll.clientHeight * 1.2)}px`;
+  });
+  await page.locator('#reading-progress').waitFor({ state: 'visible' });
+  await page.evaluate(() => { $('preview').style.minHeight = ''; });
   await page.evaluate(()=>{setOutline(true);editor.replaceContent('# Long document\n\n'+('Reading paragraph.\n\n'.repeat(200)));});
   await page.locator('#reading-progress').waitFor({state:'visible'});
   await page.evaluate(()=>$('reader-scroll').scrollTop=$('reader-scroll').scrollHeight);

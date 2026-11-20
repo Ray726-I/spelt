@@ -4,7 +4,7 @@ class RecoveryWriter {
   constructor(invoke, warning, timers = globalThis) { this.invoke = invoke; this.warning = warning; this.timers = timers; this.states = new Map(); }
   state(id) {
     if (!this.states.has(id)) this.states.set(id, {
-      pending: null, running: null, quiet: null, maximum: null, retired: false, discarded: false,
+      pending: null, running: null, quiet: null, maximum: null, retired: false, discarded: false, transferred: false,
       error: null, failedRevision: null, retry: null, retryDelay: 1000, persisted: null,
       cleanup: null, cleanupError: null, savedRevision: null,
     });
@@ -97,7 +97,7 @@ class RecoveryWriter {
   }
   runCleanup(id, state) {
     state.cleanup ??= Promise.resolve().then(async () => {
-      while (!state.discarded && (state.retired || state.savedRevision !== null)) {
+      while (!state.transferred && !state.discarded && (state.retired || state.savedRevision !== null)) {
         const discard = state.retired;
         const revision = state.savedRevision;
         try {
@@ -129,6 +129,14 @@ class RecoveryWriter {
     state.pending = state.error = null;
     this.clear(state);
     if (!(await this.runCleanup(id, state))) throw state.cleanupError;
+  }
+  transferred(doc) {
+    const id = doc.documentId;
+    const state = this.state(id);
+    state.retired = state.transferred = true;
+    state.pending = state.error = state.cleanupError = null;
+    this.clear(state);
+    this.report(id, state);
   }
   restored(doc) {
     this.states.delete(doc.documentId);

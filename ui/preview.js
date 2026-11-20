@@ -84,11 +84,15 @@ function updateActiveOutline(options) {
   if (!outlineEntries.length) return;
   if (outlineFollowSuspended || Date.now() < outlineSuppressUntil) return;
   if ($('outline').hidden) return;
-  const line = $('reader-scroll').getBoundingClientRect().top + OUTLINE_SPY_OFFSET;
+  const source = documentMode === 'source';
+  if (source && !documentLimited) return;
+  const line = source ? sourceLineAtViewport($('document-source')) : $('reader-scroll').getBoundingClientRect().top + OUTLINE_SPY_OFFSET;
   let low = 0, high = outlineEntries.length - 1, active = 0;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if ((outlineEntries[middle].element?.getBoundingClientRect().top ?? Infinity) <= line) {
+    const entry = outlineEntries[middle];
+    const position = source ? entry.lineNumber : entry.element?.getBoundingClientRect().top;
+    if ((position ?? Infinity) <= line) {
       active = middle;
       low = middle + 1;
     } else {
@@ -102,6 +106,7 @@ function scheduleOutlineActive() {
   outlineActiveFrame = requestAnimationFrame(() => { outlineActiveFrame = null; updateActiveOutline(); });
 }
 $('reader-scroll').addEventListener('scroll', scheduleOutlineActive, { passive: true });
+$('document-source').addEventListener('scroll', scheduleOutlineActive, { passive: true });
 window.addEventListener('resize', scheduleOutlineActive);
 
 async function renderPreview(restoreScroll) {

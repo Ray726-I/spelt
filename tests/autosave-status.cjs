@@ -32,6 +32,33 @@ const { openEditor } = require('./editor-browser.cjs');
     });
     assert.equal(manual.result, true, 'manual save succeeds');
     assert.equal(manual.status, 'Saved', 'manual save still reports Saved');
+    const overlap = await page.evaluate(async () => {
+      const baseline = current.saved;
+      if (!current.documentId) { current.documentId = 'save-overlap'; registerDocument(current); }
+      const original = window.__TAURI__.core.invoke;
+      let finish, started;
+      const capturing = new Promise(resolve => { started = resolve; });
+      window.__TAURI__.core.invoke = (cmd, args = {}) => cmd === 'save_document'
+        ? new Promise(resolve => {
+          finish = () => resolve({ path: current.path, name: current.name, lineEnding: 'LF' });
+          started();
+        })
+        : original(cmd, args);
+      editor.replaceContent('# Captured for disk\n');
+      const saving = requestSave();
+      await capturing;
+      editor.replaceContent(baseline);
+      const cleanRevision = current.revision;
+      finish();
+      await saving;
+      await recoveryWriter.flush(current);
+      const journal = calls.filter(call => call.command === 'recovery_write').at(-1)?.args;
+      return { baseline, saved: current.saved, cleanRevision, journal, protection: recoveryWriter.protection(current) };
+    });
+    assert.equal(overlap.saved, '# Captured for disk\n');
+    assert.equal(overlap.journal.content, overlap.baseline, 'save completion protects edits against the new disk baseline');
+    assert.ok(overlap.journal.revision > overlap.cleanRevision, 'the snapshot exceeds the prior clean revision');
+    assert.equal(overlap.protection, 'recoverable');
     assert.deepEqual(session.errors, []);
     console.log('PASS: automatic saves stay silent; manual saves still report Saved');
   } finally { await session.close(); }

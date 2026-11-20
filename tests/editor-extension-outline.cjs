@@ -63,6 +63,11 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
     assert.deepEqual(await page.locator('#outline-items .outline-link').allTextContents(), ['Changed', 'New'], 'the outline follows the current document, not a stale rich DOM');
     await page.locator('#outline-items .outline-link').nth(1).click();
     assert.equal(await page.evaluate(() => editor.getSelection().anchor), '# Changed\n\n## '.length);
+    const unicode = '# Cafe\u0301\t‿<em>Tag</em>\n\n# Doc Title\n\n# Title\n';
+    await page.evaluate(value => { editor.replaceContent(value); refreshEditorOutline(true); }, unicode);
+    assert.deepEqual(await page.evaluate(() => outlineEntries.map(entry => entry.id)), ['doc-cafe\u0301‿tag', 'doc-doc-title', 'doc-title']);
+    await page.evaluate(() => followHeadingLink('#doc-title'));
+    assert.equal(await page.evaluate(() => editor.getSelection().anchor), unicode.lastIndexOf('Title'));
     // Markdown mode removed in the single-editor migration.
 
     assert.deepEqual(errors, []);

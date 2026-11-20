@@ -52,6 +52,7 @@ function bindTreeEntry(button, entry) {
     if (event.key === 'F2') { event.preventDefault(); editTreeName('rename', { ...entry }); }
   });
 }
+let treeRefreshVersion = 0, treeRefreshDeferred = false;
 function editTreeName(action, entry) {
   if (transitionLocked) return;
   treeNameForm?.remove();
@@ -62,7 +63,17 @@ function editTreeName(action, entry) {
   const input = document.createElement('input'); input.id = 'tree-name-input'; input.value = rename ? entry.name : folder ? 'New folder' : 'Untitled.md'; input.autocomplete = 'off'; input.spellcheck = false; input.setAttribute('aria-describedby', 'tree-name-error');
   const error = document.createElement('p'); error.id = 'tree-name-error'; error.role = 'alert';
   form.append(label, input, error);
-  const finish = path => { form.remove(); if (treeNameForm === form) treeNameForm = null; (treeRow(path || entry.path) || $('folder-new')).focus({ preventScroll: true }); };
+  const finish = path => {
+    form.remove();
+    if (treeNameForm !== form) return;
+    treeNameForm = null;
+    if (treeRefreshDeferred) {
+      treeRefreshDeferred = false;
+      renderFolderEntries();
+      syncFolderSelection();
+    }
+    (treeRow(path || entry.path) || $('folder-new')).focus({ preventScroll: true });
+  };
   form.onkeydown = event => { event.stopPropagation(); if (event.key === 'Escape' && !input.disabled) { event.preventDefault(); finish(); } };
   form.onsubmit = event => {
     event.preventDefault(); if (input.disabled) return;
@@ -82,8 +93,13 @@ function editTreeName(action, entry) {
 }
 async function refreshTreeEntries(focusPath) {
   if (!activeFolder) return;
+  const owner = activeFolder;
+  const version = ++treeRefreshVersion;
+  const listing = await invoke('open_folder', { path: owner.path });
+  if (version !== treeRefreshVersion || owner !== activeFolder) return;
+  updateFolderListing(listing);
+  if (treeNameForm?.isConnected) { treeRefreshDeferred = true; return; }
   const scrollTop = $('folder-items').scrollTop;
-  updateFolderListing(await invoke('open_folder', { path: activeFolder.path }));
   renderFolderEntries(); syncFolderSelection();
   if (focusPath) treeRow(focusPath)?.focus({ preventScroll: true });
   $('folder-items').scrollTop = scrollTop;
@@ -176,7 +192,7 @@ async function trashTreeEntry(entry) {
       } else {
         // Native trash has committed. Close clean sessions without a second prompt.
         doc.path = null; doc.closing = true;
-        try { await invoke('close_document', { documentId: doc.documentId }); documents.delete(doc.documentId); await recoveryWriter.discard(doc).catch(() => {}); }
+        try { await invoke('close_document', { documentId: doc.documentId }); documents.delete(doc.documentId); void recoveryWriter.discard(doc).catch(() => {}); }
         finally { doc.closing = false; }
       }
     }

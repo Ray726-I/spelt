@@ -12,8 +12,8 @@ const listing = {
     { path: notes, name: 'notes', directory: true, depth: 0 },
     { path: item, name: 'item.md', directory: false, depth: 1 }
   ],
-  truncated: false,
-  skipped: 0
+  truncated: true,
+  skipped: 1
 };
 
 (async () => {
@@ -29,6 +29,7 @@ const listing = {
     await page.waitForFunction(() => !busy && activeFolder?.path === '/tmp/folio-folder-focus');
     await page.waitForFunction(() => document.querySelectorAll('#folder-items .folder-entry').length === 1);
     assert.equal(await page.locator('#file-browser').isVisible(), true, 'opening a folder shows the explorer');
+    assert.match(await page.locator('#folder-scan-status').innerText(), /listing is partial/);
     assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('folder-entry')), true, 'opening a folder focuses the first row');
 
     const row = page.locator('#folder-items .folder-entry.directory');
@@ -45,6 +46,8 @@ const listing = {
     assert.equal(expanded.focused, notes, 'expanding a folder must keep keyboard focus on that row');
     assert.equal(expanded.expanded, 'true');
     assert.deepEqual(expanded.names, ['notes', 'item.md']);
+    assert.equal(await page.locator('#folder-items [role=treeitem][tabindex="0"]').count(), 1, 'the tree has a single tab stop');
+    assert.equal(await page.locator('#folder-items [role=treeitem]').last().getAttribute('aria-level'), '2');
 
     // Collapsing again keeps focus as well; the child row disappears.
     await page.keyboard.press('Enter');
@@ -69,6 +72,7 @@ const listing = {
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.path), notes, 'Home focuses the first row');
     await page.keyboard.press('End');
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.path), item, 'End focuses the last row');
+    assert.equal(await page.locator('#folder-items [role=treeitem][tabindex="0"]').last().getAttribute('data-path'), item);
     await page.locator('#folder-close').focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#file-browser').isHidden(), true);

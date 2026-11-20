@@ -1,6 +1,12 @@
 'use strict';
 // Folder contents search owns its sidebar; Ctrl+F keeps its document-only scope.
 let grepEpoch = 0, grepTimer, grepResultsFolder = null;
+function focusFolderMatch(matches, index) {
+  const match = matches[index];
+  if (!match) return;
+  matches.forEach(button => { button.tabIndex = button === match ? 0 : -1; });
+  match.focus();
+}
 function clearFolderSearch() {
   ++grepEpoch; clearTimeout(grepTimer); grepResultsFolder = null;
   $('folder-search-input').value = ''; $('folder-search-results').replaceChildren();
@@ -45,7 +51,7 @@ function foldedSearchSpan(text, query) {
   }
   return { from: ranges[at][0], to: ranges[at + needle.length - 1][1] };
 }
-async function searchFolderContents() {
+async function searchFolderContents(restoreMatch = null) {
   const epoch = ++grepEpoch, folder = activeFolder?.path, options = parseFolderSearch($('folder-search-input').value), {query, include, exclude} = options;
   const results = $('folder-search-results'), status = $('folder-search-status');
   results.replaceChildren();
@@ -79,7 +85,9 @@ async function searchFolderContents() {
         group.className = 'grep-file'; title.textContent = hit.path.slice(folder.length).replace(/^[/\\]/, '') || hit.name || basename(hit.path);
         title.title = hit.path; group.append(title); results.append(group); groups.set(hit.path, group);
       }
-      const button = document.createElement('button'); button.className = 'grep-match';
+      const button = document.createElement('button'); button.className = 'grep-match'; button.type = 'button';
+      button.tabIndex = -1;
+      button.dataset.match = JSON.stringify([hit.path, hit.line]);
       const line = document.createElement('span'), snippet = document.createElement('span');
       line.className = 'grep-line'; line.textContent = String(hit.line || 1);
       snippet.className = 'grep-snippet';
@@ -104,7 +112,7 @@ async function searchFolderContents() {
         }
         if (current !== owner || current.content !== snapshot) return;
         if (stale) {
-          await searchFolderContents();
+          await searchFolderContents(button.dataset.match);
           if (activeFolder?.path === folder) status.textContent = 'Results refreshed after edits. Select a matching line.';
           return;
         }
@@ -121,11 +129,19 @@ async function searchFolderContents() {
       };
       groups.get(hit.path).append(button);
     }
+    const buttons = [...results.querySelectorAll('button.grep-match')];
+    if (buttons.length) buttons[0].tabIndex = 0;
+    if (restoreMatch !== null && document.activeElement === document.body) {
+      if (buttons.length) focusFolderMatch(buttons, Math.max(0, buttons.findIndex(button => button.dataset.match === restoreMatch)));
+      else $('folder-search-input').focus();
+    }
     status.textContent = `${hits.length} matching ${hits.length === 1 ? 'line' : 'lines'} in ${groups.size} ${groups.size === 1 ? 'file' : 'files'}`
       + (limited ? ' · Search limited; narrow your query. Some files or results were skipped.' : '');
   } catch (error) { if (epoch === grepEpoch && activeFolder?.path === folder) status.textContent = errorMessage(error); }
 }
 function initializeFolderSearch() {
+  const input = $('folder-search-input'), results = $('folder-search-results');
+  const resultButtons = () => [...results.querySelectorAll('button.grep-match')];
   $('folder-search-input').addEventListener('input', () => {
     ++grepEpoch; clearTimeout(grepTimer);
     // Remove stale clickable results immediately while the next query is pending.
@@ -133,9 +149,32 @@ function initializeFolderSearch() {
     $('folder-search-status').textContent = $('folder-search-input').value ? 'Searching…' : 'Type to search folder contents.';
     grepTimer = setTimeout(searchFolderContents, 180);
   });
-  $('folder-search-input').addEventListener('keydown', event => {
-    if (event.key === 'Enter') { event.preventDefault(); clearTimeout(grepTimer); void searchFolderContents(); }
+  input.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const buttons = resultButtons();
+      if (!buttons.length) return;
+      event.preventDefault();
+      focusFolderMatch(buttons, event.key === 'ArrowDown' ? 0 : buttons.length - 1);
+    }
+    else if (event.key === 'Enter') {
+      event.preventDefault();
+      const match = results.querySelector('.grep-match[tabindex="0"]');
+      if (match) { match.focus(); match.click(); }
+      else { clearTimeout(grepTimer); void searchFolderContents(); }
+    }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dockVisible = false; renderNavigationDock(); document.querySelector('[data-rail-action="find"]').focus(); }
+  });
+  results.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation(); input.focus(); return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const buttons = resultButtons(), index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    if (event.key === 'ArrowUp' && index === 0) { input.focus(); return; }
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1));
+    focusFolderMatch(buttons, next);
   });
   $('folder-search-close').onclick = () => { dockVisible = false; renderNavigationDock(); document.querySelector('[data-rail-action="find"]').focus(); };
 }

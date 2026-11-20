@@ -27,10 +27,10 @@ const {openEditor}=require('./editor-browser.cjs');
   assert.equal(await page.evaluate(()=>current.content),source,'multi-line outdent restores the source');
   await page.keyboard.press('Shift');
   await page.locator('#reader-scroll').focus();
-  assert.equal(await page.locator('#reader-scroll').evaluate(node=>getComputedStyle(node).outlineStyle),'none','document scroller never has the large focus outline');
+  assert.equal(await page.locator('#reader-scroll').evaluate(node=>getComputedStyle(node).outlineWidth),'2px','keyboard focus on the reader has a visible inset ring');
   await page.locator('#document-mode-button').focus();
-  assert.notEqual(await page.locator('#document-mode-group').evaluate(node=>getComputedStyle(node).outlineStyle),'none','keyboard focus on controls remains visible');
+  assert.notEqual(await page.locator('#document-mode-button').evaluate(node=>getComputedStyle(node).outlineStyle),'none','keyboard focus on controls remains visible');
   assert.deepEqual(session.errors,[]);
  }finally{await session.close();}
- console.log('PASS: code/source indentation stays in the editor and document focus has no frame');
+ console.log('PASS: code/source indentation stays in the editor and keyboard focus remains visible');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -5,7 +5,7 @@ let nativeMenuTimer = 0;
 let nativeMenuReady = false;
 function nativeMenuTextInput() {
   const input = document.activeElement;
-  return input && input.id !== 'document-source' && input.matches?.('textarea:not([readonly]):not([disabled]), input:not([readonly]):not([disabled]):not([type="button"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"])') ? input : null;
+  return input && (input.id !== 'document-source' || (typeof documentLimited !== 'undefined' && documentLimited)) && input.matches?.('textarea:not([readonly]):not([disabled]), input:not([readonly]):not([disabled]):not([type="button"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="submit"])') ? input : null;
 }
 function nativeMenuState() {
   const enabled = {};
@@ -17,6 +17,7 @@ function nativeMenuState() {
   const picker = document.getElementById('picker-toggle');
   enabled['picker-toggle'] = Boolean(picker && !picker.disabled);
   if (nativeMenuTextInput()) enabled.undo = enabled.redo = true;
+  else if (document.activeElement?.closest?.('#view-menu')) enabled.undo = enabled.redo = false;
   const recent = preferences.get('recent', []);
   return { enabled, pickerNative: preferences.get('filePicker', 'folio') === 'native', recent: Array.isArray(recent) ? recent.filter(path => typeof path === 'string' && path).slice(0, 20) : [] };
 }

@@ -14,6 +14,7 @@ async function choose(page, query) {
     const language = page.getByRole('textbox', { name: 'Code fence info' });
     await language.waitFor({state:'visible'});
     assert.equal(await language.getAttribute('placeholder'), 'Language');
+    await page.waitForFunction(() => document.activeElement?.matches('.code-fence-info'));
     await page.keyboard.type('javascript'); await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => !!getSelection()?.anchorNode?.parentElement?.closest('.code-surface')), true, 'caret visibly enters the code block');
     await page.keyboard.type('console.log(1)');

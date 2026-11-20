@@ -216,8 +216,8 @@
 @media(pointer:coarse) { .folio-heading-source { font-size:16px; } .folio-slash-row { min-height:44px; } }
 @media(prefers-reduced-motion:reduce) { .folio-heading-source { transition:none; } .folio-slash-menu,.folio-slash-submenu { animation:none; } }
 @media(forced-colors:active) { .folio-heading-source,.folio-slash-menu,.folio-slash-submenu,.editor-trailing-input,.folio-empty-hint { forced-color-adjust:auto; } .folio-heading-source:focus-visible,.folio-slash-row:focus-visible { outline:2px solid CanvasText; } .editor-trailing-input:focus-visible { outline:2px solid CanvasText; box-shadow:none; } }
-/* The document surface uses its caret and selection for focus feedback. */
-.reader-scroll:focus,.reader-scroll:focus-visible { outline:none; }
+.reader-scroll:focus:not(:focus-visible) { outline:none; }
+.reader-scroll:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-3px; }
 .ProseMirror { outline:none; white-space:pre-wrap; overflow-wrap:break-word; min-height:50vh; }
 .ProseMirror>:first-child { margin-top:0; }
 .markdown .ProseMirror table { display:table; width:100%; max-width:none; table-layout:auto; margin:0; }
@@ -3906,47 +3906,21 @@ dialog {
 #document-mode-group[data-mode="reading"] { --mode-color:var(--green); }
 #document-mode-group[data-mode="edit"] { --mode-color:var(--accent); }
 #document-mode-group[data-mode="source"] { --mode-color:var(--yellow); }
-#document-mode-group[data-mode="readonly"] { --mode-color:var(--muted); }
 #document-mode-group .mode-button {
-  border-radius:8px 0 0 8px;
-  border-right:0;
-  padding-right:5px;
   color:var(--mode-color);
-  background:transparent
+  background:transparent;
 }
 #document-mode-group .mode-button:hover:not(:disabled) {
   color:var(--mode-color);
   background:var(--hover)
 }
-.mode-caret-button {
-  display:grid;
-  place-items:center;
-  align-self:stretch;
-  width:18px;
-  min-height:0;
-  margin:0;
-  padding:0;
-  border:1px solid var(--line);
-  border-left:0;
-  border-radius:0 8px 8px 0;
-  background:transparent;
-  color:var(--muted);
-  cursor:pointer
-}
-#document-mode-group:hover .mode-button:not(:disabled),
-#document-mode-group:hover .mode-caret-button { background:var(--hover); }
-.mode-caret-button:hover { color:var(--fg); }
-.mode-caret-button:disabled { opacity:.4; cursor:default; }
-.mode-menu-caret { width:13px; height:13px; transition:transform .14s ease; }
-.mode-caret-button[aria-expanded="true"] .mode-menu-caret { transform:rotate(180deg); }
-#document-mode-group:has(.mode-button:focus-visible),
-#document-mode-group:has(.mode-caret-button:focus-visible) {
+.mode-button .mode-menu-caret { width:13px; height:13px; color:var(--muted); }
+.mode-button[aria-expanded="true"] .mode-menu-caret { transform:rotate(180deg); }
+#document-mode-group .mode-button:focus-visible {
   outline:2px solid var(--focus-ring);
   outline-offset:2px;
-  border-radius:8px;
 }
-#document-mode-group .mode-button:focus-visible,
-#document-mode-group .mode-caret-button:focus-visible { outline:none; }
+#document-lock-state { align-self:center; margin-inline-start:6px; }
 .headerbar .save-state { display:inline-flex; align-items:center; gap:6px; padding:6px 11px; border-radius:7px; background:var(--selection); color:var(--fg); font-size:12px; }
 .save-state[data-state="saved"]::before { content:'✓'; color:var(--purple); }
 .save-state[data-state="saving"]::before { content:'◌'; }
@@ -3957,11 +3931,7 @@ dialog {
 .menu-item:disabled { opacity:.45; cursor:default; }
 .menu-item[aria-checked="true"] { background:var(--selection); }
 .menu-description { max-width:270px; margin:8px 10px; font-size:11px; line-height:1.5; color:var(--muted); }
-/* Document preferences: a small settings surface in the same family as the
-   command palette and slash picker, drawn entirely from theme tokens so it
-   never inherits a platform's blue checkboxes or orange focus rings. Rows
-   share one right edge; the readout is mono so numbers do not dance while a
-   slider moves. */
+/* Settings uses the same palette as the reader and command window. */
 .preferences-panel {
   --preference-surface:var(--panel);
   --preference-line:color-mix(in srgb,var(--fg) 16%,var(--panel));
@@ -3972,7 +3942,7 @@ dialog {
   top:auto;
   left:auto;
   right:auto;
-  width:372px;
+  width:440px;
   min-width:0;
   max-width:calc(100vw - 24px);
   padding:0;
@@ -3989,7 +3959,7 @@ dialog {
   display:flex;
   align-items:center;
   gap:6px;
-  padding:10px 10px 10px 16px;
+  padding:12px 12px 10px 16px;
   border-bottom:1px solid color-mix(in srgb,var(--fg) 8%,transparent)
 }
 
@@ -3997,7 +3967,7 @@ dialog {
   flex:1;
   min-width:0;
   margin:0;
-  font:650 13px/1.35 var(--font-ui);
+  font:650 16px/1.35 var(--font-ui);
   letter-spacing:-.006em
 }
 
@@ -4027,13 +3997,41 @@ dialog {
 }
 
 .preferences-body {
-  max-height:calc(100vh - 210px);
+  max-height:clamp(96px, calc(100vh - 196px), 470px);
   padding:4px 0 8px;
   overflow-y:auto;
   overscroll-behavior:contain;
   scrollbar-width:thin;
   scrollbar-color:color-mix(in srgb,var(--fg) 20%,transparent) transparent
 }
+.settings-sections {
+  display:flex;
+  gap:3px;
+  padding:4px;
+  margin:12px 16px 0;
+  border-radius:8px;
+  background:var(--preference-field);
+}
+.settings-sections button {
+  flex:1;
+  min-height:32px;
+  border:1px solid transparent;
+  border-radius:5px;
+  color:var(--muted);
+  background:transparent;
+  font:600 12px var(--font-ui);
+  cursor:pointer;
+}
+.settings-sections button:hover { color:var(--fg); }
+.settings-sections button[aria-pressed="true"] {
+  color:var(--fg);
+  background:var(--preference-surface);
+  border-color:var(--preference-line);
+}
+.settings-sections button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+.settings-explained { padding-block:7px; }
+.settings-explained small { display:block; margin-top:3px; color:var(--muted); font-size:11.5px; }
+#welcome-settings { margin-inline-start:16px; }
 
 .preferences-body::-webkit-scrollbar {
   width:9px
@@ -4059,9 +4057,7 @@ dialog {
   margin:0;
   padding:12px 16px 3px;
   color:var(--muted);
-  font:600 10px/1.4 var(--font-ui);
-  letter-spacing:.09em;
-  text-transform:uppercase;
+  font:600 11px/1.4 var(--font-ui);
   user-select:none;
   -webkit-user-select:none
 }
@@ -4406,6 +4402,7 @@ dialog {
 }
 
 @media(pointer:coarse) {
+  .settings-sections button { min-height:44px; }
   .preference-row,.preference-disclosure summary { min-height:44px }
   .preference-action,.preference-foot-action { min-height:44px }
   .preferences-close { width:44px; height:44px }
@@ -4443,6 +4440,16 @@ html[data-reading-font="mono"] { --font-reading:var(--font-mono); }
 .markdown { line-height:var(--document-line-height,1.7); }
 html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-reading-width,var(--reading-width)); }
 .markdown p,.markdown ul,.markdown ol { margin-bottom:var(--document-paragraph-spacing,1.15em); }
+/* Limit one-line estimates to short prose in a wide viewport. Long, wrapped
+   paragraphs can accumulate enough height error to move the saved passage. */
+@media screen and (min-width: 840px) {
+  @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
+    .ProseMirror.folio-many-blocks > p[data-folio-short-paragraph]:not(:has(.image-widget, .math-inline, .html-inline, br, .soft-break)) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 1lh;
+    }
+  }
+}
 html[data-heading-style="plain"] .markdown h2 { border-left:0; padding-left:0; }
 html[data-heading-style="plain"] .markdown h2::before { display:none; }
 html[data-plain-tables] .markdown table { background:transparent; box-shadow:none; }
@@ -4460,7 +4467,6 @@ body.focus-mode .app-menubar { display:none; }
   .permission-state { max-width:80px; }
   .mode-button { padding:5px 7px; }
   .mode-button>.icon:first-child { display:none; }
-  .mode-caret-button { width:18px; }
 }
 @media(max-width:480px) {
   .document-emblem { display:none; }
@@ -4494,6 +4500,7 @@ body.focus-mode .app-menubar { display:none; }
 .headerbar .save-state { padding-left:10px; }
 .document-body>.headerbar { flex:none; }
 .save-state[data-state="dirty"]::before { content:'•'; color:var(--accent); }
+.save-state[data-state="dirty"][data-protection="recoverable"]::before { content:'◇'; }
 .save-state[data-state="error"]::before { content:'!'; font-weight:700; }
 .save-state[data-state="paused"]::before { content:'⏸'; font-weight:700; }
 .headerbar .save-state[data-state="error"] { width:auto; min-width:90px; max-width:160px; font-size:11px; }
@@ -4529,12 +4536,10 @@ body.focus-mode .app-menubar { display:none; }
 @container document-toolbar (max-width:600px) {
   .headerbar #document-mode-label { display:none; }
   .headerbar .mode-button > .icon:first-child { display:block; }
-  .headerbar .mode-button { width:28px; padding:3px; justify-content:center; }
-  .headerbar .mode-caret-button { width:18px; }
+  .headerbar .mode-button { padding:3px 6px; justify-content:center; }
 }
 @media(pointer:coarse) {
   .headerbar .mode-button { min-width:44px; }
-  .mode-caret-button { width:44px; min-width:44px; }
 }
 
 /* Folder contents search occupies the same sidebar slot as Files and Outline. */
@@ -4599,6 +4604,24 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 .workspace-review span { white-space:pre-line; overflow-wrap:anywhere; flex:1; font-size:13px; }
 .workspace-actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
 #recovery-warning { padding:8px 18px; color:var(--fg); background:var(--hover); border-bottom:1px solid var(--line); font-size:12px; }
+#recovery-warning:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.confirm-dialog.has-conflict-comparison { width:min(52rem, calc(100vw - 32px)); max-width:none; }
+.conflict-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:16px 0; }
+.conflict-comparison label { display:grid; gap:6px; min-width:0; }
+.conflict-comparison label span { font-size:12px; font-weight:600; }
+.conflict-comparison textarea,.recovery-preview textarea {
+  width:100%; min-width:0; min-height:8rem; resize:vertical; padding:10px; border:1px solid var(--line);
+  border-radius:6px; background:var(--bg); color:var(--fg); font:12px/1.55 var(--font-mono);
+}
+.conflict-comparison textarea { height:min(38vh,24rem); }
+.recovery-draft { min-width:0; }
+.recovery-draft .recovery-preview-button { margin:0 0 6px 30px; }
+.recovery-preview { display:grid; gap:6px; margin:0 0 12px 30px; color:var(--muted); }
+.recovery-preview textarea { height:10rem; }
+@media(max-width:560px) {
+  .conflict-comparison { grid-template-columns:1fr; }
+  .conflict-comparison textarea { height:20vh; }
+}
 .focus-mode .document-tabs { display:none; }
 @media (hover:none) { .tab-close { opacity:1; } }
 
@@ -4676,7 +4699,6 @@ main { display:flex; flex-direction:column; }
 
 /* Interaction polish uses the existing theme and document geometry. */
 .icon-button:focus-visible,.top-rail button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
-#document-mode-menu-button { width:26px; min-width:26px; min-height:28px; }
 .outline-disclosure { width:24px; }
 .outline-row { padding-left:calc(24px + var(--outline-indent,0px)); }
 #document-mode-menu [data-document-mode]::before { content:'✓'; width:16px; visibility:hidden; }
@@ -4697,6 +4719,8 @@ main { display:flex; flex-direction:column; }
 .find-option:hover { color:var(--fg); background:var(--hover); }
 .find-option[aria-pressed="true"] { color:var(--accent-ink); background:var(--accent); border-color:var(--accent); }
 .find-option:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+#find-show-source { flex:none; padding:3px; font-size:11px; color:var(--accent); }
+.companion-find-current { outline:2px solid var(--focus-ring); outline-offset:3px; }
 /* Contextual selection toolbar: charcoal surface, grouped controls, and a
    pointer that follows the clamped anchor. */
 .selection-format { position:fixed; z-index:35; display:flex; align-items:center; gap:2px; padding:4px; border:1px solid var(--line); border-radius:10px; background:color-mix(in srgb,var(--panel) 90%,var(--bg)); box-shadow:0 6px 20px #0003,0 1px 2px #0002; }
@@ -4713,7 +4737,7 @@ main { display:flex; flex-direction:column; }
 .selection-format-button:disabled { opacity:.38; cursor:default; }
 .selection-format-separator { flex:none; width:1px; height:18px; margin:0 3px; background:var(--line); }
 #reading-progress { font-variant-numeric:tabular-nums; color:var(--muted); }
-@media(pointer:coarse) { #document-mode-menu-button,.outline-disclosure,.tab-scroll,.find-option,.selection-format-button { min-width:44px; min-height:44px; } }
+@media(pointer:coarse) { .outline-disclosure,.tab-scroll,.find-option,.selection-format-button { min-width:44px; min-height:44px; } }
 @media print { .selection-format,#reading-progress,.tab-scroll { display:none!important; } }
 
 body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-pane="reader-scroll"] #companion-scroll *,body[data-selection-pane="companion-scroll"] #reader-scroll,body[data-selection-pane="companion-scroll"] #reader-scroll * { user-select:none!important; -webkit-user-select:none!important; }

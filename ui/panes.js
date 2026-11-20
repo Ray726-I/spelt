@@ -75,7 +75,9 @@ function closeReadingCompanion() {
   clearTimeout(companionTimer); clearTimeout(companionMaxTimer); companionMaxTimer = 0; ++companionGeneration; companionAbort?.abort(); cancelMermaidPending('companion');
   companionMachine.send('CLOSE');
   companionDocument = null; companionOutlineEntries = []; companionOutlineDocument = null; companionOutlineCollapsed.clear(); cancelAnimationFrame(companionSyncFrame); companionSyncFrame = 0; updateCompanionSyncControl();
-  $('companion-find').hidden = true; $('companion-find').querySelector('input').value = ''; $('companion-find').querySelector('span').textContent = ''; if(typeof syncFindControl==='function')syncFindControl();
+  const find = $('companion-find');
+  if (find) { find.hidden = true; find.querySelector('input').value = ''; updateCompanionFind(); }
+  if (typeof syncFindControl === 'function') syncFindControl();
   $('reading-companion').hidden = true; $('pane-divider').hidden = true;
   $('document-view').classList.remove('has-companion'); focusPane('main'); $('reader-scroll').focus();
   // The companion borrows the outline list for its own items; rebuild the
@@ -95,10 +97,18 @@ function scheduleCompanionRender(delay = 180) {
 }
 function prefixCompanionIds(root) {
   const ids = [...root.querySelectorAll('[id]')].map(element => element.id);
+  const localIds = new Set(ids);
   for (const element of root.querySelectorAll('[id]')) element.id = 'companion-' + element.id;
   for (const style of root.querySelectorAll('style')) { for (const id of ids.sort((a,b)=>b.length-a.length)) style.textContent = style.textContent.split('#' + id).join('#companion-' + id); }
-  for (const anchor of root.querySelectorAll('[href^="#"]')) anchor.setAttribute('href', '#companion-' + anchor.getAttribute('href').slice(1));
-  for (const element of root.querySelectorAll('*')) for (const attribute of [...element.attributes]) { if (attribute.value.includes('url(#')) element.setAttribute(attribute.name, attribute.value.replace(/url\(#([^)]+)\)/g,'url(#companion-$1)')); }
+  for (const anchor of root.querySelectorAll('[href^="#"]')) {
+    const fragment = anchor.getAttribute('href').slice(1);
+    let id;
+    try { id = decodeURIComponent(fragment); } catch { continue; }
+    if (localIds.has(id)) anchor.setAttribute('href', '#companion-' + id);
+  }
+  for (const element of root.querySelectorAll('*')) for (const attribute of [...element.attributes]) {
+    if (attribute.value.includes('url(#')) element.setAttribute(attribute.name, attribute.value.replace(/url\(#([^)]+)\)/g, (url, id) => localIds.has(id) ? `url(#companion-${id})` : url));
+  }
 }
 async function renderReadingCompanion() {
   if (companionFollows) companionDocument = current;
@@ -111,8 +121,12 @@ async function renderReadingCompanion() {
   const result = await invoke('render_markdown', {documentId:doc.documentId,content,remoteImages});
   if (!valid()) return;
   const root = $('companion-preview'), scroll = $('companion-scroll');
-  const anchor = [...root.querySelectorAll('[data-sourcepos]')].find(n => n.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top);
-  const position = anchor?.dataset.sourcepos, offset = anchor ? anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top : 0, top = scroll.scrollTop;
+  const viewportTop = scroll.getBoundingClientRect().top;
+  const anchor = [...root.querySelectorAll('[data-sourcepos]')].find(n => n.getBoundingClientRect().bottom > viewportTop);
+  const position = anchor?.dataset.sourcepos, top = scroll.scrollTop;
+  const offsetInContent = (node, rootTop) => node.getBoundingClientRect().top - rootTop;
+  const oldOffset = anchor ? offsetInContent(anchor, root.getBoundingClientRect().top) : 0;
+  const oldRootOffset = root.getBoundingClientRect().top - viewportTop + top;
   const reusableDiagrams = new Map();
   for (const host of root.querySelectorAll('.mermaid-host[data-mermaid-source][data-theme-revision]')) {
     if (Number(host.dataset.themeRevision) !== theme || !host.querySelector('svg')) continue;
@@ -127,13 +141,17 @@ async function renderReadingCompanion() {
   // open. Re-run the query against the new blocks so the count and jump are
   // not left over from the previous document.
   const companionFind = $('companion-find');
-  if (companionFind && !companionFind.hidden) {
-    const input = companionFind.querySelector('input');
-    if (input.value) input.dispatchEvent(new Event('input'));
-    else companionFind.querySelector('span').textContent = '';
-  }
+  if (companionFind && !companionFind.hidden) requestAnimationFrame(() => {
+    if (companionDocument !== doc || companionFind.hidden) return;
+    const sameDocument = companionFindOwner === doc;
+    updateCompanionFind({ index: sameDocument ? companionMatchIndex : 0, reveal: !sameDocument });
+  });
   const replacement = position && [...root.querySelectorAll('[data-sourcepos]')].find(n => n.dataset.sourcepos === position);
-  scroll.scrollTop = replacement ? scroll.scrollTop + replacement.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset : top;
+  // Compare unscrolled positions. Replacing the DOM can clamp scrollTop.
+  const newRootOffset = root.getBoundingClientRect().top - viewportTop + scroll.scrollTop;
+  scroll.scrollTop = replacement
+    ? top + newRootOffset - oldRootOffset + offsetInContent(replacement, root.getBoundingClientRect().top) - oldOffset
+    : top;
   if (root.querySelector('[data-math-style]')) { await loadKatex(); if (!valid()) return; for (const node of root.querySelectorAll('[data-math-style]')) window.katex.render(node.textContent,node,{displayMode:node.dataset.mathStyle==='display',throwOnError:false}); }
   for (const code of root.querySelectorAll('pre > code[class~="language-mermaid" i]')) {
     if (!valid()) return; const source = code.textContent;
@@ -176,7 +194,7 @@ async function moveDocumentToNewWindow(doc = focusedDocument()) {
     await documentSaves.get(doc.documentId); await recoveryWriter.flush(doc);
     const session = JSON.parse(JSON.stringify(doc)); delete session.transferring; delete session.closing;
     await invoke('new_window',{documentId:doc.documentId,session});
-    recoveryWriter.state(doc.documentId).retired = true; documents.delete(doc.documentId);
+    recoveryWriter.transferred(doc); documents.delete(doc.documentId);
     if (companionDocument === doc) closeReadingCompanion();
     if (doc === current) {
       const next = [...documents.values()].at(-1);
@@ -212,6 +230,10 @@ async function mountTransferredDocument({ token, document: captured }) {
     if (findOpen) { updateFind(current.view?.findIndex); }
     syncDocumentChrome(); syncFindMachine(); syncCompanionMachine(); if (typeof syncFindControl === 'function') syncFindControl();
     await invoke('finish_window_transfer', { token, documentId: current.documentId });
+    if (current.content !== current.saved) {
+      documentEdited(current);
+      void recoveryWriter.flush(current);
+    } else if (current.revision) void recoveryWriter.saved(current, current.revision);
   } finally { setTransitionLocked(wasLocked); outlineFollowSuspended = false; updateActiveOutline({ instant: true }); }
   if (!document.activeElement || document.activeElement === document.body) $('reader-scroll').focus({ preventScroll: true });
   scheduleAutomaticSave(current);
@@ -242,18 +264,37 @@ function initializePanes() {
     focusPane('main'); editor?.focus();
   });
   $('companion-find-close').onclick=()=>closeCompanionFind(true);
-  $('companion-find').querySelector('input').oninput=e=>{const query=e.target.value.toLowerCase();const nodes=[...$('companion-preview').querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,pre,td')].filter(n=>query&&n.textContent.toLowerCase().includes(query));$('companion-find').querySelector('span').textContent=`${nodes.length} matching blocks`;nodes[0]?.scrollIntoView({block:'center'});};
+  const find = $('companion-find');
+  const findInput = find.querySelector('input');
+  findInput.placeholder = 'Find in companion…';
+  findInput.oninput = updateCompanionFind;
+  findInput.onkeydown = event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault(); navigateCompanionFind(event.shiftKey ? -1 : 1);
+  };
+  for (const [direction, label, symbol] of [[-1, 'Previous matching block', 'arrow-up'], [1, 'Next matching block', 'arrow-down']]) {
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = 'icon-button tiny'; button.dataset.companionFindStep = direction;
+    button.setAttribute('aria-label', label); button.title = label; button.disabled = true;
+    button.append(icon(symbol)); button.onclick = () => navigateCompanionFind(direction);
+    $('companion-find-close').before(button);
+  }
   reader.onclick=e=>{const anchor=e.target.closest('a');if(anchor){e.preventDefault();if(anchor.getAttribute('href')?.startsWith('#'))document.getElementById(anchor.getAttribute('href').slice(1))?.scrollIntoView();else { const href = anchor.getAttribute('href'); if (/^(https?:|mailto:)/i.test(href)) invoke('open_link', {url:href}).catch(toast); else { const doc = companionDocument; enqueue(() => openDocumentLink(doc.documentId, href)); } }}};
   main.addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('document-source').addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('companion-sync').addEventListener('change', scheduleCompanionSync);
   document.addEventListener('compositionstart',()=>{paneComposing=true;},true); document.addEventListener('compositionend',()=>{paneComposing=false;scheduleAutomaticSave(current);},true);
   document.addEventListener('keydown',e=>{
+    if (focusedPane !== 'companion') return;
+    const escape = e.key === 'Escape' && !$('companion-find').hidden;
+    const chord = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (!escape && !chord) return;
     // A modal dialog owns the keyboard, so companion chords must not close the
     // companion, open its find bar, or save the document beneath it.
     if(document.querySelector('dialog[open]'))return;
-    if(focusedPane==='companion'&&e.key==='Escape'&&!$('companion-find').hidden&&!document.querySelector('.menu:not([hidden])')){e.preventDefault();e.stopPropagation();closeCompanionFind(true);return;}
-    if(focusedPane!=='companion'||!(e.ctrlKey||e.metaKey)||e.altKey)return;const key=e.key.toLowerCase();
+    if (escape && !document.querySelector('.menu:not([hidden])')) { e.preventDefault(); e.stopPropagation(); closeCompanionFind(true); return; }
+    if (!chord) return;
+    const key = e.key.toLowerCase();
     const target=e.target, editing=target?.matches?.('input,textarea,select')||target?.isContentEditable;
     if(editing){
       // Text fields keep their native editing chords; only app-level
@@ -266,9 +307,52 @@ function initializePanes() {
     if(key==='s')requestSave(e.shiftKey);
   },true);
 }
-function openCompanionFind() { $('companion-find').hidden=false;$('companion-find').querySelector('input').focus(); if(typeof syncFindControl==='function')syncFindControl(); }
+let companionMatches = [], companionMatchIndex = -1, companionFindOwner = null;
+function updateCompanionFind({ index = 0, reveal = true } = {}) {
+  const find = $('companion-find');
+  if (!find) return;
+  const query = find.querySelector('input').value.toLowerCase();
+  $('companion-preview').querySelector('.companion-find-current')?.classList.remove('companion-find-current');
+  const preview = $('companion-preview');
+  const matching = query ? [...preview.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,pre,td')]
+    .filter(node => node.textContent.toLowerCase().includes(query)) : [];
+  const enclosingBlocks = new Set();
+  for (const match of matching) {
+    for (let node = match.parentElement; node && node !== preview && !enclosingBlocks.has(node); node = node.parentElement) enclosingBlocks.add(node);
+  }
+  companionMatches = matching.filter(node => !enclosingBlocks.has(node));
+  companionMatchIndex = -1;
+  companionFindOwner = companionDocument;
+  for (const button of find.querySelectorAll('[data-companion-find-step]')) button.disabled = !companionMatches.length;
+  if (companionMatches.length) selectCompanionMatch(Math.max(0, Math.min(index, companionMatches.length - 1)), reveal);
+  else find.querySelector('[role=status]').textContent = query ? 'No matching blocks' : '';
+}
+function navigateCompanionFind(direction) {
+  if (!companionMatches.length) return;
+  selectCompanionMatch((companionMatchIndex + direction + companionMatches.length) % companionMatches.length, true);
+}
+function selectCompanionMatch(index, reveal) {
+  companionMatches[companionMatchIndex]?.classList.remove('companion-find-current');
+  companionMatchIndex = index;
+  const node = companionMatches[companionMatchIndex];
+  node.classList.add('companion-find-current');
+  if (reveal) node.scrollIntoView({ block: 'center' });
+  $('companion-find').querySelector('[role=status]').textContent = `${companionMatchIndex + 1} / ${companionMatches.length} blocks`;
+}
+function openCompanionFind() {
+  const find = $('companion-find');
+  if (!find) return;
+  const wasHidden = find.hidden;
+  find.hidden = false;
+  if (wasHidden) updateCompanionFind();
+  find.querySelector('input').focus();
+  if(typeof syncFindControl==='function')syncFindControl();
+}
 function closeCompanionFind(focusCompanion = focusedPane === 'companion') {
-  $('companion-find').hidden = true;
+  const find = $('companion-find');
+  if (!find) return;
+  find.hidden = true;
+  companionMatches[companionMatchIndex]?.classList.remove('companion-find-current');
   if (focusCompanion) $('companion-scroll').focus();
   if (typeof syncFindControl === 'function') syncFindControl();
 }

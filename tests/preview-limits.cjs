@@ -3,9 +3,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-// An over-limit document opens as complete, read-only Markdown: nothing is
-// truncated, Save still writes the exact bytes, and a document back under the
-// limit restores the formattable editor.
+// An over-limit document opens as complete, editable Markdown. Find, save,
+// source inspection and recovery of the formatted editor remain available.
 const limited = '# Large document\n\nLIMIT\n\nCafé 日本語 😀 é\n\n' + 'Full source, never truncated. '.repeat(80) + '\n';
 const small = '# Small again\n\nBack under the limit.\n';
 (async () => {
@@ -14,11 +13,14 @@ const small = '# Small again\n\nBack under the limit.\n';
     const page = await browser.newPage(); const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.addInitScript(() => {
-      window.docContent = ''; window.savedContent = null;
+      window.docContent = ''; window.savedContent = null; window.checkFailure = false;
       window.__TAURI__ = { core: { invoke: async (command, args = {}) => {
         if (command === 'bootstrap') return { paths: [], platform: 'linux', theme: null };
         if (command === 'open_document') return { path: '/tmp/doc.md', name: 'doc.md', content: window.docContent, lineEnding: 'LF' };
-        if (command === 'preview_check') return { limited: args.content.includes('LIMIT') ? 'nodes' : null };
+        if (command === 'preview_check') {
+          if (window.checkFailure) throw new Error('Temporary render failure');
+          return { limited: args.content.includes('LIMIT') ? 'nodes' : null };
+        }
         if (command === 'render_markdown') return { html: '<p>Safe render</p>' };
         if (command === 'highlight_code') return { html: '' };
         if (command === 'save_document') { window.savedContent = args.content; return { path: '/tmp/doc.md', name: 'doc.md' }; }
@@ -28,42 +30,59 @@ const small = '# Small again\n\nBack under the limit.\n';
     await page.goto(pathToFileURL(path.resolve('ui/index.html')).href);
     await page.waitForFunction(() => typeof busy !== 'undefined' && !busy);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/doc.md'); }, limited);
-    const shown = page.locator('#preview pre.document-over-limit');
+    const shown = page.locator('#document-source');
     await shown.waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#editor-notice').isVisible(), true, 'the read-only notice is explicit');
-    assert.equal(await page.locator('#document-mode-label').textContent(), 'Read', 'an over-limit document settles in Read');
-    assert.equal(await page.locator('#document-mode-button').isDisabled(), true, 'the main mode toggle is disabled for an over-limit document');
-    assert.equal(await page.locator('#document-mode-menu-button').isDisabled(), true, 'the mode menu is disabled for an over-limit document');
+    assert.match(await page.locator('#editor-notice-message').textContent(), /too large or complex/);
+    assert.equal(await page.locator('#document-mode-label').textContent(), 'Source', 'an over-limit document starts in Source');
+    assert.equal(await page.locator('#document-mode-button').isDisabled(), false, 'the mode selector exposes the available Source mode');
     assert.equal(await page.evaluate(() => current.content), limited, 'the canonical buffer is complete');
-    assert.equal(await shown.innerText(), limited, 'the complete Markdown is shown, not truncated');
-    // Read-only: typing cannot change the document.
-    await shown.click();
-    await page.keyboard.type('NO');
-    assert.equal(await page.evaluate(() => current.content), limited, 'the over-limit view is read-only');
-    // Save still writes the exact source.
+    assert.equal(await shown.inputValue(), limited, 'the complete Markdown is shown, not truncated');
+    assert.equal(await page.locator('#retry-preview').isDisabled(), true, 'unchanged structural limits are permanent');
+    await page.keyboard.press('Control+f');
+    await page.locator('#find-input').fill('LIMIT');
+    assert.equal(await page.locator('#find-result').textContent(), '1 / 1');
+    assert.deepEqual(await shown.evaluate(input => [input.selectionStart, input.selectionEnd]), [limited.indexOf('LIMIT'), limited.indexOf('LIMIT') + 5]);
+    await page.locator('#find-close').click();
+    const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await shown.focus();
+    await page.keyboard.press(modifier + '+End');
+    await page.keyboard.insertText('UNDO');
+    assert.equal(await page.evaluate(() => current.content.includes('UNDO')), true, 'the native input edits the canonical buffer');
+    await page.keyboard.press(modifier + '+z');
+    assert.equal(await page.evaluate(() => current.content), limited, 'the native textarea undo restores the canonical buffer');
+    const edited = limited + 'Edited from Source.\n';
+    await shown.fill(edited);
+    assert.equal(await page.evaluate(() => current.content), edited);
     await page.keyboard.press('Control+s');
     await page.waitForFunction(() => savedContent !== null);
-    assert.equal(await page.evaluate(() => savedContent), limited, 'save writes the exact bytes');
+    assert.equal(await page.evaluate(() => savedContent), edited, 'save writes the exact bytes');
     // The snapshot remains copyable without a mounted editor.
     await page.locator('#view-menu-button').click();
     await page.locator('#source-snapshot').click();
-    assert.equal(await page.locator('#source-snapshot-text').inputValue(), limited, 'the snapshot shows the exact buffer');
+    assert.equal(await page.locator('#source-snapshot-text').inputValue(), edited, 'the snapshot shows the exact buffer');
     await page.locator('#source-snapshot-close').click();
     // A document the native probe accepts can still be too large for the JS
     // editor; the single-editor build must keep refusing to parse it.
-    const huge = '# Huge\n\n' + 'x'.repeat(2 * 1024 * 1024 + 16);
+    const huge = '# Huge\n\n' + '日'.repeat(750_000);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/huge.md'); }, huge);
     await shown.waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#editor-notice').isVisible(), true, 'an oversized document still shows the read-only notice');
-    assert.equal(await page.evaluate(() => document.querySelector('#preview pre.document-over-limit').textContent.length > 2 * 1024 * 1024), true, 'the oversized source is shown in full');
+    assert.equal(await page.locator('#editor-notice').isVisible(), true, 'an oversized document shows the Source notice');
+    assert.equal((await shown.inputValue()).length, huge.length, 'the oversized source is shown in full');
 
     // Dropping back under the limit restores the editor.
-    await page.evaluate(text => { changeContent(text); return renderPreview(); }, small);
+    await shown.fill(small);
+    await page.locator('#retry-preview').click();
     await page.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#editor-notice').isVisible(), false, 'the notice clears for a normal document');
     assert.equal(await page.locator('[data-dock-tab="outline"]').isDisabled(), false, 'the outline rail returns after the editor restores');
     assert.equal(await page.evaluate(() => current.content), small);
+    await page.evaluate(text => { window.docContent = text; window.checkFailure = true; return openPath('/tmp/failed.md', true); }, small);
+    await shown.waitFor({ state: 'visible' });
+    assert.match(await page.locator('#editor-notice-message').textContent(), /could not load/);
+    await page.evaluate(() => { window.checkFailure = false; });
+    await page.locator('#retry-preview').click();
+    await page.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
     assert.deepEqual(errors, []);
-    console.log('PASS: an over-limit document shows complete read-only Markdown, saves exact bytes, keeps the snapshot copyable, and restores the editor under the limit.');
+    console.log('PASS: large documents open in editable Source with Find, exact saves, and retryable formatted views.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

@@ -589,10 +589,12 @@ class Smoke:
 
     def save_and_expect(self, expected: bytes, label: str) -> bytes:
         self.wait_for_focus()
+        started = time.monotonic()
         self.kb.chord("s", ctrl=True)
         actual = wait_for_file(self.scratch, expected, 10.0, f"{label}: saved bytes")
         self.wait_clean(label)
-        self.log(f"{label}: {show_bytes('saved', actual)}")
+        elapsed_ms = (time.monotonic() - started) * 1000
+        self.log(f"{label}: {show_bytes('saved', actual)} ({elapsed_ms:.0f} ms to observe bytes and clean title)")
         return actual
 
     def wait_for_focus(self) -> None:
@@ -756,6 +758,7 @@ def main() -> int:
     env["XDG_CACHE_HOME"] = str(scratch_dir / "xdg-cache")
     env.pop("FOLIO_NATIVE_PROBE", None)
     env["GDK_BACKEND"] = "x11"
+    launch_started = time.monotonic()
     process = subprocess.Popen(
         [str(binary), str(scratch)],
         cwd=str(repo_root),
@@ -796,6 +799,7 @@ def main() -> int:
             "document title after startup",
             process,
         )
+        print(f"  launch to document title: {(time.monotonic() - launch_started) * 1000:.0f} ms")
         # Give the lazy editor bundle and initial ProseMirror mount a bounded
         # moment to settle. The title updates before mountUnifiedEditor() creates
         # the DOM, so this is a readiness margin, not the primary condition.

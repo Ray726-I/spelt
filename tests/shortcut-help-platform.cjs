@@ -39,6 +39,20 @@ async function shortcutRows(page) {
     assert.match(note, /Edit and File menus/, 'macOS note points at menu routes');
     assert.doesNotMatch(note, /in-window/, 'native menu help does not point to a hidden menu');
     assert.doesNotMatch(note, /^On macOS, use Command in place of Ctrl\./, 'macOS note is not a blanket substitution instruction');
+    assert.deepEqual(row('Settings'), ['Settings', 'Command+,']);
+    await page.evaluate(() => $('help-dialog').close());
+    await page.keyboard.press('Meta+,');
+    assert.equal(await page.locator('#view-menu').isVisible(), true, 'Command+, opens Settings on macOS');
+    await page.keyboard.press('Meta+,');
+    assert.equal(await page.locator('#view-menu').isHidden(), true, 'Command+, closes Settings');
+    await page.evaluate(async () => {
+      registerDocument({ documentId: 'shortcut-test', path: '/tmp/other.md', name: 'other.md', content: '', saved: '', active: true });
+    });
+    const before = await page.evaluate(() => current.path);
+    await page.keyboard.press('Meta+Tab');
+    assert.equal(await page.evaluate(() => current.path), before, 'Command+Tab belongs to the operating system');
+    await page.keyboard.press('Control+Tab');
+    await page.waitForFunction(() => current.path === '/tmp/other.md');
     assert.deepEqual(mac.errors, []);
   } finally { await mac.close(); }
 
@@ -53,6 +67,7 @@ async function shortcutRows(page) {
     assert.deepEqual(row('Find / replace'), ['Find / replace', 'Ctrl+F / Ctrl+H'], 'non-macOS help keeps its replace shortcut');
     assert.deepEqual(row('Close file / Quit'), ['Close file / Quit', 'Ctrl+W / Ctrl+Q'], 'non-macOS help keeps its close and quit shortcuts');
     assert.equal(await page.locator('#help-content p').last().textContent(), 'On macOS, use Command in place of Ctrl. Escape exits focus mode.', 'non-macOS help keeps its existing note');
+    assert.deepEqual(row('Settings'), ['Settings', 'Ctrl+,']);
     assert.deepEqual(linux.errors, []);
   } finally { await linux.close(); }
 

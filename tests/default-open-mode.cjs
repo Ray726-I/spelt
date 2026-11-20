@@ -12,6 +12,7 @@ const { openEditor } = require('./editor-browser.cjs');
       assert.equal(await page.locator('#preview .ProseMirror').getAttribute('contenteditable'), 'true');
     }
     await page.locator('#view-menu-button').click();
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
     await page.getByLabel('Open documents in Edit mode').uncheck();
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#document-mode-label').textContent(), 'Edit', 'preference affects future opens');

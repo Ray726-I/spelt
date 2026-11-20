@@ -30,10 +30,15 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.locator('#companion-scroll').focus();
     await page.keyboard.press('Control+f');
     await page.locator('#companion-find input').fill('Other');
-    assert.equal(await page.locator('#companion-find span').textContent(), '1 matching blocks');
+    assert.equal(await page.locator('#companion-find [role=status]').textContent(), '1 / 1 blocks');
     await page.evaluate(() => showReadingCompanion(current, false));
     await page.waitForFunction(() => $('companion-preview').querySelector('h2')?.textContent === 'Section 1');
-    assert.equal(await page.locator('#companion-find span').textContent(), '0 matching blocks', 'companion find refreshes when the shown document changes');
+    await page.waitForFunction(() => $('companion-find').querySelector('[role=status]').textContent === 'No matching blocks');
+    await page.locator('#companion-find input').fill('Section');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#companion-find [role=status]').textContent(), '2 / 60 blocks', 'Enter advances to the next matching block');
+    await page.keyboard.press('Shift+Enter');
+    assert.equal(await page.locator('#companion-find [role=status]').textContent(), '1 / 60 blocks', 'Shift+Enter goes back');
     await page.keyboard.press('Escape');
     assert.equal(await sync.isVisible(), true, 'sync is offered for the same document even when pinned');
     await page.waitForFunction(() => $('companion-preview').querySelectorAll('h2').length === 60);
@@ -48,6 +53,28 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.evaluate(() => setDocumentMode('source'));
     await page.locator('#document-source').evaluate(el => { el.scrollTop = el.scrollHeight * .7; });
     await page.waitForFunction(() => $('companion-scroll').scrollTop > 800, null, { timeout: 3000 });
+    await page.evaluate(async () => {
+      closeReadingCompanion();
+      showReadingCompanion(current, false);
+      clearTimeout(companionTimer);
+      const original = window.__TAURI__.core.invoke;
+      const root = $('companion-preview'), scroll = $('companion-scroll');
+      scroll.style.scrollBehavior = 'auto';
+      scroll.style.overflowAnchor = 'none';
+      const fixture = (lead, trail) => `
+        <div style="height:${lead}px"></div><h2 id="doc-café" data-sourcepos="5:1-5:6">Anchor</h2>
+        <a href="#doc-caf%C3%A9">Jump</a><div style="height:${trail}px"></div>`;
+      root.innerHTML = fixture(950, 1800);
+      scroll.scrollTop = 930;
+      const before = root.querySelector('h2').getBoundingClientRect().top;
+      window.__TAURI__.core.invoke = (cmd, args) => cmd === 'render_markdown'
+        ? Promise.resolve({ html: fixture(250, 900) }) : original(cmd, args);
+      await renderReadingCompanion();
+      window.anchorTest = { before, after: root.querySelector('h2').getBoundingClientRect().top, fragment: root.querySelector('a').getAttribute('href') };
+    });
+    const anchor = await page.evaluate(() => window.anchorTest);
+    assert.ok(Math.abs(anchor.before - anchor.after) <= 1, 'companion refresh preserves the visible source anchor');
+    assert.equal(anchor.fragment, '#companion-doc-café', 'Unicode fragment points to the local companion anchor');
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

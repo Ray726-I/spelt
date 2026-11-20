@@ -222,12 +222,16 @@ function initializeDocumentAffordances() {
     event.preventDefault();hideFormatToolbar();editor?.focus();
   },true);
   const progress=document.createElement('span');progress.id='reading-progress';progress.setAttribute('aria-label','Reading progress');$('statusbar').querySelector('.status-start').append(progress);
-  const updateProgress=()=>{const scroller=$(focusedPane==='companion'?'companion-scroll':'reader-scroll'),range=scroller.scrollHeight-scroller.clientHeight;progress.hidden=!current.active||documentMode==='source'||range<scroller.clientHeight;progress.textContent=` · ${Math.round(range>0?100*scroller.scrollTop/range:100)}%`;};
+  const updateProgress=()=>{const companion=focusedPane==='companion',scroller=$(companion?'companion-scroll':'reader-scroll'),range=scroller.scrollHeight-scroller.clientHeight;progress.hidden=!current.active||!companion&&documentMode==='source'||range<=0;progress.textContent=` · ${Math.round(range>0?100*scroller.scrollTop/range:100)}%`;};
   // Scroll events can arrive several times per frame. Read layout and paint
   // the percentage at most once per frame instead of on every event.
   let progressFrame=0;
   const scheduleProgress=()=>{if(!progressFrame)progressFrame=requestAnimationFrame(()=>{progressFrame=0;updateProgress();});};
-  for(const id of ['reader-scroll','companion-scroll'])$(id).addEventListener('scroll',scheduleProgress,{passive:true});new ResizeObserver(scheduleProgress).observe($('preview'));updateProgress();
+  for(const id of ['reader-scroll','companion-scroll'])$(id).addEventListener('scroll',scheduleProgress,{passive:true});
+  const progressObserver = new ResizeObserver(scheduleProgress);
+  for (const id of ['preview', 'companion-preview', 'reader-scroll', 'companion-scroll']) progressObserver.observe($(id));
+  $('document-view').addEventListener('focusin', scheduleProgress);
+  updateProgress();
   // Chrome is never part of document selection. During cross-pane drags the
   // other reading surface is excluded as well, then restored at gesture end.
   let selectionOwner=null, selectionPoint=null;

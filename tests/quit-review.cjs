@@ -106,6 +106,29 @@ async function editedSession(id, content, saved, path = `/tmp/${id}.md`) {
     } finally { await session.close(); }
   }
 
+  // A completed disk save must not leave Quit waiting on a stalled journal.
+  {
+    const session = await editedSession('stalled-cleanup', 'save this', 'saved');
+    try {
+      const { page } = session;
+      await page.evaluate(() => {
+        const original = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = (command, args = {}) => {
+          if (command === 'save_document') return Promise.resolve({ path: current.path, name: current.name });
+          if (command === 'recovery_saved') return new Promise(() => { window.cleanupStarted = true; });
+          return original(command, args);
+        };
+        void requestSave();
+      });
+      await page.waitForFunction(() => window.cleanupStarted && current.content === current.saved);
+      await fire(page, 'request-close', { quitToken: 74 });
+      await page.waitForFunction(() => calls.some(call => call.command === 'close_window'));
+      assert.deepEqual(await page.evaluate(() => calls.find(call => call.command === 'close_window').args), {
+        quitToken: 74, discardRecovery: [{ documentId: 'stalled-cleanup' }]
+      });
+    } finally { await session.close(); }
+  }
+
   // Exact failure regression: discard must not retire recovery before native
   // destruction. A rejected close_window leaves dirty work with a fresh
   // recovery revision and no recovery_saved deletion.

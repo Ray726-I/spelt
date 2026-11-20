@@ -48,6 +48,25 @@ const { openEditor } = require('./editor-browser.cjs');
   });
   assert.equal(saved.baseline, 'snapshot A'); assert.equal(saved.content, 'later A');
   assert.equal(saved.state, null, 'inactive save cannot change the active tab save indicator');
+  await page.evaluate(async () => {
+   await requestOpen('/a.md');
+   const original = window.__TAURI__.core.invoke;
+   window.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === 'save_document') throw { code: 'file_changed', message: 'Disk edit' };
+    if (cmd === 'document_disk_version') return 'external A';
+    if (cmd === 'duplicate_document') { window.conflictCopy = args; return '/copy.md'; }
+    return original(cmd, args);
+   };
+   window.conflicted = requestSave().finally(() => { window.__TAURI__.core.invoke = original; });
+  });
+  await page.getByRole('button', { name: 'Compare versions…', exact: true }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Your edits' }).inputValue(), 'later A');
+  assert.equal(await page.getByRole('textbox', { name: 'On disk' }).inputValue(), 'external A');
+  await page.getByRole('button', { name: 'Save a copy…', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.conflicted), false, 'a separate copy does not settle the original conflict');
+  assert.deepEqual(await page.evaluate(() => ({
+   copy: conflictCopy.content, path: current.path, saved: current.saved, content: current.content
+  })), { copy: 'later A', path: '/a.md', saved: 'snapshot A', content: 'later A' });
   await page.click('#document-more-button');
   await page.click('#all-documents');
   await page.fill('#command-search', 'a.md');
@@ -77,6 +96,13 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.waitForSelector('#recovery-dialog[open]');
   assert.equal(await page.locator('#recovery-rows label').count(), 1);
   assert.match(await page.locator('#recovery-rows').innerText(), /missing/);
+  const previewDraft = page.getByRole('button', { name: 'Preview draft <draft>.md', exact: true });
+  await previewDraft.click();
+  await page.waitForFunction(() => $('recovery-rows').querySelector('button[aria-expanded="true"]')?.textContent === 'Preview draft');
+  assert.equal(await previewDraft.evaluate(button => document.activeElement === button), true, 'preview keeps keyboard focus');
+  assert.equal(await page.getByRole('textbox', { name: 'Draft contents for <draft>.md' }).inputValue(), 'recovered thought');
+  assert.match(await page.locator('.recovery-preview').innerText(), /unsaved document/);
+  assert.equal(await page.evaluate(() => documents.has('recovered')), false, 'preview does not open the draft');
   await page.click('#recovery-not-now');
   await page.evaluate(() => { void reviewRecovery(); });
   await page.waitForSelector('#recovery-dialog[open]');

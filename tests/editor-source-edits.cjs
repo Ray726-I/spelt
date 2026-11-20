@@ -399,7 +399,7 @@ for (const source of [
 // Preserve cheap typing for a very long, lexically plain paragraph. A local
 // parse of this entire owner would regress the old in-run text shortcut.
 {
-  const source = 'Plain words '.repeat(9000).trimEnd() + '.\n';
+  const source = 'Plain words make a sentence. '.repeat(4000).trimEnd() + '\n';
   const model = parseSource(source), from = 8;
   const lengths = [], original = tokenizer.parse;
   tokenizer.parse = function (text, ...args) { lengths.push(text.length); return original.call(this, text, ...args); };
@@ -409,6 +409,19 @@ for (const source of [
   assert.equal(lengths.length, 0, 'lexically plain large paragraphs must not reparse per character');
   assert.equal(next.source, source.slice(0, from) + 'x' + source.slice(from));
   assert.ok(next.doc.eq(parseSource(next.source).doc));
+}
+
+// A word-internal dot can form a bare link in the source ledger. Send it
+// through the canonical validator even when MarkdownIt keeps it as text.
+{
+  const source = 'See www example for details.\n';
+  const model = parseSource(source), from = source.indexOf(' example');
+  let parsed = false;
+  const original = tokenizer.parse;
+  tokenizer.parse = function (...args) { parsed = true; return original.apply(this, args); };
+  try { trySourceEdit(model, { from, to: from + ' example'.length, insert: '.example.com' }); }
+  finally { tokenizer.parse = original; }
+  assert.ok(parsed, 'a possible bare link requires the parser');
 }
 
 // A numeric line can become an empty ordered list by typing its final dot;

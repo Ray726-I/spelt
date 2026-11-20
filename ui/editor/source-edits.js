@@ -412,9 +412,10 @@ function tryIncremental(previousModel, step, intendedDoc) {
   return null;
 }
 
-// No Markdown delimiters, link prefixes or internal dots. Keep boundary
-// whitespace out of this proof because it may change block or cell syntax.
-const plainLine = /^\p{L}(?:[\p{L}\p{M}\p{N} \t,;!?()'’–—-]*[\p{L}\p{M}\p{N},;!?()'’–—-])?\.?$/u;
+// Sentence-ending periods preserve literal text. A dot inside a word may
+// create a link. Boundary whitespace can change block or cell syntax.
+const plainLine = /^\p{L}(?:[\p{L}\p{M}\p{N} \t.,;!?()'’–—-]*[\p{L}\p{M}\p{N}.,;!?()'’–—-])?$/u;
+const linkDot = /\.[^ \t]/;
 const fenceLine = /^ {0,3}(?:`{3,}|~{3,})/m;
 
 function verifiedTextReplacement(model, owner, segment, step, patch, insert, intendedDoc) {
@@ -438,7 +439,7 @@ function verifiedTextReplacement(model, owner, segment, step, patch, insert, int
     if (fenceLine.test(before) || fenceLine.test(after)) return null;
   } else {
     const nextBody = body.slice(0, patch.from - contentFrom) + insert + body.slice(patch.to - contentFrom);
-    if (!plainLine.test(body) || !plainLine.test(nextBody)) return null;
+    if (!plainLine.test(body) || !plainLine.test(nextBody) || linkDot.test(body) || linkDot.test(nextBody)) return null;
   }
   let candidate;
   try {

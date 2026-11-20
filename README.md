@@ -90,7 +90,7 @@ LaTeX and Mermaid use vendored files in `ui/vendor/` — no CDN or rendering ser
 Markdown images in the document's directory or its descendants are loaded locally, using relative or absolute paths (including PNG, JPEG, GIF, WebP, and SVG). Images outside that directory are not embedded automatically. Local images are limited to 10 MB each. Pasting a screenshot or dropping an image file into a document saves it beside the Markdown file as `image.png` (or the next free `image-2.png`, `image-3.png`, and so on) and inserts a Markdown image link. Dropping an image while reading opens Edit for the insertion; unsaved documents, read-only documents, and images over 10 MB are rejected with a message. Documents must be UTF-8 and are currently limited to 20 MB. Uniform CRLF endings and a UTF-8 BOM are preserved on save. Existing files keep their permissions; newly created files follow the process umask rather than being forced to owner-only.
 
 Preview work is bounded independently of file size: 200,000 lines and AST nodes,
-128 levels of blockquote nesting, 64 MiB of generated HTML, 200 image occurrences,
+128 levels of blockquote nesting, 256 levels of list nesting, 64 MiB of generated HTML, 200 image occurrences,
 and 32 MiB of embedded image data URLs, counting repeated references. Local image
 reads are bounded and cached per render. If preview limits are exceeded, Folio
 shows a diagnostic instead of truncating the document. Source provides the full

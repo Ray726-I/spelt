@@ -1,5 +1,6 @@
 use comrak::{
     adapters::SyntaxHighlighterAdapter,
+    arena_tree::NodeEdge,
     nodes::{AstNode, NodeValue},
     options::{Plugins, RenderPlugins},
     parse_document,
@@ -117,15 +118,38 @@ fn check_node_budget<'a>(
     root: &'a AstNode<'a>,
     limits: &RenderLimits,
 ) -> Result<usize, PreviewLimitError> {
-    let count = root.descendants().count();
-    if count > limits.max_ast_nodes {
-        return Err(PreviewLimitError::new(
-            PreviewLimitKind::AstNodes,
-            format!(
-                "This document has more than the {} preview syntax nodes allowed.",
-                limits.max_ast_nodes
-            ),
-        ));
+    let (mut count, mut list_depth) = (0, 0);
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(node) => {
+                count += 1;
+                if count > limits.max_ast_nodes {
+                    return Err(PreviewLimitError::new(
+                        PreviewLimitKind::AstNodes,
+                        format!(
+                            "This document has more than the {} preview syntax nodes allowed.",
+                            limits.max_ast_nodes
+                        ),
+                    ));
+                }
+                if matches!(node.data().value, NodeValue::List(_)) {
+                    list_depth += 1;
+                    if list_depth > limits.max_list_depth {
+                        return Err(PreviewLimitError::new(
+                            PreviewLimitKind::ListDepth,
+                            format!(
+                                "This document exceeds the preview limit of {} nested list levels.",
+                                limits.max_list_depth
+                            ),
+                        ));
+                    }
+                }
+            }
+            NodeEdge::End(node) if matches!(node.data().value, NodeValue::List(_)) => {
+                list_depth -= 1
+            }
+            NodeEdge::End(_) => {}
+        }
     }
     Ok(count)
 }
@@ -137,7 +161,7 @@ fn check_node_budget<'a>(
 /// nesting depth, and the conservative LaTeX math scanning budget), parses the
 /// source with the same options used by the renderer
 /// (`markdown_options()`, `render.r#unsafe = true`, `render.sourcepos = true`),
-/// and then checks the AST node budget. It returns the first failure, or `None`
+/// and then checks the AST node and list nesting budgets. It returns the first failure, or `None`
 /// when the document is within those budgets.
 ///
 /// It deliberately does *not* render HTML, sanitize output, resolve images, or
@@ -1843,6 +1867,40 @@ mod tests {
         assert!(updated.starts_with("---\ntitle: Hidden\n---\n"));
         assert!(updated.ends_with("[^note]: Footnote text\n"));
         assert!(!updated.contains("Editable"));
+    }
+
+    #[test]
+    fn deep_list_outline_respects_the_preview_nesting_limit() {
+        let source = (0..120)
+            .map(|depth| format!("{:width$}- List item {depth}\n", "", width = depth * 2))
+            .collect::<String>();
+        let (html, _) =
+            render_with_blocks_checked(&source, None, false, &DEFAULT_RENDER_LIMITS, false)
+                .unwrap();
+        assert!(html.contains("List item 119"));
+        let limits = RenderLimits {
+            max_list_depth: 100,
+            ..DEFAULT_RENDER_LIMITS
+        };
+        assert_eq!(
+            preview_check(&source, &limits).unwrap().kind,
+            PreviewLimitKind::ListDepth
+        );
+        assert_eq!(
+            render_with_blocks_checked(&source, None, false, &limits, false)
+                .unwrap_err()
+                .kind,
+            PreviewLimitKind::ListDepth
+        );
+        let siblings = "- One\n\nBetween\n\n- Two";
+        assert!(preview_check(
+            siblings,
+            &RenderLimits {
+                max_list_depth: 1,
+                ..limits
+            }
+        )
+        .is_none());
     }
 
     #[test]

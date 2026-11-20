@@ -49,7 +49,10 @@ async function typeIn(page, selector) {
   const after = await page.evaluate(() => ({ content: current.content, stats: editor.stats() }));
   assert.equal(after.content, before.content.slice(0, before.caret) + 'x' + before.content.slice(before.caret), `${selector} splices exactly one source byte`);
   assert.equal(after.stats.edit.full, 0, `${selector} avoids the whole-document parse fallback`);
-  assert.ok(after.stats.edit.local > 0, `${selector} takes the local slice path`);
+  assert.equal(after.stats.edit.incremental, 1, `${selector} takes an incremental edit path`);
+  if (selector !== '#preview .ProseMirror > p') {
+    assert.equal(after.stats.sourceParses, 0, `${selector} validates literal typing without a slice parse`);
+  }
 }
 
 (async () => {

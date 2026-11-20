@@ -17,6 +17,14 @@ const source = Array.from({ length: 12 }, (_, i) => `# :smile: Section ${i}\n\nP
     await page.waitForFunction(() => document.querySelectorAll('#preview .extension-block h1').length === 12);
     const count = await page.evaluate(() => window.fullProjectionParses);
     assert.equal(count, 1, `native whole-document HTML should be parsed once per revision, not once per extension (${count})`);
-    console.log('PASS: extension blocks share one parsed native document per revision.');
+    const afterModes = await page.evaluate(async () => {
+      const projected = document.querySelector('#preview .extension-block h1');
+      setDocumentMode('reading');
+      setDocumentMode('edit');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { reused: projected === document.querySelector('#preview .extension-block h1'), parses: window.fullProjectionParses };
+    });
+    assert.deepEqual(afterModes, { reused: true, parses: 1 }, 'Read and Edit reuse existing extension projections');
+    console.log('PASS: extension blocks share one parsed native document per revision and survive Read/Edit switches.');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

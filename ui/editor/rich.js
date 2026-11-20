@@ -255,7 +255,7 @@ export function createRichEditor(parent, options) {
   let linkClickTimer = 0;
   const headingMetadata = createHeadingMetadata();
   headingMetadata.read(model);
-  const refreshers = new Set();
+  const refreshers = new Set(), mediaRefreshers = new Set();
   const codeHighlights = new WeakMap();
   const codeHighlightObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(entries => {
@@ -713,8 +713,8 @@ export function createRichEditor(parent, options) {
         } else caption.textContent = image.error || 'Image unavailable or image memory limit reached. Its source is preserved.';
       } catch { if (current === generation) caption.textContent = 'Image unavailable. Its source is preserved.'; }
     };
-    render(); const refresh = () => render(); refreshers.add(refresh);
-    return { dom, update(next) { if (next.type !== node.type) return false; if (next.eq(node)) return true; node = next; render(); return true; }, stopEvent: () => true, ignoreMutation: () => true, destroy() { generation++; lease.release(); refreshers.delete(refresh); } };
+    render(); const refresh = () => render(); mediaRefreshers.add(refresh);
+    return { dom, update(next) { if (next.type !== node.type) return false; if (next.eq(node)) return true; node = next; render(); return true; }, stopEvent: () => true, ignoreMutation: () => true, destroy() { generation++; lease.release(); mediaRefreshers.delete(refresh); } };
   }
   // Code wrapping is a single global visual preference (folio.codeWrap,
   // on by default). It never rewrites source bytes. The code-block context
@@ -941,9 +941,9 @@ export function createRichEditor(parent, options) {
       });
       codeHighlightObserver.observe(dom);
     }
-    render(); refreshers.add(render);
+    render(); refreshers.add(syncFenceInfo); mediaRefreshers.add(render);
     requestAnimationFrame(() => { if (dom.isConnected) syncFenceInfo(); });
-    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; clearTimeout(renderTimer); clearTimeout(highlightTimer); highlightGeneration++; abortController?.abort(); codeHighlightObserver?.unobserve(dom); codeHighlights.delete(dom); refreshers.delete(render); } };
+    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; clearTimeout(renderTimer); clearTimeout(highlightTimer); highlightGeneration++; abortController?.abort(); codeHighlightObserver?.unobserve(dom); codeHighlights.delete(dom); refreshers.delete(syncFenceInfo); mediaRefreshers.delete(render); } };
   }
   // Reading selections may start, cross and end inside a rendered projection
   // or inline element. ProseMirror maps any DOM position inside an atom to
@@ -1747,17 +1747,20 @@ export function createRichEditor(parent, options) {
       catch { if (current === generation) projection.textContent = 'Rendered view unavailable. Right-click to edit Markdown.'; }
     };
     let lastRemote = options.remoteImages();
-    const refresh = () => {
+    const refreshMedia = () => {
       const remote = options.remoteImages();
       if (remote !== lastRemote) {
         lastRemote = remote; generation++; invalidateTasks();
         if (!remote) projection.querySelectorAll('img').forEach(img => { img.removeAttribute('srcset'); img.removeAttribute('src'); });
       }
-      projection.tabIndex = options.isLocked() ? -1 : 0;
-      syncEditability(); syncTaskControls(); Promise.resolve().then(render);
+      Promise.resolve().then(render);
     };
-    refreshers.add(refresh); refresh();
-    const removeListeners = () => { refreshers.delete(refresh); };
+    const refresh = () => {
+      projection.tabIndex = options.isLocked() ? -1 : 0;
+      syncEditability(); syncTaskControls();
+    };
+    refreshers.add(refresh); mediaRefreshers.add(refreshMedia); refreshMedia();
+    const removeListeners = () => { refreshers.delete(refresh); mediaRefreshers.delete(refreshMedia); };
     // The context menu reveals literal Markdown in the shared editor. Task
     // checkboxes commit only their verified source marker.
     return { dom, update(next) { if (next.type !== node.type || next.attrs.kind === 'source-edit') return false; const same = next.sameMarkup(node) && next.textContent === node.textContent; if (!same) { generation++; invalidateTasks(); } node = next; if (!same) Promise.resolve().then(render); return true; }, ignoreMutation: () => true, stopEvent: event => event.target.closest?.('button, input[type="checkbox"]') != null, destroy() { generation++; removeListeners(); } };
@@ -4675,7 +4678,7 @@ export function createRichEditor(parent, options) {
     },
     setLocked() { view.setProps({ editable: () => !options.isUserLocked() }); for (const refresh of refreshers) refresh(); },
     setTransitionLocked() { for (const refresh of refreshers) refresh(); },
-    refreshMedia() { for (const refresh of refreshers) refresh(); },
+    refreshMedia() { for (const refresh of mediaRefreshers) refresh(); },
     setSearchHighlight,
     clearSearchHighlight,
     focus: () => view.focus(),

@@ -50,10 +50,13 @@ function renderRecoveryNotice() {
 function documentEdited(doc = current) {
   if (!doc.documentId) return;
   doc.revision = (doc.revision || 0) + 1;
-  if (doc.content !== doc.saved) recoveryWriter.changed(doc);
+  const dirty = doc.content !== doc.saved;
+  if (dirty) recoveryWriter.changed(doc);
   else recoveryWriter.saved(doc, doc.revision);
-  renderTabs();
-  if (Boolean(doc.path && doc.content === doc.saved) !== restorableDocumentIds.has(doc.documentId)) persistWorkspace();
+  // Keep the tab strip mounted when typing changes only the save indicator.
+  if (tabDrag?.dragging) tabDrag.needsRender = true;
+  else updateTabDirtyState(doc, dirty);
+  if (Boolean(doc.path && !dirty) !== restorableDocumentIds.has(doc.documentId)) persistWorkspace();
   if (companionFollows || companionDocument === doc) scheduleCompanionRender();
   scheduleAutomaticSave(doc);
 }
@@ -196,10 +199,22 @@ async function loadBackgroundTab(path, view) {
   registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view });
 }
 let renderedTabs = '', tabDrag = null, suppressTabClick = false;
+function updateTabDirtyState(doc, dirty, tab = $(`tab-${doc.documentId}`)) {
+  if (!tab || (tab.hasAttribute('data-dirty') === dirty && tab.hasAttribute('aria-label'))) return;
+  tab.toggleAttribute('data-dirty', dirty);
+  tab.setAttribute('aria-label', `${doc.name}${dirty ? ', unsaved changes' : ''}, ${doc.path || 'unsaved document'}`);
+}
 function renderTabs() {
   const strip = $('document-tabs'); if (!strip) return;
   if (tabDrag?.dragging) { tabDrag.needsRender = true; return; }
-  strip.hidden = !documents.size && !current.active && !activeFolder; const signature = [...documents.values()].map(d => [d.documentId, d.path, d.name, d.content !== d.saved, d === current]).join('|'); if (signature === renderedTabs) return; renderedTabs = signature; const list = $('tab-list');
+  strip.hidden = !documents.size && !current.active && !activeFolder;
+  const signature = JSON.stringify([...documents.values()].map(d => [d.documentId, d.path, d.originalPath, d.name, d === current]));
+  if (signature === renderedTabs) {
+    for (const doc of documents.values()) updateTabDirtyState(doc, doc.content !== doc.saved);
+    return;
+  }
+  renderedTabs = signature;
+  const list = $('tab-list');
   const focusedTab = document.activeElement?.closest('.tab-item');
   const focusedId = focusedTab?.querySelector('.document-tab')?.id;
   const closeFocused = document.activeElement?.classList.contains('tab-close');
@@ -215,10 +230,11 @@ function renderTabs() {
   for (const doc of documents.values()) {
     const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
     tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
-    tab.title = doc.path || doc.originalPath || doc.name; tab.setAttribute('aria-label', `${doc.name}${doc.content !== doc.saved ? ', unsaved changes' : ''}, ${doc.path || 'unsaved document'}`);
+    tab.title = doc.path || doc.originalPath || doc.name;
+    updateTabDirtyState(doc, doc.content !== doc.saved, tab);
     tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
     const duplicates = [...documents.values()].filter(d => d.name === doc.name).length > 1;
-    label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : '') + (doc.content !== doc.saved ? ' •' : ''); tab.append(label);
+    label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
     tab.onclick = event => { if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; } enqueue(async () => { if (await activateDocument(doc)) $(`tab-${doc.documentId}`)?.focus({ preventScroll: true }); }); };
     tab.addEventListener('pointerdown', event => beginTabDrag(event, item, doc));
     tab.oncontextmenu = event => { event.preventDefault(); showTabMenu(doc, tab, {x:event.clientX,y:event.clientY}); };

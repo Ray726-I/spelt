@@ -63,11 +63,27 @@ const small = '# Small again\n\nBack under the limit.\n';
     await page.locator('#source-snapshot-close').click();
     // A document the native probe accepts can still be too large for the JS
     // editor; the single-editor build must keep refusing to parse it.
-    const huge = '# Huge\n\n' + '日'.repeat(750_000);
+    const huge = '# Huge\n\n' + '日'.repeat(750_000) + '\n\nFALLBACK NEEDLE\n' + 'line\n'.repeat(300);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/huge.md'); }, huge);
     await shown.waitFor({ state: 'visible' });
     assert.equal(await page.locator('#editor-notice').isVisible(), true, 'an oversized document shows the Source notice');
     assert.equal((await shown.inputValue()).length, huge.length, 'the oversized source is shown in full');
+    assert.equal(await shown.getAttribute('wrap'), 'off', 'fallback source stays unwrapped regardless of document size');
+    await page.keyboard.press('Control+f');
+    await page.locator('#find-input').fill('FALLBACK NEEDLE');
+    await page.waitForFunction(() => $('find-result').textContent === '1 / 1');
+    assert.equal(await shown.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), 'FALLBACK NEEDLE');
+    assert.equal(await page.locator('#source-find-overlay span').isVisible(), true);
+    assert.equal(await page.evaluate(() => wrappedSourceProbe === null), true, 'large fallback search measures only the matching line');
+    const longMatch = await shown.evaluate(input => {
+      const range = { from: input.value.indexOf('FALLBACK NEEDLE'), to: input.value.length };
+      const rects = sourceMatchRects(input, range);
+      revealSourceRange(input, range, rects[0]);
+      return { paintRows: rects.length, selectedToEnd: input.selectionEnd === range.to };
+    });
+    assert.ok(longMatch.paintRows <= 96, 'long matches cap highlight geometry independently of the selection');
+    assert.equal(longMatch.selectedToEnd, true, 'long matches select the full source range');
+    await page.locator('#find-close').click();
 
     // Dropping back under the limit restores the editor.
     await shown.fill(small);

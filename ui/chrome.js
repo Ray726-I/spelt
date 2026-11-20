@@ -2,7 +2,18 @@
 // Application menus and per-document presentation; the editor owns text/history.
 let documentMode = 'reading', documentReadOnly = false;
 let sourceComposition = null;
+let wrappedSourceProbe = null;
+let modeViewport = null, modeSwitchVersion = 0;
 let documentNavigation = [], documentNavigationIndex = -1, navigatingHistory = false;
+function clearWrappedSourceProbe() {
+  wrappedSourceProbe?.element.remove();
+  wrappedSourceProbe = null;
+}
+function clearDocumentViewportState() {
+  clearWrappedSourceProbe();
+  modeViewport = null;
+  ++modeSwitchVersion;
+}
 function documentWritable() { return focusedPane !== 'companion' && current.active && current.writable !== false && !documentReadOnly && !transitionLocked; }
 function sourceCaret(input) {
   const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = input;
@@ -32,33 +43,49 @@ function sourceLineAtViewport(input) {
   const style = getComputedStyle(input);
   return Math.max(0, Math.floor((input.scrollTop + Math.max(0, 36 - parseFloat(style.paddingTop))) / (parseFloat(style.lineHeight) || 20)));
 }
-function withWrappedSourceLayout(input, measure) {
-  // The large-file fallback uses unwrapped lines. Keep wrapping measurement
-  // bounded even for documents the formatted editor can normally open.
-  if (input.value.length > 512 * 1024 || !input.clientWidth) return null;
+function withSourceLayout(input, measure, start = 0, end = null) {
+  if (!input.clientWidth) return null;
+  const full = end === null;
   const style = getComputedStyle(input);
-  const probe = document.createElement('div');
+  if (full && !wrappedSourceProbe) wrappedSourceProbe = { element: document.createElement('div'), value: null };
+  const probe = full ? wrappedSourceProbe.element : document.createElement('div');
   const width = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   Object.assign(probe.style, {
-    position: 'fixed', top: '0', left: '0', visibility: 'hidden', pointerEvents: 'none',
+    position: 'fixed', top: '0', left: '0', contain: 'layout style paint', visibility: 'hidden', pointerEvents: 'none',
     width: `${Math.max(1, width)}px`, fontFamily: style.fontFamily, fontSize: style.fontSize,
     fontWeight: style.fontWeight, fontStyle: style.fontStyle, lineHeight: style.lineHeight,
     letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing,
     tabSize: style.tabSize, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
-    wordBreak: style.wordBreak, direction: style.direction
+    wordBreak: style.wordBreak, direction: style.direction, textAlign: style.textAlign
   });
-  probe.textContent = input.value + '\u200b';
-  probe.setAttribute('aria-hidden', 'true');
-  document.body.append(probe);
+  const value = input.value;
+  if (!full || wrappedSourceProbe.value !== value) {
+    probe.textContent = (full ? value : value.slice(start, end)) + '\u200b';
+    if (full) wrappedSourceProbe.value = value;
+  }
+  if (!probe.isConnected) {
+    probe.setAttribute('aria-hidden', 'true');
+    document.body.append(probe);
+  }
   const range = document.createRange(), text = probe.firstChild;
+  const select = (from, to) => {
+    range.setStart(text, from - start); range.setEnd(text, to - start);
+  };
   const top = offset => {
-    range.setStart(text, offset); range.setEnd(text, offset + 1);
+    select(offset, offset + 1);
     return range.getBoundingClientRect().top;
   };
   try {
-    const first = top(0);
-    return measure(offset => top(offset) - first);
-  } finally { probe.remove(); }
+    const first = top(start);
+    return measure({
+      top: offset => top(offset) - first,
+      rects: (from, to) => {
+        select(from, to);
+        return Array.from(range.getClientRects());
+      },
+      origin: probe.getBoundingClientRect()
+    });
+  } finally { if (!full) probe.remove(); }
 }
 function sourceUsesWrapping(input) { return input.wrap !== 'off' && getComputedStyle(input).whiteSpace !== 'pre'; }
 function sourceLineTopAtOffset(input, offset) {
@@ -68,12 +95,42 @@ function sourceLineTopAtOffset(input, offset) {
   return line * (parseFloat(getComputedStyle(input).lineHeight) || 20);
 }
 function sourceTopAtOffset(input, offset) {
-  return sourceUsesWrapping(input) ? withWrappedSourceLayout(input, topAt => topAt(offset)) : sourceLineTopAtOffset(input, offset);
+  return sourceUsesWrapping(input) ? withSourceLayout(input, layout => layout.top(offset)) : sourceLineTopAtOffset(input, offset);
+}
+function sourceMatchRects(input, { from, to }) {
+  // A wrapped row depends on the preceding visual lines. With wrapping off
+  // only the selected logical lines are needed for horizontal measurement.
+  const wrapped = sourceUsesWrapping(input), value = input.value;
+  // The native selection stays exact. A long match only needs enough
+  // highlight geometry to show where navigation landed.
+  const paintEnd = Math.min(to, from + 2048);
+  const previousBreak = from ? value.lastIndexOf('\n', from - 1) : -1;
+  const nextBreak = value.indexOf('\n', paintEnd);
+  const start = wrapped ? 0 : previousBreak + 1;
+  const end = nextBreak < 0 ? value.length : nextBreak;
+  const style = getComputedStyle(input);
+  const left = parseFloat(style.paddingLeft);
+  const top = parseFloat(style.paddingTop) + (wrapped ? 0 : sourceLineTopAtOffset(input, start));
+  return withSourceLayout(input, ({ rects, origin }) => rects(from, paintEnd).slice(0, 96).map(rect => ({
+    left: rect.left - origin.left + left, right: rect.right - origin.left + left,
+    top: rect.top - origin.top + top, bottom: rect.bottom - origin.top + top
+  })), start, wrapped ? null : end) || [];
+}
+function revealSourceRange(input, range, first = sourceMatchRects(input, range)[0]) {
+  input.setSelectionRange(range.from, range.to);
+  editor?.setSourceSelection?.(sourceCaret(input));
+  if (!first) return;
+  if (first.top < input.scrollTop || first.bottom > input.scrollTop + input.clientHeight) {
+    input.scrollTop = Math.max(0, first.top - input.clientHeight / 3);
+  }
+  if (first.left < input.scrollLeft || first.right > input.scrollLeft + input.clientWidth) {
+    input.scrollLeft = Math.max(0, first.left - input.clientWidth / 3);
+  }
 }
 function sourceOffsetAtViewport(input) {
   const value = input.value;
   if (sourceUsesWrapping(input)) {
-    return withWrappedSourceLayout(input, topAt => {
+    return withSourceLayout(input, ({ top: topAt }) => {
       const target = input.scrollTop + Math.max(0, 36 - parseFloat(getComputedStyle(input).paddingTop));
       const firstAfter = threshold => {
         let start = 0, end = value.length;
@@ -84,8 +141,8 @@ function sourceOffsetAtViewport(input) {
         }
         return start;
       };
-      const possible = firstAfter(target + .5);
-      const found = topAt(possible) <= target + .5 ? possible : Math.max(0, possible - 1);
+      const possible = firstAfter(target + 1);
+      const found = topAt(possible) <= target + 1 ? possible : Math.max(0, possible - 1);
       return firstAfter(topAt(found) - .5);
     });
   }
@@ -101,9 +158,10 @@ function documentViewportAnchor() {
   const source = $('document-source'), reader = $('reader-scroll');
   if (documentMode === 'source') return sourceOffsetAtViewport(source);
   const bounds = reader.getBoundingClientRect();
-  const surface = $('preview').querySelector('.ProseMirror')?.getBoundingClientRect();
+  const surface = $('preview').querySelector('.ProseMirror');
   if (!surface) return null;
-  const left = Math.max(bounds.left, surface.left) + 12;
+  const contentLeft = surface.getBoundingClientRect().left + parseFloat(getComputedStyle(surface).paddingLeft);
+  const left = Math.max(bounds.left, contentLeft) + 12;
   for (const inset of [36, 60, 90]) {
     const offset = editor?.sourceAtCoords?.({ left, top: bounds.top + inset });
     if (offset != null) return offset;
@@ -155,6 +213,7 @@ function syncDocumentMode() {
   }
   if (documentMode === 'source' && editor?.isSource?.() && !composingSource) restoreSourceCaret();
   $('document-source').hidden = !current.active || documentMode !== 'source';
+  if (wrappedSourceProbe && (source.hidden || !sourceUsesWrapping(source))) clearWrappedSourceProbe();
   $('preview').hidden = current.active && documentMode === 'source';
   const modeButton = $('document-mode-button');
   $('document-mode-label').textContent = { reading: 'Read', edit: 'Edit', source: 'Source' }[documentMode];
@@ -222,11 +281,18 @@ function setDocumentMode(next) {
   }
   const reader = $('reader-scroll'), source = $('document-source');
   const previous = previousMode === 'source' ? source : reader;
-  const range = Math.max(0, previous.scrollHeight - previous.clientHeight);
-  const fraction = range ? previous.scrollTop / range : 0;
-  const readerTop = reader.scrollTop;
+  const previousTop = previous.scrollTop, previousHeight = previous.scrollHeight;
+  const range = Math.max(0, previousHeight - previous.clientHeight);
+  const fraction = range ? previousTop / range : 0;
   const crossingSource = (previousMode === 'source') !== (next === 'source');
   const anchor = crossingSource ? documentViewportAnchor() : null;
+  const owner = current, content = current.content;
+  const returning = crossingSource && modeViewport?.owner === owner && modeViewport.content === content
+    && modeViewport.to === previous && modeViewport.toTop === previousTop ? modeViewport : null;
+  const snapshot = crossingSource ? {
+    owner, content, from: previous, fromTop: previousTop, fromHeight: previousHeight,
+    fromWidth: previous.clientWidth, fromViewportHeight: previous.clientHeight
+  } : null;
   const leavingSource = previousMode === 'source' && next !== 'source';
   const enteringSource = previousMode !== 'source' && next === 'source';
   if (!modeMachine.send(event, { mode: next })) return;
@@ -238,13 +304,29 @@ function setDocumentMode(next) {
   else if (next === 'edit') editor?.focus();
   else reader.focus({ preventScroll: true });
   const target = next === 'source' ? source : reader;
-  const owner = current;
+  const version = ++modeSwitchVersion;
   const restore = () => {
-    if (current !== owner || documentMode !== next) return;
-    if (crossingSource && restoreDocumentViewportAnchor(anchor)) return;
-    target.scrollTop = crossingSource ? fraction * Math.max(0, target.scrollHeight - target.clientHeight) : readerTop;
+    if (current !== owner || documentMode !== next || version !== modeSwitchVersion) return;
+    // Reuse the exact previous position when Source and the formatted view
+    // round-trip without scrolling or reflowing. Multiple source rows can map
+    // to one rendered position, and either viewport may clamp at the bottom.
+    if (returning?.from === target && returning.fromHeight === target.scrollHeight
+        && returning.fromWidth === target.clientWidth && returning.fromViewportHeight === target.clientHeight) {
+      target.scrollTop = returning.fromTop;
+    } else if (!crossingSource || !restoreDocumentViewportAnchor(anchor)) {
+      target.scrollTop = crossingSource ? fraction * Math.max(0, target.scrollHeight - target.clientHeight) : previousTop;
+    }
+    if (snapshot) {
+      snapshot.to = target;
+      snapshot.toTop = target.scrollTop;
+      modeViewport = snapshot;
+    }
   };
-  restore(); requestAnimationFrame(restore);
+  restore();
+  // Formatted blocks can finish laying out on the next frame. The textarea
+  // already has its final dimensions, so a second restore can only race Find.
+  if (next !== 'source') requestAnimationFrame(restore);
+  syncModeFindHighlight();
   if (typeof scheduleWorkspacePosition === 'function') scheduleWorkspacePosition();
 }
 function toggleDocumentReadOnly() {
@@ -256,6 +338,7 @@ function toggleDocumentReadOnly() {
   syncDocumentMode();
 }
 function resetDocumentPresentation(next) {
+  clearDocumentViewportState();
   const target = next ?? (current.active && current.writable !== false && preferences.get('openInEditMode', true) !== false ? 'edit' : 'reading');
   modeMachine.sync(['reading', 'edit', 'source'].includes(target) ? target : 'reading', {
     readOnly: false, writable: current.writable !== false, transitioning: Boolean(transitionLocked), companion: focusedPane === 'companion'
@@ -367,6 +450,8 @@ function applyCodeWrap() {
 function setCodeWrapEnabled(on) {
   preferences.set('codeWrap', Boolean(on));
   applyCodeWrap();
+  if (!on) clearWrappedSourceProbe();
+  scheduleSourceFindLayout();
 }
 function scheduleDocumentPreferences() {
   if (!preferenceFrame) preferenceFrame = requestAnimationFrame(applyDocumentPreferences);
@@ -628,8 +713,9 @@ function replaceMatches(all) {
 }
 function jumpToSource(offset) {
   if (documentMode === 'source') {
-    $('document-source').focus({ preventScroll: true });
-    revealSourceMatch({ from: offset, to: offset });
+    const input = $('document-source');
+    input.focus({ preventScroll: true });
+    revealSourceRange(input, { from: offset, to: offset });
   }
   else editor?.selectRange(offset);
 }

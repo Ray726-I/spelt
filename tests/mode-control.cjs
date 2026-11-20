@@ -65,6 +65,45 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(await page.locator('#document-source').evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), 'hidden-path');
     assert.equal(await page.locator('#find-show-source').isHidden(), true, 'the source reveal action is hidden in Source mode');
 
+    // The ProseMirror surface spans the gutters as well as the content. A
+    // coordinate in that gutter used to resolve to the start of the code block.
+    await page.setViewportSize({ width: 1510, height: 900 });
+    const codeSource = '### Previous section\n\n' + 'Earlier paragraph.\n\n'.repeat(20)
+      + '### Python model\n\n```python\n' + Array.from({ length: 90 }, (_, i) => `    record_${i} = "sample"\n`).join('')
+      + '```\n\n' + 'Later paragraph.\n\n'.repeat(25);
+    const codePosition = await page.evaluate(async text => {
+      const frame = () => new Promise(requestAnimationFrame);
+      closeFind();
+      setDocumentMode('edit');
+      editor.replaceContent(text);
+      await frame();
+      const offset = text.indexOf('    record_60');
+      restoreDocumentViewportAnchor(offset);
+      await frame();
+      const before = documentViewportAnchor(), readerTop = $('reader-scroll').scrollTop;
+      setDocumentMode('source');
+      await frame();
+      const inSource = documentViewportAnchor();
+      setDocumentMode('reading');
+      await frame();
+      const returnedTop = $('reader-scroll').scrollTop;
+      const reader = $('reader-scroll');
+      reader.scrollTop = reader.scrollHeight;
+      const bottom = reader.scrollTop;
+      setDocumentMode('source');
+      await frame();
+      setDocumentMode('reading');
+      await frame();
+      return { offset, before, inSource, readerTop, returnedTop, bottom, returnedBottom: reader.scrollTop };
+    }, codeSource);
+    assert.ok(Math.abs(codePosition.before - codePosition.offset) < 48,
+      `the formatted viewport maps to the visible code row: ${JSON.stringify(codePosition)}`);
+    assert.ok(Math.abs(codePosition.inSource - codePosition.offset) < 48,
+      `Source opens at the same code row: ${JSON.stringify(codePosition)}`);
+    assert.ok(Math.abs(codePosition.returnedTop - codePosition.readerTop) < 40,
+      `Read returns to the same place in the code block: ${JSON.stringify(codePosition)}`);
+    assert.equal(codePosition.returnedBottom, codePosition.bottom, 'an unchanged Source viewport returns to the exact Read position');
+
     await page.setViewportSize({ width: 1180, height: 740 });
     const longSource = Array.from({ length: 1550 }, (_, index) => `Paragraph ${index} has its own line.`).join('\n\n');
     const deferred = await page.evaluate(async text => {

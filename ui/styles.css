@@ -4426,6 +4426,18 @@ dialog {
 #open-recent-menu { position:fixed; margin:0; width:max-content; min-width:min(240px,calc(100vw - 16px)); max-width:min(320px,calc(100vw - 16px)); max-height:calc(100vh - 16px); overflow-y:auto; z-index:61; }
 #open-recent-menu .menu-item { padding-left:10px; overflow:hidden; text-overflow:ellipsis; display:block; }
 .document-source { display:block; width:100%; min-height:100%; resize:none; margin:0; border:0; outline:0; padding:28px max(24px,calc((100% - 1000px)/2)); background:var(--bg); color:var(--fg); font:var(--text-size)/1.7 var(--font-mono); tab-size:4; }
+#reader-scroll:has(> .document-source:not([hidden])) { position:relative; }
+#source-find-overlay { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+.document-source:focus + #source-find-overlay { visibility:hidden; }
+#source-find-overlay span {
+  position:absolute;
+  background:color-mix(in srgb,var(--accent) 30%,transparent);
+  border-bottom:2px solid var(--accent);
+  border-radius:2px;
+}
+@media(forced-colors:active) {
+  #source-find-overlay span { forced-color-adjust:none; background:transparent; border-bottom-color:Highlight; }
+}
 .workspace-search-results { max-height:220px; flex:none; overflow:auto; border-bottom:1px solid var(--line); background:var(--panel); padding:5px 12px; }
 .search-result { display:flex; flex-direction:column; gap:3px; width:100%; padding:8px 12px; text-align:left; border:0; border-radius:5px; background:transparent; color:var(--fg); cursor:pointer; }
 .search-result:hover { background:var(--hover); }
@@ -4484,7 +4496,7 @@ body.focus-mode .app-menubar { display:none; }
   body { display:block; height:auto; overflow:visible; background:white; color:black; }
   .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#toast,dialog,.folio-table-tools,.math-edit { display:none!important; }
   #workspace,#document-view,.document-body,#reader-scroll { display:block!important; height:auto; overflow:visible; }
-  #document-source { display:none!important; }
+  #document-source,#source-find-overlay { display:none!important; }
   #preview { display:block!important; max-width:none; color:black; padding:0; }
   .markdown { --read-body:black; --read-strong:black; }
   .markdown h1,.markdown h2,.markdown h3 { break-after:avoid; }

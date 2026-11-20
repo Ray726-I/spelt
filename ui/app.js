@@ -174,6 +174,7 @@ function showDocument() {
 }
 function showWelcome() {
   documentLimited = false;
+  clearDocumentViewportState();
   if (companionDocument && (companionDocument === current || !documents.has(companionDocument.documentId))) closeReadingCompanion();
   editor?.destroy(); editor = null; editorDocument = null; previewSnapshot = null; cancelMermaidPending();
   previewMachine.send('IDLE');
@@ -421,6 +422,7 @@ function setTextSize(size, { persist = true, anchor = true, announce = true } = 
   const previousTop = snapshot?.getBoundingClientRect().top;
   fontSize = Math.min(40, Math.max(12, Math.round(size)));
   root.style.setProperty('--text-size', `${fontSize}px`);
+  scheduleSourceFindLayout();
   if (persist) preferences.set('fontSize', fontSize);
   if (announce) status(`Document text: ${fontSize} px`);
   if (snapshot && previousTop !== undefined) $('reader-scroll').scrollTop += snapshot.getBoundingClientRect().top - previousTop;
@@ -1298,7 +1300,10 @@ function openFind() {
   else syncFindMachine();
   syncFindControl();
 }
-function clearHighlights() { editor?.clearHighlight?.(); }
+function clearHighlights() {
+  $('source-find-overlay').hidden = true;
+  editor?.clearHighlight?.();
+}
 function documentSearchPattern(query) {
   const enabled=id=>$(id)?.getAttribute('aria-pressed')==='true';
   let pattern=enabled('find-regex')?query:query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1373,19 +1378,56 @@ function refreshFindOffsets(direction) {
     syncFindMachine();
   });
 }
-function revealSourceMatch(match) {
-  const input = $('document-source');
-  input.setSelectionRange(match.from, match.to);
-  const style = getComputedStyle(input), lineHeight = parseFloat(style.lineHeight) || 20;
-  const position = sourceTopAtOffset(input, match.from) ?? sourceLineTopAtOffset(input, match.from);
-  const top = position + parseFloat(style.paddingTop);
-  if (top < input.scrollTop || top + lineHeight > input.scrollTop + input.clientHeight) {
-    input.scrollTop = Math.max(0, top - input.clientHeight / 3);
-  }
+function positionSourceFindOverlay() {
+  const overlay = $('source-find-overlay'), input = $('document-source');
+  if (!overlay.hidden) overlay.firstElementChild.style.transform = `translate(${-input.scrollLeft}px,${-input.scrollTop}px)`;
 }
+function paintSourceFindMatch(match, reveal = false) {
+  const input = $('document-source');
+  const rects = sourceMatchRects(input, match);
+  const first = rects[0], overlay = $('source-find-overlay');
+  if (reveal) revealSourceRange(input, match, first || null);
+  overlay.hidden = !first;
+  if (!first) return;
+  const marks = document.createDocumentFragment();
+  for (const rect of rects) {
+    const mark = document.createElement('span');
+    Object.assign(mark.style, {
+      left: `${rect.left}px`, top: `${rect.top}px`,
+      width: `${Math.max(2, rect.right - rect.left)}px`, height: `${rect.bottom - rect.top}px`
+    });
+    marks.append(mark);
+  }
+  overlay.firstElementChild.replaceChildren(marks);
+  positionSourceFindOverlay();
+}
+function activeFindMatch() {
+  return !$('find-bar').hidden && findSource === current.content ? matches[findIndex] : null;
+}
+function activeSourceFindMatch() {
+  return documentMode === 'source' ? activeFindMatch() : null;
+}
+function syncModeFindHighlight() {
+  const match = activeFindMatch();
+  if (!match) return;
+  if (documentMode === 'source') scheduleSourceFindLayout();
+  else editor?.highlightRange?.(match.from, match.to);
+}
+let sourceFindLayoutFrame = 0;
+function scheduleSourceFindLayout() {
+  if (sourceFindLayoutFrame || !activeSourceFindMatch()) return;
+  sourceFindLayoutFrame = requestAnimationFrame(() => {
+    sourceFindLayoutFrame = 0;
+    const match = activeSourceFindMatch();
+    if (match) paintSourceFindMatch(match);
+  });
+}
+$('document-source').addEventListener('scroll', positionSourceFindOverlay, { passive: true });
+new ResizeObserver(scheduleSourceFindLayout).observe($('document-source'));
 function syncFindSourceHint() {
   const button = $('find-show-source'), match = matches[findIndex];
   button.hidden = !match || documentMode === 'source' || editor?.sourceRangeVisible?.(match.from, match.to) !== false;
+  if (!activeSourceFindMatch()) $('source-find-overlay').hidden = true;
 }
 $('find-show-source').onclick = () => {
   const match = matches[findIndex];
@@ -1394,7 +1436,7 @@ $('find-show-source').onclick = () => {
   const owner = current;
   requestAnimationFrame(() => {
     if (current !== owner || documentMode !== 'source') return;
-    revealSourceMatch(match);
+    paintSourceFindMatch(match, true);
     $('document-source').focus({ preventScroll: true });
   });
 };
@@ -1419,9 +1461,11 @@ function nextFind(direction) {
   // Focus stays in the find field: the editor selection is revealed without
   // stealing the caret, and a mirrored highlight keeps the hit visible while
   // the input owns focus.
-  if (documentMode === 'source') revealSourceMatch(match);
-  else editor?.selectRange(match.from, match.to, false);
-  editor?.highlightRange?.(match.from, match.to);
+  if (documentMode === 'source') paintSourceFindMatch(match, true);
+  else {
+    editor?.selectRange(match.from, match.to, false);
+    editor?.highlightRange?.(match.from, match.to);
+  }
   $('find-result').textContent = `${findIndex + 1} / ${findCountLabel(matches.length)}`;
   syncFindMachine();
 }
@@ -1438,7 +1482,8 @@ function refreshFindAfterEdit() {
     let index = matches.findIndex(match => match.from >= anchor);
     if (index < 0) index = matches.length - 1;
     findIndex = index;
-    editor?.highlightRange?.(matches[findIndex].from, matches[findIndex].to);
+    if (documentMode === 'source') paintSourceFindMatch(matches[findIndex]);
+    else editor?.highlightRange?.(matches[findIndex].from, matches[findIndex].to);
     $('find-result').textContent = `${findIndex + 1} / ${findCountLabel(matches.length)}`;
     syncFindMachine();
   });
@@ -1452,7 +1497,7 @@ function closeFind() {
   cancelFindSearch();
   findMachine.send('CLOSE');
   $('find-bar').hidden = true; $('replace-bar').hidden = true; syncDocumentChrome(); clearHighlights();
-  if (documentMode === 'source') $('document-source').focus();
+  if (documentMode === 'source') $('document-source').focus({ preventScroll: true });
   else editor?.focus();
   syncFindControl(); syncFindMachine();
 }

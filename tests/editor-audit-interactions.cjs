@@ -36,9 +36,10 @@ const { openEditor } = require('./editor-browser.cjs');
     } finally { await session.close(); }
   }
 
-  // Source-mode Find reveals a distant match and returns focus to the textarea.
+  // Source-mode Find paints the active range while the query keeps focus.
   {
-    const source = '# H\n\n' + 'filler line here.\n\n'.repeat(40) + 'NEEDLE here.\n\n' + 'tail line.\n\n'.repeat(10);
+    const source = '# H\n\n' + 'filler line here.\n\n'.repeat(40) + 'NEEDLE here.\n\n'
+      + 'wrapped filler '.repeat(180) + 'NEEDLE here.\n\n' + 'tail line.\n\n'.repeat(10);
     const session = await openEditor(source, { width: 1000, height: 700 });
     try {
       const { page } = session;
@@ -48,19 +49,48 @@ const { openEditor } = require('./editor-browser.cjs');
       await page.waitForTimeout(120);
       await page.keyboard.type('NEEDLE');
       await page.waitForTimeout(450);
-      const found = await page.evaluate(() => {
+      const findState = () => page.evaluate(() => {
         const input = document.querySelector('#document-source');
-        return { start: input.selectionStart, end: input.selectionEnd, scrollTop: input.scrollTop, active: document.activeElement?.id };
+        const mark = document.querySelector('#source-find-overlay span');
+        const rect = mark?.getBoundingClientRect(), bounds = input.getBoundingClientRect();
+        return {
+          start: input.selectionStart, end: input.selectionEnd, scrollTop: input.scrollTop,
+          scrollLeft: input.scrollLeft, active: document.activeElement?.id,
+          visible: Boolean(rect && rect.width > 0 && rect.height > 0
+            && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+            && rect.left >= bounds.left && rect.right <= bounds.right)
+        };
       });
-      assert.ok(found.end > found.start, 'the match is selected in the textarea');
+      const found = await findState();
+      assert.equal(found.start, source.indexOf('NEEDLE'), 'the first match is selected in the textarea');
       assert.ok(found.scrollTop > 0, 'a distant match is scrolled into view');
       assert.equal(found.active, 'find-input', 'the query field keeps focus');
+      assert.ok(found.visible, 'the unfocused textarea has a painted match in its viewport');
+      await page.keyboard.press('Enter');
+      assert.equal(await page.locator('#find-result').textContent(), '2 / 2');
+      const wrapped = await findState();
+      assert.equal(wrapped.start, source.lastIndexOf('NEEDLE'), 'Enter selects the second match');
+      assert.ok(wrapped.visible, 'the second match is painted on its wrapped visual row');
+
+      await page.evaluate(() => setCodeWrapEnabled(false));
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.press('Enter');
+      const unwrapped = await findState();
+      assert.ok(unwrapped.scrollLeft > 0 && unwrapped.visible, 'Find scrolls horizontally to a match on an unwrapped source line');
       await page.keyboard.press('Escape');
       await page.waitForTimeout(200);
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'document-source', 'closing Find returns focus to source editing');
       await page.keyboard.type('ZZ');
       await page.waitForTimeout(250);
       assert.ok((await page.evaluate(() => current.content)).includes('ZZ'), 'typing after Escape reaches the source field');
+
+      await page.evaluate(() => openReplace());
+      await page.locator('#find-input').fill('NEEDLE');
+      await page.locator('#replace-input').fill('REPLACED');
+      await page.locator('#replace-one').click();
+      assert.equal(await page.evaluate(() => current.content), source.replace('NEEDLE', 'REPLACED').replace('NEEDLE', 'ZZ'),
+        'Source Replace changes the selected match and preserves the rest of the Markdown');
+      assert.equal(await page.locator('#find-result').textContent(), 'No matches');
     } finally { await session.close(); }
   }
 

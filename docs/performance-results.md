@@ -60,6 +60,10 @@ On the current Chromium fixture, the 1 MiB interior and run-boundary tests near 
 
 After the audit fixes, a 20-edit Chromium run measured 5.2 and 3.6 ms p95 at 250 KiB, and 12.6 and 11.3 ms at 1 MiB, for interior and run-boundary source updates.
 
+The structured-document follow-up keeps verified literal edits local in nested text, table cells, and fenced code. With `npm run bench:keystrokes -- --sizes 250,1024 --chars 20 --warmup 5 --scenarios interior,boundary`, beforeinput→source p95 was 9.5 and 7.5 ms at 250 KiB and 18.8 and 13.3 ms at 1 MiB. On a separate 120 KB handbook in Playwright WebKit, the first sampled prose, table-cell, and code edits went from 29, 49, and 30 ms to 20, 7, and 8 ms from keydown to source publication. That run sampled eight edits per section with a mocked native bridge. The steady-state prose median was 8 ms in both runs.
+
+The same handbook in a real Folio release build under Xvfb had median keydown→source times of 8 ms for prose, 5.5 ms for table cells, and 9 ms for code after the first key in each section (four samples each). The first formatted prose edit after opening and entering Edit still took 521 ms from keydown through two animation frame callbacks. Input delivery and compositor presentation need separate measurements on the desktop.
+
 Documents with at least 1,500 top-level blocks defer rendering work for short offscreen paragraphs in wide viewports on supporting engines. Until one of those paragraphs has been rendered, its reserved height is one line. Long and multiline paragraphs, inline media, narrow viewports, and print use full layout.
 
 ## Capture provenance

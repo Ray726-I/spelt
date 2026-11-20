@@ -1347,7 +1347,7 @@ function receiveFind(result, apply) {
   apply(result);
 }
 function findCountLabel(count) { return count >= 2000 ? '2,000+' : String(count); }
-function updateFind(restoredIndex = 0) {
+function updateFind(restoredIndex = 0, { reveal = true } = {}) {
   clearTimeout(findRefreshTimer);
   const query = $('find-input').value;
   try { if(query)documentSearchPattern(query); $('find-input').removeAttribute('aria-invalid'); } catch { cancelFindSearch();matches=[];findIndex=-1;$('find-input').setAttribute('aria-invalid','true');$('find-result').textContent='Invalid regular expression';clearHighlights();syncFindMachine();return; }
@@ -1355,8 +1355,8 @@ function updateFind(restoredIndex = 0) {
     matches = found; findIndex = -1; findSource = current.content;
     if (!query) { $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
     if (matches.length) {
-      findIndex = Number.isInteger(restoredIndex) ? Math.max(0, Math.min(restoredIndex, matches.length - 1)) - 1 : -1;
-      nextFind(1);
+      findIndex = Number.isInteger(restoredIndex) ? Math.max(0, Math.min(restoredIndex, matches.length - 1)) : 0;
+      showFindMatch(reveal);
     } else { $('find-result').textContent = 'No matches'; clearHighlights(); syncFindMachine(); }
   });
 }
@@ -1457,13 +1457,16 @@ function nextFind(direction) {
   }
   if (!matches.length) { findIndex = -1; $('find-result').textContent = 'No matches'; clearHighlights(); syncFindMachine(); return; }
   findIndex = (findIndex + direction + matches.length) % matches.length;
+  showFindMatch(true);
+}
+function showFindMatch(reveal) {
   const match = matches[findIndex];
   // Focus stays in the find field: the editor selection is revealed without
   // stealing the caret, and a mirrored highlight keeps the hit visible while
   // the input owns focus.
-  if (documentMode === 'source') paintSourceFindMatch(match, true);
+  if (documentMode === 'source') paintSourceFindMatch(match, reveal);
   else {
-    editor?.selectRange(match.from, match.to, false);
+    if (reveal) editor?.selectRange(match.from, match.to, false);
     editor?.highlightRange?.(match.from, match.to);
   }
   $('find-result').textContent = `${findIndex + 1} / ${findCountLabel(matches.length)}`;

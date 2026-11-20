@@ -82,6 +82,7 @@ await page.evaluate(()=>{const original=window.__TAURI__.core.invoke;window.__TA
   assert.deepEqual(await destination.page.evaluate(()=>({id:current.documentId,mode:documentMode,locked:documentReadOnly,caret:$('document-source').selectionStart})),{id:'transferred',mode:'source',locked:true,caret:3});
   assert.equal(await destination.page.locator('#find-bar').isVisible(),true,'transfer restores open find view');
   assert.equal(await destination.page.locator('#find-input').inputValue(),'moved');
+  assert.equal(await destination.page.locator('#source-find-overlay span').isVisible(),true,'transfer paints the restored hit and keeps the saved caret');
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='activate_document')),false);
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='recovery_list')),false);
   assert.equal(await destination.page.evaluate(()=>calls.some(c=>c.command==='finish_window_transfer'&&c.args.token==='transfer-token')),true);

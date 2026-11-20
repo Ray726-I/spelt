@@ -95,7 +95,7 @@ async function activateDocument(doc, capture = true) {
   $('find-input').value = doc.view?.find || ''; $('find-bar').hidden = !findOpen; $('replace-bar').hidden = !doc.view?.replaceOpen;
   $('replace-input').value = doc.view?.replacement || '';
   for (const id of ['find-case', 'find-word', 'find-regex']) $(id)?.setAttribute('aria-pressed', String(Boolean(doc.view?.findOptions?.includes(id))));
-  if (findOpen) { updateFind(doc.view?.findIndex); }
+  if (findOpen) { updateFind(doc.view?.findIndex, { reveal: false }); }
   syncDocumentChrome(); syncFindMachine(); syncCompanionMachine();
   focusPane('main'); updateTitle();
   renderTabs(); persistWorkspace(); scheduleCompanionRender();

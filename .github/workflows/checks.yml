@@ -1,6 +1,7 @@
 name: Checks
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -50,10 +51,20 @@ jobs:
         run: npm run test:paths
       - name: Run UI checks
         run: npm run test:ui
+      - name: Run workspace checks
+        run: npm run test:workspace
       - name: Verify editor bundle
         run: npm run check:editor-bundle
       - name: Run editor checks
         run: npm run test:editor
+      - name: Install native keyboard test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y xvfb xauth dbus-x11 libxtst6
+      - name: Verify typing and saving in Linux WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked
+          npm run test:native-editor
 
   native-build:
     name: Native build (${{ matrix.os }})

@@ -339,6 +339,7 @@ function toggleDocumentReadOnly() {
 }
 function resetDocumentPresentation(next) {
   clearDocumentViewportState();
+  $('reader-scroll').removeAttribute('data-restoring-scroll');
   const target = next ?? (current.active && current.writable !== false && preferences.get('openInEditMode', true) !== false ? 'edit' : 'reading');
   modeMachine.sync(['reading', 'edit', 'source'].includes(target) ? target : 'reading', {
     readOnly: false, writable: current.writable !== false, transitioning: Boolean(transitionLocked), companion: focusedPane === 'companion'

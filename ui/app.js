@@ -551,7 +551,7 @@ async function openPath(path, confirmed = false, view = null) {
     scheduleCompanionRender(0); addRecent(current.path);
     // A picker/menu opener is hidden after opening; do not strand keyboard
     // focus on <body>. Leave focus alone when the user opened from the tree.
-    if (!globalThis.document.activeElement || globalThis.document.activeElement === globalThis.document.body) $('reader-scroll').focus({ preventScroll: true });
+    focusReaderAfterOpen();
     return true;
   } finally {
     setTransitionLocked(wasLocked);

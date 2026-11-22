@@ -24,7 +24,7 @@ const { openEditor } = require('./editor-browser.cjs');
       function instrument(value) {
         const original = value.core.invoke;
         value.core.invoke = (command, args) => {
-          if (command === 'bootstrap') return Promise.resolve({ paths: [explicitPath], platform: 'linux' });
+          if (command === 'bootstrap') return Promise.resolve({ paths: sessionStorage.getItem('test-restore-only') ? [] : [explicitPath], platform: 'linux' });
           if (command === 'open_document') {
             startupOpens.push(args);
             if (args.path.endsWith('/missing.md') || args.path.endsWith('/denied.md')) return Promise.reject(new Error(`Cannot open ${args.path}`));
@@ -43,7 +43,12 @@ const { openEditor } = require('./editor-browser.cjs');
       });
     }, { explicitPath, restoredPath, folderPath });
     await page.reload();
-    await page.waitForFunction(() => documents.size === 2 && !busy);
+    await page.waitForFunction(() => documents.size === 2 && !busy && !restoringWorkspace);
+    const readerOutline = () => page.locator('#reader-scroll').evaluate(reader => getComputedStyle(reader).outlineStyle);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'reader-scroll');
+    assert.equal(await readerOutline(), 'none', 'automatic startup focus does not outline the reader');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await readerOutline(), 'solid', 'using the keyboard makes reader focus visible');
     assert.equal(await page.evaluate(() => current.path), explicitPath, 'the previous session cannot replace an explicit launch target');
     assert.equal(await page.evaluate(() => startupOpens.find(open => open.path === '/tmp/previous-note.md')?.background), true);
     assert.equal(await page.evaluate(() => activeFolder.path), folderPath, 'the workspace folder is restored alongside the tabs');
@@ -61,6 +66,13 @@ const { openEditor } = require('./editor-browser.cjs');
     const toasts = await page.evaluate(() => startupToasts);
     assert.equal(toasts.length, 1, 'unavailable session items share one notice');
     assert.match(toasts[0], /Could not restore 3 workspace items/);
+    await page.evaluate(() => {
+      sessionStorage.removeItem('test-stale-workspace');
+      sessionStorage.setItem('test-restore-only', '1');
+    });
+    await page.reload();
+    await page.waitForFunction(() => current.name === 'restored.md' && !busy && !restoringWorkspace);
+    assert.equal(await readerOutline(), 'none', 'restoring a session does not outline the reader');
     assert.deepEqual(session.errors, []);
     console.log('PASS: explicit launch targets stay active and session views restore on activation.');
   } finally { await session.close(); }

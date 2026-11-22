@@ -7,10 +7,8 @@ performance audit. This is a working list, not a release commitment. See
 
 ## Correctness and data safety
 
-- [ ] Add an ACL-manifest guard test that compares the command lists in
-  `src/main.rs` (`generate_handler!`), `build.rs` and `capabilities/main.json`.
-  This is the highest-value missing test: browser suites stub IPC and cannot
-  catch a denied native command.
+- [x] Check that registered native commands have a manifest and capability
+  permission in `tests/acl.rs`.
 - [ ] Audit source/caret/scroll mapping for repeated text, nested lists, atoms,
   unusual whitespace and backward or cross-table selections. The ledger is
   source-aware, but exactness is not proven for every dialect construct.

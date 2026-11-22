@@ -89,7 +89,9 @@ function updateActiveOutline(options) {
   if ($('outline').hidden) return;
   const source = documentMode === 'source';
   if (source && !documentLimited) return;
-  const line = source ? sourceLineAtViewport($('document-source')) : $('reader-scroll').getBoundingClientRect().top + OUTLINE_SPY_OFFSET;
+  // A heading jump can round scrollTop to a whole pixel. Give the spy the
+  // same tolerance so restoring that position still highlights the heading.
+  const line = source ? sourceLineAtViewport($('document-source')) : $('reader-scroll').getBoundingClientRect().top + OUTLINE_SPY_OFFSET + 1;
   let low = 0, high = outlineEntries.length - 1, active = 0;
   while (low <= high) {
     const middle = (low + high) >> 1;

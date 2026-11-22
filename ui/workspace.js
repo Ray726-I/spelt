@@ -69,6 +69,7 @@ function rememberDocument() {
   current.view = { editor: editor?.captureSession(), mode: documentMode, readOnly: documentReadOnly,
     scroll: $('reader-scroll').scrollTop, sourceScroll: $('document-source').scrollTop,
     outline: outlineEntries.filter(e => outlineCollapsed.has(e.key || e.id)).map(e => e.offset),
+    outlineScroll: $('outline-items').scrollTop,
     find: $('find-input').value, findOpen: !$('find-bar').hidden, replaceOpen: !$('replace-bar').hidden,
     findOptions: ['find-case', 'find-word', 'find-regex'].filter(id => $(id)?.getAttribute('aria-pressed') === 'true'),
     replacement: $('replace-input').value, findIndex, saveStatus };
@@ -91,6 +92,9 @@ async function activateDocument(doc, capture = true) {
   ++renderGeneration; previewSnapshot = null; current = doc;
   const restoredMode = doc.view?.mode;
   resetDocumentPresentation(restoredMode === 'edit' && doc.writable === false ? 'reading' : restoredMode);
+  if (doc.view?.editor && doc.view.scroll > 0 && documentMode !== 'source') {
+    $('reader-scroll').setAttribute('data-restoring-scroll', '');
+  }
   documentReadOnly = Boolean(doc.view?.readOnly);
   setLineEnding(doc.lineEnding || null); showDocument();
   saveStatus = doc.view?.saveStatus || null;
@@ -104,7 +108,7 @@ async function activateDocument(doc, capture = true) {
   syncDocumentChrome(); syncFindMachine(); syncCompanionMachine();
   focusPane('main'); updateTitle();
   renderTabs(); persistWorkspace(); scheduleCompanionRender();
-  if (!document.activeElement || document.activeElement === document.body) $('reader-scroll').focus({ preventScroll: true });
+  focusReaderAfterOpen();
   activated = true; return true;
   } finally {
     setTransitionLocked(wasLocked);
@@ -114,8 +118,13 @@ async function activateDocument(doc, capture = true) {
     // only once the saved offset is back, then sync the highlight to the
     // settled position instead of waiting for the next scroll event.
     outlineFollowSuspended = false;
+    if (!activated) $('reader-scroll').removeAttribute('data-restoring-scroll');
     if (activated && current === doc) {
+      outlineSuppressUntil = 0;
       updateActiveOutline({ instant: true });
+      if (Number.isFinite(doc.view?.outlineScroll)) {
+        $('outline-items').scrollTo({ top: doc.view.outlineScroll, behavior: 'instant' });
+      }
       // Restoring while async media (images, diagrams) still settles can
       // clamp short. Re-assert on the next frame so a tall document still
       // lands on its saved offset.
@@ -127,6 +136,16 @@ async function activateDocument(doc, capture = true) {
 const persistedWorkspaceSignatures = new Map();
 let restorableDocumentIds = new Set();
 let restoringWorkspace = false, positionTimer = 0;
+function focusReaderAfterOpen() {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const reader = $('reader-scroll');
+  reader.toggleAttribute('data-startup-focus', restoringWorkspace);
+  reader.focus({ preventScroll: true });
+}
+const clearReaderStartupFocus = () => $('reader-scroll').removeAttribute('data-startup-focus');
+$('reader-scroll').addEventListener('keydown', clearReaderStartupFocus);
+$('reader-scroll').addEventListener('blur', clearReaderStartupFocus);
+
 function rememberWorkspacePosition() {
   if (restoringWorkspace || !current.path || !current.documentId || transitionLocked || $('document-view').hidden) return;
   current.workspacePosition = {
@@ -141,6 +160,12 @@ function scheduleWorkspacePosition() {
   positionTimer = setTimeout(rememberWorkspacePosition, 220);
 }
 for (const id of ['reader-scroll', 'document-source']) $(id).addEventListener('scroll', scheduleWorkspacePosition, { passive: true });
+// Async projections mount again below and above the restored viewport. Browser
+// anchoring would follow whichever block the incomplete layout placed there.
+// Resume native anchoring when the user interacts with the settled reader.
+for (const event of ['wheel', 'pointerdown', 'keydown']) {
+  $('reader-scroll').addEventListener(event, () => $('reader-scroll').removeAttribute('data-restoring-scroll'), { passive: true });
+}
 window.addEventListener('pagehide', rememberWorkspacePosition);
 function restoreWorkspacePosition(doc) {
   for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [$('document-source'), doc.view?.sourceScroll]]) {
@@ -237,7 +262,19 @@ function renderTabs() {
     tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
     const duplicates = [...documents.values()].filter(d => d.name === doc.name).length > 1;
     label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
-    tab.onclick = event => { if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; } enqueue(async () => { if (await activateDocument(doc)) $(`tab-${doc.documentId}`)?.focus({ preventScroll: true }); }); };
+    tab.onclick = event => {
+      if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
+      const pointer = event.detail > 0;
+      enqueue(async () => {
+        if (!(await activateDocument(doc))) return;
+        const activeTab = $(`tab-${doc.documentId}`);
+        activeTab?.toggleAttribute('data-pointer-focus', pointer);
+        activeTab?.focus({ preventScroll: true });
+      });
+    };
+    const clearPointerFocus = () => tab.removeAttribute('data-pointer-focus');
+    tab.addEventListener('keydown', clearPointerFocus);
+    tab.addEventListener('blur', clearPointerFocus);
     tab.addEventListener('pointerdown', event => beginTabDrag(event, item, doc));
     tab.oncontextmenu = event => { event.preventDefault(); showTabMenu(doc, tab, {x:event.clientX,y:event.clientY}); };
     tab.onkeydown = event => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); showTabMenu(doc, tab); return; } if (event.altKey && event.shiftKey && ['ArrowLeft','ArrowRight'].includes(event.key)) { event.preventDefault(); const sibling = event.key === 'ArrowLeft' ? item.previousElementSibling : item.nextElementSibling; if (sibling) { const boxes = new Map([...list.children].map(child => [child, child.getBoundingClientRect()])); if (event.key === 'ArrowLeft') list.insertBefore(item, sibling); else list.insertBefore(item, sibling.nextElementSibling); animateTabPositions(boxes, list); commitTabOrder(list); tab.focus({preventScroll:true}); } return; } if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const tabs = [...documents.values()]; const i = tabs.indexOf(doc); if (i < 0) return; const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[(i + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length]; enqueue(async () => { await activateDocument(next); $( `tab-${next.documentId}`).focus(); }); } };

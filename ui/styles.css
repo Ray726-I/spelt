@@ -218,6 +218,7 @@
 @media(forced-colors:active) { .folio-heading-source,.folio-slash-menu,.folio-slash-submenu,.editor-trailing-input,.folio-empty-hint { forced-color-adjust:auto; } .folio-heading-source:focus-visible,.folio-slash-row:focus-visible { outline:2px solid CanvasText; } .editor-trailing-input:focus-visible { outline:2px solid CanvasText; box-shadow:none; } }
 .reader-scroll:focus:not(:focus-visible) { outline:none; }
 .reader-scroll:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-3px; }
+#reader-scroll[data-startup-focus]:focus { outline:none; }
 .ProseMirror { outline:none; white-space:pre-wrap; overflow-wrap:break-word; min-height:50vh; }
 .ProseMirror>:first-child { margin-top:0; }
 .markdown .ProseMirror table { display:table; width:100%; max-width:none; table-layout:auto; margin:0; }
@@ -935,6 +936,7 @@ kbd {
   overflow:auto;
   scrollbar-gutter:stable
 }
+#reader-scroll[data-restoring-scroll] { overflow-anchor:none; }
 
 /* Static placeholder while the bundled editor loads and mounts its first
    document, so the reader pane is never blank. No animation by design. */
@@ -4647,6 +4649,7 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 @media (hover:none) { .tab-close { opacity:1; } }
 
 .document-tab:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+.document-tab[data-pointer-focus]:focus { outline:none; }
 main { display:flex; flex-direction:column; }
 .document-view { flex:1; min-height:0; height:auto; }
 .document-tabs,#recovery-warning { flex-shrink:0; }

@@ -22,7 +22,10 @@ const { openEditor } = require('./editor-browser.cjs');
   assert.equal(await page.locator('#find-case').getAttribute('aria-pressed'), 'false', 'a new tab uses its own search options');
   await page.locator('.document-tab').nth(0).click(); await page.waitForFunction(()=>current.name==='a.md' && !busy);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'tab-doc-1','clicking a tab focuses it for keyboard navigation');
+  assert.equal(await page.locator('#tab-doc-1').evaluate(tab => tab.hasAttribute('data-pointer-focus')), true);
+  assert.equal(await page.locator('#tab-doc-1').evaluate(tab => getComputedStyle(tab).outlineStyle), 'none');
   await page.keyboard.press('ArrowRight'); await page.waitForFunction(()=>current.name==='b.md' && !busy);
+  assert.equal(await page.locator('#tab-doc-2').evaluate(tab => getComputedStyle(tab).outlineStyle), 'solid');
   await page.keyboard.press('ArrowLeft'); await page.waitForFunction(()=>current.name==='a.md' && !busy);
   assert.equal(await page.locator('#replace-bar').isVisible(),true,'returning to a tab restores its replace bar');
   assert.equal(await page.locator('#find-case').getAttribute('aria-pressed'), 'true', 'returning restores the tab’s case option');
@@ -82,6 +85,41 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.keyboard.press('Control+w');
   await page.waitForFunction(()=>documents.size===0 && !busy);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'welcome-open','closing the last tab focuses the welcome action');
+  await page.evaluate(async () => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args = {}) => {
+      const result = await invoke(command, args);
+      if (command === 'open_document' && args.path === '/reading.md') {
+        return { ...result, content: result.content.trim().replaceAll('\n', '\n\n') };
+      }
+      return result;
+    };
+    await requestOpen('/reading.md');
+    await setDocumentMode('reading');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const reader = $('reader-scroll');
+    // Model a tall asynchronous projection above the passage. On remount
+    // it starts short and expands after the saved scroll offset is applied.
+    window.expandReadingProjection = () => {
+      $('preview').querySelector('.ProseMirror > p').style.minHeight = '500px';
+    };
+    expandReadingProjection();
+    reader.scrollTop = 1400;
+  });
+  const readingTop = await page.evaluate(() => $('reader-scroll').scrollTop);
+  assert.ok(readingTop > 500);
+  await page.evaluate(() => requestOpen('/other.md'));
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('tab', { name: 'reading.md' }).click();
+    await page.waitForFunction(() => current.name === 'reading.md' && !busy);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => expandReadingProjection());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const restoredTop = await page.evaluate(() => $('reader-scroll').scrollTop);
+    assert.ok(Math.abs(restoredTop - readingTop) < 2, `late projection layout must keep the saved reading position (${readingTop} → ${restoredTop})`);
+    await page.getByRole('tab', { name: 'other.md' }).click();
+    await page.waitForFunction(() => current.name === 'other.md' && !busy);
+  }
   const supportsSkipping = await page.evaluate(() => CSS.supports('content-visibility', 'auto') && CSS.supports('contain-intrinsic-block-size', 'auto 1lh'));
   if (supportsSkipping) {
     const line = 'A long paragraph wraps on the screen and uses multiple lines of layout. '.repeat(8);

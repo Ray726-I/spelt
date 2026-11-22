@@ -14,14 +14,18 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
    normal decorations.
 4. Open the webview inspector and confirm there are no CSP violations or console
    errors on startup, and that no requests are made before a document is opened.
+5. With session restore enabled and one file left open, quit Folio and open a
+   different file from the operating system. Confirm the requested file stays
+   selected while the previous tab loads.
 
 ## Preview and navigation
 
 1. Open a document containing several heading levels, a table, task list, footnote,
    inline math, display math, a Mermaid diagram, and a local image.
 2. Confirm math, the diagram, syntax highlighting, and the local image render.
-3. Confirm the header shows icon-only eye and pencil controls with "Preview" /
-   "Edit" tooltips, and that the selected mode is clear.
+3. Switch among Read, Edit, and Source with keyboard and pointer. Confirm the
+   selected mode and edit protection are clear and the current passage stays
+   in view.
 4. Open the contents sidebar and scroll the document; confirm the active section
    follows the reading position and arrow keys move between outline entries.
 5. Run **Use sans-serif reading text** and **Use serif reading text** from the
@@ -118,9 +122,18 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
 2. Reload the webview while a document is open (development only) and confirm the
    app does not replay stale paths.
 3. Tab through the header, tree, command window, and open dialog; confirm focus
-   remains visible and Escape closes modal surfaces.
+   remains visible and Escape closes modal surfaces. Check the reading pane
+   without a text caret, then repeat with the platform screen reader enabled.
 4. Confirm the status bar shows word count, reading time, and LF/CRLF for the open
-    document.
+   document.
+5. Open Settings from the welcome screen and from a document. Change an
+   Appearance preference and a Workspace preference. Reset each section and
+   confirm the other retains its values. Check keyboard focus and scrolling at
+   600 × 440 and with enlarged UI text.
+6. Edit the same disposable file in Folio and another editor. Compare both
+   versions, save a separate copy, and verify both originals remain available.
+7. Repeat the editing and save workflow on the packaged build for each supported
+   platform, with its native IME and keyboard conventions.
 
 ## Foundations: picker choice and preview limits
 

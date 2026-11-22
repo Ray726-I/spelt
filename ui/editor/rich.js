@@ -20,6 +20,10 @@ const OFFSCREEN_PARAGRAPH_THRESHOLD = 1500;
 const MAX_DEFERRED_PARAGRAPH_LENGTH = 80;
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'OS', 'Super', 'Hyper']);
+// Rendered formulas are single rich atoms. Their TeX source has no visible
+// text of its own, so Find must offer the exact-source presentation for a hit
+// inside one.
+const SOURCE_ONLY_ATOMS = new Set(['math_inline', 'math_block']);
 
 // Slash-menu catalogue. Each leaf carries the exact Markdown a block needs and
 // the source offsets to select after insertion, so the picker never has to
@@ -4629,7 +4633,14 @@ export function createRichEditor(parent, options) {
     coordsAtPosition,
     sourceRangeVisible(from, to) {
       if (from === to) return sourceMapping(model, from).exact;
-      return sourceMapping(model, from, { bias: 'right' }).pm !== sourceMapping(model, to, { bias: 'left' }).pm;
+      const start = sourceMapping(model, from, { bias: 'right' });
+      const end = sourceMapping(model, to, { bias: 'left' });
+      if (start.pm === end.pm) return false;
+      // A formula renders as one atom, so endpoints of a source hit strictly
+      // inside it straddle that atom even though none of the matched TeX is
+      // visible. Treat it as source-only instead of hiding the Find hit.
+      return !(start.owner && start.owner === end.owner && SOURCE_ONLY_ATOMS.has(start.owner.type)
+        && from >= start.owner.sourceFrom && to <= start.owner.sourceTo);
     },
     setDocument(content, selection, meta = {}) {
       tabSelection = null;

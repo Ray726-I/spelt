@@ -1581,11 +1581,9 @@ fn document_changed(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<bool, String> {
     renderer::ensure_main(webview.label())?;
-    Ok(state
+    state
         .document_registry()
-        .get_for(webview.label(), document_id.as_deref())?
-        .as_ref()
-        .is_some_and(document::changed))
+        .changed_for(webview.label(), document_id.as_deref())
 }
 
 #[tauri::command]

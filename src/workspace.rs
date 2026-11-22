@@ -344,6 +344,20 @@ impl Registry {
         }
         self.get(Some(&self.id_for(window, id, false)?))
     }
+    /// Poll for an external disk change. A save writes atomically and only
+    /// publishes its new baseline afterwards, so the destination can briefly
+    /// disagree with the in-memory document while this document holds a write
+    /// reservation. That difference is our own save, not an external edit.
+    pub fn changed_for(&self, window: &str, id: Option<&str>) -> Result<bool, String> {
+        let Some(open) = self.get_for(window, id)? else {
+            return Ok(false);
+        };
+        let id = self.id_for(window, id, false)?;
+        if self.pending_writes.contains_key(&id) {
+            return Ok(false);
+        }
+        Ok(document::changed(&open))
+    }
     pub fn activate_for(&mut self, window: &str, id: &str) -> Result<(), String> {
         self.id_for(window, Some(id), true)?;
         self.window_active.insert(window.into(), id.into());
@@ -639,6 +653,57 @@ mod tests {
         registry.release_write(&first);
         assert!(registry.check_destination(&second, &path).is_ok());
         assert!(registry.begin_close("main").is_ok());
+    }
+
+    #[test]
+    fn polling_suppresses_our_own_atomic_write_until_the_baseline_is_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut registry = Registry::default();
+        let (id, _) = registry.open(&path).unwrap();
+        assert!(!registry.changed_for("main", Some(&id)).unwrap());
+
+        // The rename lands while save_document still holds the reservation;
+        // the in-memory baseline is only published afterwards.
+        registry.reserve_write(&id, &path, true).unwrap();
+        std::fs::write(&path, "replacement\n").unwrap();
+        assert!(!registry.changed_for("main", Some(&id)).unwrap());
+
+        // Releasing the reservation without publishing a baseline restores
+        // ordinary detection: the disk really is different now.
+        registry.release_write(&id);
+        assert!(registry.changed_for("main", Some(&id)).unwrap());
+    }
+
+    #[test]
+    fn polling_keeps_external_changes_visible_outside_reservations() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.md");
+        let b = dir.path().join("b.md");
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&b, "b\n").unwrap();
+        let mut registry = Registry::default();
+        let (reserved, _) = registry.open(&a).unwrap();
+        let (watched, _) = registry.open(&b).unwrap();
+        registry.reserve_write(&reserved, &a, true).unwrap();
+        std::fs::write(&b, "external\n").unwrap();
+        assert!(!registry.changed_for("main", Some(&reserved)).unwrap());
+        assert!(registry.changed_for("main", Some(&watched)).unwrap());
+    }
+
+    #[test]
+    fn polling_keeps_window_ownership_and_optional_active_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(&path, "a\n").unwrap();
+        let mut registry = Registry::default();
+        let (id, _) = registry
+            .open_for("workspace-test", &path, true, false)
+            .unwrap();
+        assert!(registry.changed_for("main", Some(&id)).is_err());
+        assert!(!registry.changed_for("workspace-test", Some(&id)).unwrap());
+        assert!(!Registry::default().changed_for("main", None).unwrap());
     }
 
     #[test]

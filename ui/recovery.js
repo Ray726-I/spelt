@@ -59,6 +59,9 @@ class RecoveryWriter {
           state.retryDelay = 1000;
           state.persisted = snapshot.revision;
           this.report(id, state);
+          // A clean save can be waiting on this snapshot before it retires the
+          // previous journal revision.
+          if (state.savedRevision !== null && !state.pending) void this.runCleanup(id, state);
         }, error => {
           if (state.retired || (state.savedRevision !== null && snapshot.revision <= state.savedRevision)) return;
           // Keep the newest snapshot and retry even if editing stops.
@@ -100,6 +103,19 @@ class RecoveryWriter {
       while (!state.transferred && !state.discarded && (state.retired || state.savedRevision !== null)) {
         const discard = state.retired;
         const revision = state.savedRevision;
+        if (!discard) {
+          // `recovery_saved` raises the native floor and removes the previous
+          // snapshot. Wait for any in-flight or queued newer draft to reach the
+          // journal first; a failed write leaves the old snapshot intact and
+          // resumes cleanup after its scheduled retry succeeds.
+          if (state.running) { await state.running; continue; }
+          if (state.pending && state.pending.revision > revision) {
+            if (state.error) return false;
+            await this.flush({ documentId: id });
+            if (state.pending && state.pending.revision > revision) return false;
+            continue;
+          }
+        }
         try {
           if (discard) await this.invoke('recovery_discard', { documentId: id });
           else await this.invoke('recovery_saved', { documentId: id, revision });

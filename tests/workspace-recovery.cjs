@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { RecoveryWriter } = require('../ui/recovery.js');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const idleTimers = { setTimeout: () => 0, clearTimeout() {} };
 (async () => {
   let release; const calls = [];
   const writer = new RecoveryWriter(async (cmd, args) => { calls.push([cmd, args]); if (calls.length === 1) await new Promise(r => release = r); return args.revision; }, () => {});
@@ -82,5 +84,133 @@ const { RecoveryWriter } = require('../ui/recovery.js');
   for (let i = 0; i < 7; i++) { continuous.revision++; continuous.content += 'x'; timed.changed(continuous); await advance(800); }
   assert.ok(snapshots.length >= 2, 'maximum wait snapshots continuous typing');
   await timed.flush(continuous);
+
+  // A clean save must not retire the previous journal while a queued newer
+  // draft is still only in the frontend. The next snapshot is journaled first,
+  // then the saved floor advances.
+  {
+    const events = [];
+    let releaseNewer;
+    const writer = new RecoveryWriter(async (command, args) => {
+      events.push([command, args.revision, args.content]);
+      if (command === 'recovery_write' && args.revision === 2) await new Promise(resolve => { releaseNewer = resolve; });
+      return args.revision;
+    }, () => {}, idleTimers);
+    const doc = { documentId: 'ordering', revision: 1, content: 'first', saved: '', name: 'Ordering' };
+    writer.changed(doc);
+    doc.revision = 2; doc.content = 'newer'; writer.changed(doc);
+    const saved = writer.saved(doc, 1);
+    await settle();
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:2'],
+      'the queued newer draft is journaled before the saved floor is retired');
+    releaseNewer(); await saved;
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:2', 'recovery_saved:1']);
+  }
+
+  // The same ordering holds when the save lands while an older recovery write
+  // is still in flight and newer edits arrive behind it.
+  {
+    const events = [];
+    let releaseFirst, releaseNewer;
+    const writer = new RecoveryWriter(async (command, args) => {
+      events.push([command, args.revision]);
+      if (command === 'recovery_write' && args.revision === 1) await new Promise(resolve => { releaseFirst = resolve; });
+      if (command === 'recovery_write' && args.revision === 2) await new Promise(resolve => { releaseNewer = resolve; });
+      return args.revision;
+    }, () => {}, idleTimers);
+    const doc = { documentId: 'in-flight', revision: 1, content: 'first', saved: '', name: 'In flight' };
+    writer.changed(doc);
+    const first = writer.flush(doc);
+    await settle();
+    doc.revision = 2; doc.content = 'newer'; writer.changed(doc);
+    const saved = writer.saved(doc, 1);
+    releaseFirst(); await settle();
+    assert.equal(events.some(([command]) => command === 'recovery_saved'), false,
+      'the in-flight first write cannot retire the floor while a newer draft is queued');
+    releaseNewer(); await Promise.all([first, saved]);
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:1', 'recovery_write:2', 'recovery_saved:1']);
+  }
+
+  // If journaling the newer draft fails, the saved floor stays put until a
+  // later retry succeeds.
+  {
+    const events = [], notices = [];
+    let releaseFirst, failNewer = true;
+    const writer = new RecoveryWriter(async (command, args) => {
+      events.push([command, args.revision]);
+      if (command === 'recovery_write' && args.revision === 1) await new Promise(resolve => { releaseFirst = resolve; });
+      if (command === 'recovery_write' && args.revision === 2 && failNewer) throw Error('disk full');
+      return args.revision;
+    }, (message, id, retry) => notices.push([message, id, retry]), idleTimers);
+    const doc = { documentId: 'retry-order', revision: 1, content: 'first', saved: '', name: 'Retry' };
+    writer.changed(doc);
+    const first = writer.flush(doc);
+    await settle();
+    doc.revision = 2; doc.content = 'newer'; writer.changed(doc);
+    const saved = writer.saved(doc, 1);
+    releaseFirst(); await first; await saved;
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:1', 'recovery_write:2'],
+      'a failed newer write leaves the saved floor untouched');
+    assert.deepEqual(notices.at(-1).slice(0, 2), ['disk full', 'retry-order']);
+    failNewer = false;
+    await notices.at(-1)[2]();
+    for (let tick = 0; tick < 5 && !events.some(([command]) => command === 'recovery_saved'); tick++) await settle();
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:1', 'recovery_write:2', 'recovery_write:2', 'recovery_saved:1'],
+      'the saved floor advances only after the retried newer draft is durable');
+    assert.equal(writer.protection(doc), 'recoverable');
+  }
+
+  // Concurrent clean saves share one cleanup loop. The live revision advances
+  // to the later save, but its floor still waits for the newest queued draft.
+  {
+    const events = [];
+    let releaseSaved;
+    const writer = new RecoveryWriter(async (command, args) => {
+      events.push([command, args.revision]);
+      if (command === 'recovery_saved' && args.revision === 1) await new Promise(resolve => { releaseSaved = resolve; });
+      return args.revision;
+    }, () => {}, idleTimers);
+    const doc = { documentId: 'concurrent', revision: 1, content: 'one', saved: 'one', name: 'Concurrent' };
+    const firstSave = writer.saved(doc, 1);
+    await settle();
+    doc.revision = 2; doc.content = 'two'; writer.changed(doc);
+    doc.revision = 3; doc.content = 'newest'; writer.changed(doc);
+    const secondSave = writer.saved(doc, 2);
+    releaseSaved(); await Promise.all([firstSave, secondSave]);
+    const order = events.map(([command, revision]) => `${command}:${revision}`);
+    assert.deepEqual(order, ['recovery_saved:1', 'recovery_write:3', 'recovery_saved:2'],
+      'the later saved floor waits for the newest live draft');
+  }
+
+  // Discard retires the journal without trying to journal a pending edit that
+  // arrived while the first snapshot was still in flight.
+  {
+    const events = [];
+    let release;
+    const writer = new RecoveryWriter(async (command, args) => {
+      events.push([command, args.revision]);
+      if (command === 'recovery_write' && args.revision === 1) await new Promise(resolve => { release = resolve; });
+      if (command === 'recovery_write' && args.revision > 1) throw Error('retired writer wrote a pending draft');
+      return args.revision;
+    }, () => {}, idleTimers);
+    const doc = { documentId: 'discard-pending', revision: 1, content: 'first', saved: '', name: 'Discard' };
+    writer.changed(doc);
+    const first = writer.flush(doc);
+    await settle();
+    doc.revision = 2; doc.content = 'newer'; writer.changed(doc);
+    const discarded = writer.discard(doc);
+    release(); await first; await discarded;
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:1', 'recovery_discard:undefined']);
+    doc.revision = 3; writer.changed(doc); await writer.flush(doc);
+    assert.deepEqual(events.map(([command, revision]) => `${command}:${revision}`),
+      ['recovery_write:1', 'recovery_discard:undefined'],
+      'a retired writer cannot resurrect a pending draft');
+  }
   console.log('workspace recovery ordering and deadlines passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });

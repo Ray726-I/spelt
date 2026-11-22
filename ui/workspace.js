@@ -57,7 +57,9 @@ function documentEdited(doc = current) {
   if (tabDrag?.dragging) tabDrag.needsRender = true;
   else updateTabDirtyState(doc, dirty);
   if (Boolean(doc.path && !dirty) !== restorableDocumentIds.has(doc.documentId)) persistWorkspace();
-  if (companionFollows || companionDocument === doc) scheduleCompanionRender();
+  // Only the companion's effective document can change its output: following
+  // means `current`, pinned means the explicit document.
+  if ((companionFollows ? current : companionDocument) === doc) scheduleCompanionRender();
   scheduleAutomaticSave(doc);
 }
 function rememberDocument() {

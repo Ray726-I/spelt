@@ -2846,6 +2846,16 @@ body.focus-mode .navigation-rail { display:none; }
   overflow:hidden
 }
 
+/* The outline wash needs an opaque base so it never enters the compositor's
+   semi-transparent layer path, and a single custom property keeps the wash in
+   step with the panel background. */
+#outline {
+  --outline-surface:color-mix(in srgb,var(--surface) 26%,var(--bg));
+  --outline-active-wash:color-mix(in srgb,var(--accent) 13%,var(--outline-surface));
+  --outline-ancestor-wash:color-mix(in srgb,var(--accent) 5%,var(--outline-surface));
+  --outline-hover-wash:color-mix(in srgb,var(--fg) 5%,var(--outline-surface))
+}
+
 .sidebar-head {
   display:flex;
   align-items:center;
@@ -3036,26 +3046,23 @@ body.focus-mode .navigation-rail { display:none; }
 .outline-disclosure>.icon { width:12px; height:12px; transition:transform .12s ease; }
 .outline-disclosure[aria-expanded="true"]>.icon { transform:rotate(90deg); }
 .outline-disclosure:hover { background:var(--hover); color:var(--fg); }
-/* Hover washes the whole row like the active wash does. The label-only hover
-   left a 24px + indent step next to a full-row active wash, so hovering the
-   neighbour of the current section read as one highlight split across rows
-   (gutter on the active row, label on the hovered row). A row-level hover
-   shares the active left edge; the label itself stays transparent inside a
-   row so the two washes never double-darken. Bare links outside rows keep
-   their own wash. The active wash comes later so hovering the active row
-   keeps its accent. */
-.outline-row:hover { background:color-mix(in srgb,var(--fg) 5%,transparent); }
-.outline-row:has(.outline-link.active) { background:color-mix(in srgb,var(--accent) 13%,transparent); }
-/* An ancestor only highlights while the true position hides inside its
-   collapsed section: a faint wash with full-strength parent text and an
-   accent chevron, so it reads as context rather than a second selection. */
-.outline-row:has(.outline-link.active-ancestor) { background:color-mix(in srgb,var(--accent) 5%,transparent); }
+/* The hover and active washes are a dedicated leaf box behind the row's
+   controls, never the row's own background. WebKitGTK's damage-aware
+   compositor has repainted a row background around the label control in
+   separate chunks, leaving the previous and current active washes visible
+   side by side (a torn highlight) even without any scrolling. A leaf box with
+   no descendants damages as one rectangle, so switching rows swaps the wash
+   atomically; opaque colours keep it out of the semi-transparent layer path.
+   The active wash is declared last so hovering the active row keeps it. */
+.outline-wash { position:absolute; inset:0; border-radius:5px; pointer-events:none; }
+.outline-row:hover .outline-wash { background:var(--outline-hover-wash); }
+/* State lands on the wash itself: a direct background change on a leaf box
+   keeps the repaint damage to one rectangle instead of invalidating the row
+   and its label control. */
+.outline-row .outline-wash.is-active-ancestor { background:var(--outline-ancestor-wash); }
+.outline-row .outline-wash.is-active { background:var(--outline-active-wash); }
 .outline-row:has(.outline-link.active-ancestor) .outline-disclosure { color:var(--accent); }
-/* Explicit row state avoids depending solely on :has() invalidation.
-   Keep the label transparent and the active wash after the hover wash. */
-.outline-row.is-active-ancestor { background:color-mix(in srgb,var(--accent) 5%,transparent); }
 .outline-row.is-active-ancestor .outline-disclosure { color:var(--accent); }
-.outline-row.is-active { background:color-mix(in srgb,var(--accent) 13%,transparent); }
 .outline-row .outline-link.active { background:transparent; color:var(--fg); font-weight:600; }
 .outline-row .outline-link.active-ancestor { background:transparent; color:var(--fg); font-weight:600; }
 .outline-row .outline-link:hover { background:transparent; }

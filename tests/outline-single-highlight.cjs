@@ -14,9 +14,11 @@ const source = `# Handbook\n\n## 8.5 YouTube embed\n\nParagraph to promote.\n\n$
       text: entry.text, hidden: entry.row.hidden,
       button: entry.button.classList.contains('active'),
       row: entry.row.classList.contains('is-active'),
+      wash: entry.wash.classList.contains('is-active'),
       current: entry.button.getAttribute('aria-current'),
       ancestorButton: entry.button.classList.contains('active-ancestor'),
       ancestorRow: entry.row.classList.contains('is-active-ancestor'),
+      ancestorWash: entry.wash.classList.contains('is-active-ancestor'),
     })),
   }));
   const assertSingle = (value, message) => {
@@ -26,7 +28,9 @@ const source = `# Handbook\n\n## 8.5 YouTube embed\n\nParagraph to promote.\n\n$
     value.entries.forEach((entry, index) => {
       assert.equal(entry.button, index === value.active, `${message}: button ${index} matches the active index`);
       assert.equal(entry.row, entry.button, `${message}: row ${index} matches its button`);
+      assert.equal(entry.wash, entry.row, `${message}: wash ${index} mirrors its row`);
       assert.equal(entry.ancestorRow, entry.ancestorButton, `${message}: ancestor state stays unified`);
+      assert.equal(entry.ancestorWash, entry.ancestorRow, `${message}: ancestor wash stays unified`);
       if (entry.ancestorRow) assert.equal(entry.hidden, false, `${message}: context ancestor is visible`);
     });
   };

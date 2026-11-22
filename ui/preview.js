@@ -55,6 +55,9 @@ function setActiveOutline(index, options) {
     entry.button.classList.toggle('active', selected);
     // Keep the full-row wash in sync without relying solely on :has().
     entry.row?.classList.toggle('is-active', selected);
+    // The wash itself carries the state too: flipping background-color on the
+    // leaf element is what keeps its repaint damage a single rectangle.
+    entry.wash?.classList.toggle('is-active', selected);
     if (selected) entry.button.setAttribute('aria-current', 'location');
     else entry.button.removeAttribute('aria-current');
   };

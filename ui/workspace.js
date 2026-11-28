@@ -289,12 +289,13 @@ function renderTabs() {
       });
     };
     close.onclick = closeAndFocus;
-    const item = document.createElement('div'); item.className = 'tab-item'; item.append(tab, close); item.onauxclick = event => { if(event.button===1){event.preventDefault();closeAndFocus();} }; item.onmousedown = event => {if(event.button===1)event.preventDefault();}; list.append(item); if (doc === current) requestAnimationFrame(() => {
-      if (!tab.isConnected) return;
-      const bounds = list.getBoundingClientRect(), selected = tab.getBoundingClientRect();
-      if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
-      else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
-    });
+    const item = document.createElement('div'); item.className = 'tab-item'; item.append(tab, close); item.onauxclick = event => { if(event.button===1){event.preventDefault();closeAndFocus();} }; item.onmousedown = event => {if(event.button===1)event.preventDefault();}; list.append(item);
+  }
+  const activeTab = current.documentId && $(`tab-${current.documentId}`);
+  if (activeTab?.isConnected) {
+    const bounds = list.getBoundingClientRect(), selected = activeTab.getBoundingClientRect();
+    if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
+    else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
   }
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
@@ -321,27 +322,35 @@ function beginTabDrag(event, item, doc) {
   const list = $('tab-list'), initial = item.getBoundingClientRect();
   const state = { item, doc, list, startX:event.clientX, startY:event.clientY, rect:initial, dragging:false, frame:0, lastX:event.clientX, lastY:event.clientY };
   tabDrag = state;
+  const syncDropBeside = () => {
+    const pane = document.querySelector('.pane-layout'), paneBounds = pane.getBoundingClientRect();
+    state.dropBeside = state.lastX > paneBounds.left + paneBounds.width / 2 && state.lastX < paneBounds.right && state.lastY > paneBounds.top && state.lastY < paneBounds.bottom;
+    pane.classList.toggle('pane-drop-target', state.dropBeside);
+    return state.dropBeside;
+  };
   const move = e => {
     if (e.pointerId !== event.pointerId) return;
     state.lastX=e.clientX; state.lastY=e.clientY;
     if (!state.dragging && Math.hypot(e.clientX-state.startX,e.clientY-state.startY) < 6) return;
+    let started = false;
     if (!state.dragging) {
+      started = true;
       state.dragging=true; item.classList.add('tab-drag-origin');
+      try { item.setPointerCapture?.(event.pointerId); } catch {}
       const ghost=item.cloneNode(true); ghost.className='tab-drag-preview'; ghost.setAttribute('aria-hidden','true'); for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id'); for (const button of ghost.querySelectorAll('button')) button.tabIndex=-1;
       Object.assign(ghost.style,{left:`${initial.left}px`,top:`${initial.top}px`,width:`${initial.width}px`,height:`${initial.height}px`});
       document.body.append(ghost); state.ghost=ghost; document.documentElement.classList.add('tab-dragging');
     }
     e.preventDefault();
+    syncDropBeside();
+    if (started) { updateDrag(); return; }
     if (state.frame) return;
     state.frame=requestAnimationFrame(updateDrag);
   };
   const updateDrag = () => {
       state.frame=0; if (!state.dragging) return;
       state.ghost.style.transform=`translate(${state.lastX-state.startX}px, ${state.lastY-state.startY}px)`;
-      const pane=document.querySelector('.pane-layout'), paneBounds=pane.getBoundingClientRect();
-      state.dropBeside=state.lastX>paneBounds.left+paneBounds.width/2 && state.lastX<paneBounds.right && state.lastY>paneBounds.top && state.lastY<paneBounds.bottom;
-      pane.classList.toggle('pane-drop-target',state.dropBeside);
-      if(state.dropBeside)return;
+      if (syncDropBeside()) return;
       const bounds=list.getBoundingClientRect();
       const direction=state.lastY >= bounds.top-12 && state.lastY <= bounds.bottom+12 ? (state.lastX < bounds.left+24 ? -1 : state.lastX > bounds.right-24 ? 1 : 0) : 0;
       const oldScroll=list.scrollLeft;
@@ -357,6 +366,7 @@ function beginTabDrag(event, item, doc) {
   const finish = e => {
     if (e.pointerId !== event.pointerId) return;
     window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',finish); window.removeEventListener('pointercancel',cancel); window.removeEventListener('keydown',escape); window.removeEventListener('blur',blur);
+    try { item.releasePointerCapture?.(event.pointerId); } catch {}
     state.finishing=true;
     if (state.frame) { cancelAnimationFrame(state.frame); state.frame=0; if (!state.canceled) updateDrag(); }
     if (state.dragging) {

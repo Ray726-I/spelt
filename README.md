@@ -6,7 +6,7 @@ A small cross-platform Markdown reader and editor built with Rust and Tauri. It 
 
 > **Note:** Spelt was formerly named **Folio**. Internal CSS classes, `localStorage` keys, and historical design docs under `docs/superpowers/` retain the `folio` prefix for compatibility.
 
-Spelt is an early prototype. Native build configurations and CI checks target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour. Published release packages are currently Linux-only.
+Native build configurations and CI checks target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour. Published release packages are currently Linux-only.
 
 | Edit mode (Dark) | Read mode with Mermaid & KaTeX (Light) |
 | --- | --- |

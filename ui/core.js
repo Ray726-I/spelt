@@ -2,11 +2,11 @@
 const $ = id => document.getElementById(id);
 const invoke = (command, args = {}) => {
   const api = window.__TAURI__?.core?.invoke;
-  return typeof api === 'function' ? api.call(window.__TAURI__.core, command, args) : Promise.reject(new Error('Open Folio from your app menu to enable file access.'));
+  return typeof api === 'function' ? api.call(window.__TAURI__.core, command, args) : Promise.reject(new Error('Open Spelt from your app menu to enable file access.'));
 };
 const listen = (event, callback) => {
   const api = window.__TAURI__?.event?.listen;
-  return typeof api === 'function' ? api.call(window.__TAURI__.event, event, callback) : Promise.reject(new Error('Open Folio from your app menu to enable file access.'));
+  return typeof api === 'function' ? api.call(window.__TAURI__.event, event, callback) : Promise.reject(new Error('Open Spelt from your app menu to enable file access.'));
 };
 const root = document.documentElement;
 function updateCompactHeader() {

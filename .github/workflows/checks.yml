@@ -107,7 +107,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: folio-linux-x64
+          name: spelt-linux-x64
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
@@ -116,7 +116,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: folio-windows-x64
+          name: spelt-windows-x64
           path: |
             target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*-setup.exe
@@ -125,6 +125,6 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: folio-macos-arm64
+          name: spelt-macos-arm64
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error

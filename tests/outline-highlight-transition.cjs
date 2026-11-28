@@ -13,9 +13,8 @@ const { openEditor } = require('./editor-browser.cjs');
     const next = page.locator('.outline-link').nth(1);
     await next.hover();
     await page.waitForTimeout(180);
-    // Neighbouring active and hovered rows must share full-row geometry, and
-    // both washes must live on the dedicated leaf box so the row itself never
-    // repaints a background around the label control.
+    // The shared active indicator and per-row hover wash keep the same
+    // geometry without painting either label control.
     const TRANSPARENT = 'rgba(0, 0, 0, 0)';
     const neighbor = await page.evaluate(() => {
       const rows = [...document.querySelectorAll('.outline-row')];
@@ -36,10 +35,12 @@ const { openEditor } = require('./editor-browser.cjs');
           btnLeft: Math.round(b.left),
         };
       };
-      return { active: info(rows[0]), hovered: info(rows[1]) };
+      const indicator = getComputedStyle(document.getElementById('outline-items'), '::before');
+      return { active: info(rows[0]), hovered: info(rows[1]), indicatorBg: indicator.backgroundColor };
     });
     assert.equal(neighbor.active.rowBg, TRANSPARENT, 'the active row itself paints no background');
-    assert.notEqual(neighbor.active.washBg, TRANSPARENT, 'active row carries the full-row wash on its leaf box');
+    assert.notEqual(neighbor.indicatorBg, TRANSPARENT, 'the shared indicator paints the active wash');
+    assert.equal(neighbor.active.washBg, TRANSPARENT, 'the active row paints no independent wash');
     assert.equal(neighbor.active.btnBg, TRANSPARENT, 'active label stays transparent so the row reads as one block');
     assert.equal(neighbor.hovered.rowBg, TRANSPARENT, 'the hovered row itself paints no background');
     assert.notEqual(neighbor.hovered.washBg, TRANSPARENT, 'hovered neighbour must wash the full row, not just its label');
@@ -57,9 +58,11 @@ const { openEditor } = require('./editor-browser.cjs');
     const activeRow = await next.evaluate(el => {
       const row = el.closest('.outline-row');
       return { washBg: getComputedStyle(row.querySelector('.outline-wash')).backgroundColor,
+               indicatorBg: getComputedStyle(document.getElementById('outline-items'), '::before').backgroundColor,
                rowLeft: Math.round(row.getBoundingClientRect().left) };
     });
-    assert.equal(activeRow.washBg, neighbor.active.washBg, 'hovering the active row keeps its accent wash, not the hover grey');
+    assert.equal(activeRow.washBg, TRANSPARENT, 'hovering the active row does not paint over its indicator');
+    assert.equal(activeRow.indicatorBg, neighbor.indicatorBg, 'hovering the active row keeps its accent wash');
     assert.equal(activeRow.rowLeft, neighbor.active.rowLeft, 'active wash keeps full-row geometry while hovered');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

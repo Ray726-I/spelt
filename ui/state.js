@@ -167,7 +167,7 @@
     return { version: 1, at: new Date().toISOString(), transitionCount, machines: state, violations: violations.map(entry => ({ ...entry, at: iso(entry.at) })) };
   }
   function inspect() {
-    const lines = [`Folio state — ${new Date().toLocaleString()}`, ''];
+    const lines = [`Spelt state — ${new Date().toLocaleString()}`, ''];
     for (const [id, machine] of machines) {
       const context = Object.entries(machine.context).map(([key, value]) => `${key}=${Array.isArray(value) ? `[${value.join(', ')}]` : String(value)}`).join(' ');
       lines.push(`${id.padEnd(10)} ${machine.state.padEnd(12)} ${context}`);

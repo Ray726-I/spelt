@@ -1,10 +1,16 @@
-# Folio
+# Spelt
 
-[View the interactive presentation](https://ray726-i.github.io/folio/) · [Download a Linux release](https://github.com/Ray726-I/folio/releases)
+[View the interactive presentation](https://ray726-i.github.io/spelt/) · [Download a Linux release](https://github.com/Ray726-I/spelt/releases)
 
-A small cross-platform Markdown reader and editor built with Rust and Tauri. It uses the system webview on each platform: WebKitGTK on Linux, WKWebView on macOS, and WebView2 on Windows. The Markdown parser, syntax highlighter, and file operations are Rust. The UI is plain HTML/CSS with JavaScript; the editing engine is prebuilt into `ui/vendor/editor/`, so no frontend build step is required to run or build Folio.
+A small cross-platform Markdown reader and editor built with Rust and Tauri. It uses the system webview on each platform: WebKitGTK on Linux, WKWebView on macOS, and WebView2 on Windows. The Markdown parser, syntax highlighter, and file operations are Rust. The UI is plain HTML/CSS with JavaScript; the editing engine is prebuilt into `ui/vendor/editor/`, so no frontend build step is required to run or build Spelt.
 
-Folio is an early prototype. Native build configurations and CI checks target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour. Published release packages are currently Linux-only.
+> **Note:** Spelt was formerly named **Folio**. Internal CSS classes, `localStorage` keys, and historical design docs under `docs/superpowers/` retain the `folio` prefix for compatibility.
+
+Spelt is an early prototype. Native build configurations and CI checks target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour. Published release packages are currently Linux-only.
+
+| Edit mode (Dark) | Read mode with Mermaid & KaTeX (Light) |
+| --- | --- |
+| ![Spelt in Edit mode](docs/screenshots/editor.png) | ![Spelt in Read mode](docs/screenshots/reader.png) |
 
 ## Run
 
@@ -13,9 +19,9 @@ cargo run --release
 cargo run --release -- /path/to/document.md
 ```
 
-After building, run `./target/release/folio [FILE]` directly on Linux/macOS, or the generated executable on Windows. `./run.sh [FILE]` is a Linux helper that rebuilds the release binary when needed and then launches it. The UI, reading, and code fonts (Inter, Source Serif 4, and JetBrains Mono) are bundled with the app; reading and editing work offline. Web links require a connection. Remote images are blocked by default and require a connection only when enabled from the command window.
+After building, run `./target/release/spelt [FILE]` directly on Linux/macOS, or the generated executable on Windows. `./run.sh [FILE]` is a Linux helper that rebuilds the release binary when needed and then launches it. The UI, reading, and code fonts (Inter, Source Serif 4, and JetBrains Mono) are bundled with the app; reading and editing work offline. Web links require a connection. Remote images are blocked by default and require a connection only when enabled from the command window.
 
-For native prerequisites, follow Tauri's [Linux](https://v2.tauri.app/start/prerequisites/#linux), [macOS](https://v2.tauri.app/start/prerequisites/#macos), or [Windows](https://v2.tauri.app/start/prerequisites/#windows) instructions. Linux builds need GTK 3, WebKitGTK 4.1, libsoup 3, OpenSSL, and librsvg. On Arch/Omarchy, install `webkit2gtk-4.1` from the distribution repositories. No Node runtime is needed to run or build Folio with Cargo.
+For native prerequisites, follow Tauri's [Linux](https://v2.tauri.app/start/prerequisites/#linux), [macOS](https://v2.tauri.app/start/prerequisites/#macos), or [Windows](https://v2.tauri.app/start/prerequisites/#windows) instructions. Linux builds need GTK 3, WebKitGTK 4.1, libsoup 3, OpenSSL, and librsvg. On Arch/Omarchy, install `webkit2gtk-4.1` from the distribution repositories. No Node runtime is needed to run or build Spelt with Cargo.
 
 ## Controls
 
@@ -56,21 +62,21 @@ The outline supports collapsible sections and keyboard navigation: use Left/Righ
 
 ### Choose a file picker
 
-Folio uses its built-in file/folder picker by default. In the command window,
+Spelt uses its built-in file/folder picker by default. In the command window,
 choose **Use system file picker** to use your operating system's dialogs, or
-**Use Folio file picker** to switch back. This choice persists locally.
+**Use Spelt file picker** to switch back. This choice persists locally.
 With the system picker selected, Open opens a Markdown file; use **Open folder…**
 in the command window for a folder. Save and Save as always use the system dialog.
 Cancelling a picker leaves the current document untouched. After selecting a
 destination, any unsaved changes still require Save, Discard, or Cancel.
 
-## Folio Lab
+## Spelt Lab
 
-Open **View → Folio Lab**, choose **Folio Lab** from the document’s three-dot menu, or search for Folio Lab in the command window to browse optional extras. Retro Terminal applies a monospaced terminal-inspired theme with a phosphor palette and subtle scanlines; choose another theme in document preferences or the command window to switch back. Reading Guide marks the current paragraph in Read mode and provides previous and next controls. Use the Up and Down arrow keys while the document or guide controls are focused to move between paragraphs. Its setting persists locally. The two extras are bundled and work offline. Enable or disable each in Folio Lab; disabling Retro Terminal removes it from theme choices and restores the previous theme if it was active. Disabling Reading Guide removes its controls and stops its listeners and observers. These bundled extras share Folio’s application context; they are not sandboxed third-party plugins.
+Open **View → Spelt Lab**, choose **Spelt Lab** from the document’s three-dot menu, or search for Spelt Lab in the command window to browse optional extras. Retro Terminal applies a monospaced terminal-inspired theme with a phosphor palette and subtle scanlines; choose another theme in document preferences or the command window to switch back. Reading Guide marks the current paragraph in Read mode and provides previous and next controls. Use the Up and Down arrow keys while the document or guide controls are focused to move between paragraphs. Its setting persists locally. The two extras are bundled and work offline. Enable or disable each in Spelt Lab; disabling Retro Terminal removes it from theme choices and restores the previous theme if it was active. Disabling Reading Guide removes its controls and stops its listeners and observers. These bundled extras share Spelt’s application context; they are not sandboxed third-party plugins.
 
 ## Omarchy
 
-On Linux, Folio adds a theme named **Omarchy** when it finds a valid current palette. When selected, it reads the active palette's background, foreground, accent, selection, and syntax colors. It checks for changes every ten seconds and reapplies them while the app is open. Other selected themes are left alone. If the palette disappears, Omarchy selection falls back to the system appearance until a palette returns. Omarchy palette detection is not available on Windows or macOS.
+On Linux, Spelt adds a theme named **Omarchy** when it finds a valid current palette. When selected, it reads the active palette's background, foreground, accent, selection, and syntax colors. It checks for changes every ten seconds and reapplies them while the app is open. Other selected themes are left alone. If the palette disappears, Omarchy selection falls back to the system appearance until a palette returns. Omarchy palette detection is not available on Windows or macOS.
 
 Detection respects XDG_STATE_HOME and XDG_CONFIG_HOME, checking:
 
@@ -85,14 +91,14 @@ The preview supports CommonMark, GFM tables, task lists, strikethrough, footnote
 
 Reading text uses Inter by default, with Source Serif 4 available in document preferences, while the interface uses Inter and code uses JetBrains Mono; all three are bundled in `ui/fonts/` and fall back to system fonts. A command-window toggle switches the document between serif and sans. The outline tracks the section you are reading and supports arrow-key navigation.
 
-LaTeX and Mermaid use vendored files in `ui/vendor/` — no CDN or rendering service is used — and load on demand. Mermaid runs in a separate offline renderer with restricted native permissions; its SVG output is sanitized before display. Diagrams are re-rendered when the theme changes so their colors match Folio (including the live Omarchy palette). Mermaid diagrams that require external images are unsupported, even when remote document images are enabled; a source fallback explains the failure. Invalid Mermaid sources also show their source with an error note. KaTeX uses `throwOnError: false` and restrictive trust settings, and Mermaid uses its strict security level.
+LaTeX and Mermaid use vendored files in `ui/vendor/` — no CDN or rendering service is used — and load on demand. Mermaid runs in a separate offline renderer with restricted native permissions; its SVG output is sanitized before display. Diagrams are re-rendered when the theme changes so their colors match Spelt (including the live Omarchy palette). Mermaid diagrams that require external images are unsupported, even when remote document images are enabled; a source fallback explains the failure. Invalid Mermaid sources also show their source with an error note. KaTeX uses `throwOnError: false` and restrictive trust settings, and Mermaid uses its strict security level.
 
 Markdown images in the document's directory or its descendants are loaded locally, using relative or absolute paths (including PNG, JPEG, GIF, WebP, and SVG). Images outside that directory are not embedded automatically. Local images are limited to 10 MB each. Pasting a screenshot or dropping an image file into a document saves it beside the Markdown file as `image.png` (or the next free `image-2.png`, `image-3.png`, and so on) and inserts a Markdown image link. Dropping an image while reading opens Edit for the insertion; unsaved documents, read-only documents, and images over 10 MB are rejected with a message. Documents must be UTF-8 and are currently limited to 20 MB. Uniform CRLF endings and a UTF-8 BOM are preserved on save. Existing files keep their permissions; newly created files follow the process umask rather than being forced to owner-only.
 
 Preview work is bounded independently of file size: 200,000 lines and AST nodes,
 128 levels of blockquote nesting, 256 levels of list nesting, 64 MiB of generated HTML, 200 image occurrences,
 and 32 MiB of embedded image data URLs, counting repeated references. Local image
-reads are bounded and cached per render. If preview limits are exceeded, Folio
+reads are bounded and cached per render. If preview limits are exceeded, Spelt
 shows a diagnostic instead of truncating the document. Source provides the full
 Markdown so writable documents can still be changed and saved. Structural checks are conservative
 for unusual indentation. Mermaid has a separate 256 KiB source and 8 MiB SVG limit.
@@ -100,13 +106,13 @@ Folder and built-in picker listings may be incomplete when enumeration limits
 are reached; a notice identifies limited results rather than implying all
 matching files were found. These limits do not control the OS-native picker.
 
-Saves write a temporary sibling file and rename it atomically. Content fingerprints detect external changes before saving; the app can compare the two versions, save a separate copy, reload, or overwrite. It also shows a disk-change banner while the document is open. Folio keeps documents in reorderable tabs. Tabs shrink before overflowing; chevrons scroll the strip and All documents searches open tabs. Middle-click closes a tab. Right-click or Shift+F10 opens tab actions, including Open beside; dragging a tab into the right half of the document opens a reading companion. When both panes show the same document, **Sync scroll** makes the reading companion follow the main pane; different documents scroll independently. Opening a folder shows a collapsible file tree; unreadable entries are skipped and reported, and very large trees are capped at 5,000 entries and 12 levels. Click a folder to expand it, select a Markdown file to open it, and use the close button or Ctrl+B to hide or show the tree without closing the document. Drag the tree's edge to resize it.
+Saves write a temporary sibling file and rename it atomically. Content fingerprints detect external changes before saving; the app can compare the two versions, save a separate copy, reload, or overwrite. It also shows a disk-change banner while the document is open. Spelt keeps documents in reorderable tabs. Tabs shrink before overflowing; chevrons scroll the strip and All documents searches open tabs. Middle-click closes a tab. Right-click or Shift+F10 opens tab actions, including Open beside; dragging a tab into the right half of the document opens a reading companion. When both panes show the same document, **Sync scroll** makes the reading companion follow the main pane; different documents scroll independently. Opening a folder shows a collapsible file tree; unreadable entries are skipped and reported, and very large trees are capped at 5,000 entries and 12 levels. Click a folder to expand it, select a Markdown file to open it, and use the close button or Ctrl+B to hide or show the tree without closing the document. Drag the tree's edge to resize it.
 
 The application menu bar contains **File, Edit, View, Go, Help**. The document row below it shows tabs, mode, preferences, save state and additional document actions. The full path is available in the tab tooltip and through Copy document path. Use the mode button to choose **Read**, **Edit**, or **Source**, or change the document’s edit protection. Documents open in **Edit** without automatically placing a text caret; click the document to begin editing. The opening mode is independent of the previous document’s mode or read-only toggle. Uncheck **Open documents in Edit mode** in **Settings → Workspace** to open in **Read** instead. **Edit** enables the existing formatted Markdown editor; **Source** edits the exact raw Markdown in the same buffer and undo history. New blank documents start in **Edit** with the empty outline collapsed; headings restore the outline when that dock is enabled. Selecting prose in Edit shows Bold, Italic, Link and Inline code actions. Code blocks offer Copy on hover or focus; Tab from a focused code block reaches Copy. The status bar shows reading progress for long documents. Switching modes preserves unsaved changes and does not rewrite the file. Untouched rich-editor blocks keep their original source text, while edited blocks serialize canonically.
 
 **Open as read-only** protects the document independently of its presentation. Filesystem permissions appear separately and prevent entering **Edit**; **Source** remains inspectable, and Save as can create a writable copy. Selection, copying, heading navigation, exact source snapshots and explicitly loading images remain available. Documents above the rich-editor complexity threshold open with the complete Markdown in Source, with editing available when permissions allow.
 
-**Settings → Appearance** controls the theme, typography, content width, and Markdown rendering. These preferences apply across documents. **Settings → Workspace** controls autosave, session restore, default editing mode, and the file picker. Each section can be reset independently. The three-dot menu provides path copying, reveal, rename, duplicate, PDF printing, HTML export and close. PDF export uses the operating system print dialog's PDF destination. HTML export uses Folio's sanitized native renderer and produces a self-contained file: the selected theme and bundled fonts are embedded, local images become data URLs, remote images stay blocked, and math and Mermaid render as they do in the preview. A failed render leaves readable source text, and the export needs no scripts or network access to view.
+**Settings → Appearance** controls the theme, typography, content width, and Markdown rendering. These preferences apply across documents. **Settings → Workspace** controls autosave, session restore, default editing mode, and the file picker. Each section can be reset independently. The three-dot menu provides path copying, reveal, rename, duplicate, PDF printing, HTML export and close. PDF export uses the operating system print dialog's PDF destination. HTML export uses Spelt's sanitized native renderer and produces a self-contained file: the selected theme and bundled fonts are embedded, local images become data URLs, remote images stay blocked, and math and Mermaid render as they do in the preview. A failed render leaves readable source text, and the export needs no scripts or network access to view.
 
 The dock provides Search, Outline and Files. With a folder open, Search occupies its own sidebar in place of Files or Outline and searches both files on disk and unsaved edits in open tabs within the folder. Results are grouped by file, show matching lines and line numbers, and open the selected match in the document. Document Find offers case-sensitive, whole-word and regular-expression matching. Folder search supports path filters in the search field, for example `report in:docs/* -in:archive/*`. Use quotes around paths with spaces, as in `in:"my notes/*"`; repeat filters or separate patterns with commas. Filters apply before the matching-line and file-read budgets. Ctrl+F always searches only the current document; Ctrl+Shift+F opens folder search, falling back to document Find when no folder is open. Folder content search is bounded to 100 matching lines, 2 MiB per file and 16 MiB read per query, and reports limited results. The command window retains theme selection, remote-image controls, picker choice, reading fonts, text zoom and other existing commands. Remote images never load on hover or focus. Obsidian plugins, PlantUML, and diagram languages besides Mermaid are not implemented.
 
@@ -117,13 +123,13 @@ cargo build --release
 ./scripts/install-local.sh
 ```
 
-The script installs under your user directory and registers Folio as an available Markdown application. It does not change the default app automatically. You can select Folio using the file manager's **Open With** menu, launch it from your app menu, or run `~/.local/bin/folio [FILE]`.
+The script installs under your user directory and registers Spelt as an available Markdown application. It does not change the default app automatically. You can select Spelt using the file manager's **Open With** menu, launch it from your app menu, or run `~/.local/bin/spelt [FILE]`.
 
 ## Download a release
 
-Linux releases are published on [GitHub Releases](https://github.com/Ray726-I/folio/releases) as an AppImage and a Debian package. The AppImage is convenient for a portable user install. The Debian package integrates with the system package manager.
+Linux releases are published on [GitHub Releases](https://github.com/Ray726-I/spelt/releases) as an AppImage and a Debian package. The AppImage is convenient for a portable user install. The Debian package integrates with the system package manager.
 
-Both Linux packages use the system's GTK and WebKitGTK runtime, so the Linux prerequisites described above still apply. On Debian or Ubuntu, install the matching WebKitGTK 4.1 runtime before launching Folio. On Arch or Omarchy, install `webkit2gtk-4.1` from the distribution repositories. Windows and macOS installers are not currently published by the release workflow.
+Both Linux packages use the system's GTK and WebKitGTK runtime, so the Linux prerequisites described above still apply. On Debian or Ubuntu, install the matching WebKitGTK 4.1 runtime before launching Spelt. On Arch or Omarchy, install `webkit2gtk-4.1` from the distribution repositories. Windows and macOS installers are not currently published by the release workflow.
 
 To publish a new release, update the version in `Cargo.toml` and `tauri.conf.json`, commit the change, then push a matching tag:
 
@@ -214,7 +220,7 @@ The GitHub Actions workflow runs Rust formatting, tests, Clippy, and UI checks o
 
 ## License
 
-Folio is licensed under [MIT](LICENSE). Bundled preview libraries and fonts retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+Spelt is licensed under [MIT](LICENSE). Bundled preview libraries and fonts retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 
 For native Linux palette startup checks (system Python with PyGObject and GTK 3 /

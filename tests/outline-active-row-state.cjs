@@ -1,14 +1,8 @@
 const assert = require('node:assert/strict');
 const { openEditor } = require('./editor-browser.cjs');
 
-// The outline wash must be painted by one opaque leaf element per row, never
-// by the row's own background. The row background is painted around the label
-// control in separate chunks by WebKitGTK's damage-aware compositor, which let
-// the previous and current active washes stay visible side by side (the torn
-// highlight report). This test pins the structural contract: exactly one wash
-// per row, a leaf box spanning the row, opaque colours, single active row,
-// atomic moves, collapse/expand lifecycle, and untouched hover, focus,
-// keyboard, transition and scroll behavior.
+// The current-section indicator moves as a full-width shape, independent of
+// row and label backgrounds. Hover and keyboard focus remain separate.
 const source = [
   '# Handbook',
   '',
@@ -36,43 +30,45 @@ const source = [
   try {
     await page.waitForFunction(() => outlineEntries.length === 5, null, { timeout: 10000 });
     await page.evaluate(() => suppressOutlineFollow(3600000));
-    const rows = () => page.evaluate(() => {
-      const alpha = value => {
-        const rgba = /rgba?\([^)]*,\s*([\d.]+)\s*\)$/.exec(value);
-        if (rgba) return Number(rgba[1]);
-        const slash = /\/\s*([\d.]+)\s*\)$/.exec(value);
-        return slash ? Number(slash[1]) : 1;
+    const indicator = () => page.evaluate(() => {
+      const list = document.getElementById('outline-items');
+      const style = getComputedStyle(list, '::before');
+      const matrix = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform);
+      const row = list.querySelector('.outline-row.is-active:not([hidden]), .outline-row.is-active-ancestor');
+      const bounds = row?.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+      return {
+        background: style.backgroundColor,
+        coversRow: !!bounds && Math.abs(parseFloat(style.width) - bounds.width) < 1
+          && Math.abs(parseFloat(style.height) - bounds.height) < 1
+          && Math.abs(matrix.m41 + viewport.left + list.clientLeft - bounds.left) < 1
+          && Math.abs(matrix.m42 + viewport.top + list.clientTop - list.scrollTop - bounds.top) < 1,
       };
+    });
+    const rows = () => page.evaluate(() => {
       return [...document.querySelectorAll('.outline-row')].map(row => {
         const btn = row.querySelector('.outline-link');
         const washes = row.querySelectorAll(':scope > .outline-wash');
         const wash = washes[0];
-        const rr = row.getBoundingClientRect(), wr = wash?.getBoundingClientRect();
         return {
           text: btn.textContent.trim(),
           btn: btn.classList.contains('active'),
           row: row.classList.contains('is-active'),
-          washActive: wash?.classList.contains('is-active') ?? false,
           ancestorBtn: btn.classList.contains('active-ancestor'),
           ancestorRow: row.classList.contains('is-active-ancestor'),
-          washAncestor: wash?.classList.contains('is-active-ancestor') ?? false,
           current: btn.getAttribute('aria-current'),
           hidden: row.hidden,
           rowBg: getComputedStyle(row).backgroundColor,
           btnBg: getComputedStyle(btn).backgroundColor,
-          washes: washes.length,
-          washChildren: wash?.childElementCount ?? -1,
           washBg: wash ? getComputedStyle(wash).backgroundColor : null,
-          washAlpha: wash ? alpha(getComputedStyle(wash).backgroundColor) : -1,
-          washCoversRow: wr ? Math.abs(wr.left - rr.left) < .5 && Math.abs(wr.right - rr.right) < .5
-            && Math.abs(wr.top - rr.top) < .5 && Math.abs(wr.bottom - rr.bottom) < .5 : false,
         };
       });
     });
 
-    // Active state lands on button AND row synchronously; exactly one wash.
+    // Active state lands on button and row synchronously.
     await page.evaluate(() => setActiveOutline(2, { instant: true }));
     await page.waitForTimeout(60);
+    const active = await indicator();
+    assert.equal(active.coversRow, true, 'one movable indicator covers the whole active row');
     let state = await rows();
     assert.equal(state[2].btn, true, 'active button marked');
     assert.equal(state[2].current, 'location', 'aria-current preserved');
@@ -81,14 +77,9 @@ const source = [
     const TRANSPARENT = 'rgba(0, 0, 0, 0)';
     state.forEach(row => {
       assert.equal(row.rowBg, TRANSPARENT, 'rows never paint the wash themselves');
-      assert.equal(row.washes, 1, 'every row owns exactly one wash box');
-      assert.equal(row.washChildren, 0, 'the wash is a leaf so it damages as one rectangle');
-      assert.equal(row.washCoversRow, true, 'the wash spans the full row, never just the label');
-      assert.equal(row.washActive, row.row, 'the wash mirrors the active row state directly');
-      assert.equal(row.washAncestor, row.ancestorRow, 'the wash mirrors the ancestor row state directly');
+      assert.equal(row.washBg, TRANSPARENT, 'an unhovered row paints no independent wash');
     });
-    assert.notEqual(state[2].washBg, TRANSPARENT, 'active row carries the full-row wash');
-    assert.equal(state[2].washAlpha, 1, 'active wash is opaque: no semi-transparent layer repaint path');
+    assert.notEqual(active.background, TRANSPARENT, 'the shared indicator paints the active highlight');
     assert.equal(state[2].btnBg, TRANSPARENT, 'active label stays transparent: one unified wash, never doubled');
 
     // Moving active clears the previous row in the same paint (no double wash).
@@ -98,6 +89,7 @@ const source = [
     assert.deepEqual(state.map(r => r.row), [false, false, false, false, true], 'previous row state clears atomically');
     assert.equal(state[2].btn, false, 'previous button clears too');
     assert.equal(state[2].washBg, TRANSPARENT, 'previous wash clears');
+    assert.equal((await indicator()).coversRow, true, 'the same indicator moves to the new row');
 
     // Collapse lifecycle: hidden true position marks the visible parent row.
     await page.evaluate(() => { toggleOutlineEntry(outlineEntries[2]); });
@@ -107,15 +99,16 @@ const source = [
     assert.equal(state[3].hidden, true, 'child hides inside the collapsed parent');
     assert.equal(state[2].ancestorRow, true, 'collapsed parent row carries explicit ancestor state');
     assert.equal(state[2].ancestorBtn, true, 'ancestor button class preserved');
-    assert.equal(state[2].washAncestor, true, 'ancestor wash leaf carries the state directly');
-    assert.notEqual(state[2].washBg, TRANSPARENT, 'ancestor row keeps its faint wash');
-    assert.equal(state[2].washAlpha, 1, 'ancestor wash is opaque too');
+    const ancestor = await indicator();
+    assert.equal(ancestor.coversRow, true, 'the indicator moves to the visible ancestor');
+    assert.notEqual(ancestor.background, TRANSPARENT, 'the ancestor has a visible indicator');
+    assert.notEqual(ancestor.background, active.background, 'the ancestor uses the fainter wash');
     await page.evaluate(() => { toggleOutlineEntry(outlineEntries[2], true); });
     await page.waitForTimeout(60);
     state = await rows();
     assert.equal(state[2].ancestorRow, false, 'expanding clears ancestor row state');
-    assert.equal(state[2].washAncestor, false, 'expanding clears the wash leaf state');
     assert.equal(state[3].hidden, false, 'child visible again');
+    assert.equal((await indicator()).coversRow, true, 'the indicator returns to the expanded child');
 
     // Keyboard, focus, transitions and hover behavior are untouched.
     await page.evaluate(() => setActiveOutline(1, { instant: true }));
@@ -158,6 +151,6 @@ const source = [
     assert.equal(hover.hovered.washRight, hover.hovered.rowRight, 'the hover wash ends at the row edge');
 
     assert.deepEqual(session.errors, []);
-    console.log('PASS: outline washes are single opaque leaf boxes; state stays unified through moves, collapse and keyboard use.');
+    console.log('PASS: one full-row outline indicator follows the current row through moves and collapse; hover and focus stay separate.');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

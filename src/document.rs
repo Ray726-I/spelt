@@ -126,7 +126,7 @@ fn read_regular_bytes(file: fs::File) -> Result<(Vec<u8>, fs::Metadata), String>
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
-        return Err("This file exceeds Folio's current 20 MB document limit.".into());
+        return Err("This file exceeds Spelt's current 20 MB document limit.".into());
     }
     Ok((bytes, metadata))
 }
@@ -329,7 +329,7 @@ pub fn save_image_bytes(
         return Err("The pasted image is empty.".into());
     }
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err("The pasted image exceeds Folio's 10 MB image limit.".into());
+        return Err("The pasted image exceeds Spelt's 10 MB image limit.".into());
     }
     validate_image_bytes(extension, bytes)?;
     let (mut file, path) = create_image_file(directory, extension)?;
@@ -354,7 +354,7 @@ pub fn import_image(directory: &Path, source: &Path) -> Result<SavedImage, Strin
         return Err("The dropped image is empty.".into());
     }
     if metadata.len() > MAX_IMAGE_BYTES {
-        return Err("The dropped image exceeds Folio's 10 MB image limit.".into());
+        return Err("The dropped image exceeds Spelt's 10 MB image limit.".into());
     }
     let extension = source
         .extension()
@@ -383,7 +383,7 @@ pub fn import_image(directory: &Path, source: &Path) -> Result<SavedImage, Strin
     if copied > MAX_IMAGE_BYTES {
         drop(output);
         let _ = fs::remove_file(&path);
-        return Err("The dropped image exceeds Folio's 10 MB image limit.".into());
+        return Err("The dropped image exceeds Spelt's 10 MB image limit.".into());
     }
     Ok(saved_image(path))
 }
@@ -443,7 +443,7 @@ pub fn save_to_destination(
     encoding: Option<(bool, bool)>,
 ) -> Result<OpenDocument, SaveError> {
     if text.len() as u64 > MAX_DOCUMENT_BYTES {
-        return Err("This document exceeds Folio's current 20 MB limit.".into());
+        return Err("This document exceeds Spelt's current 20 MB limit.".into());
     }
     let baseline = previous.filter(|document| !force && document.path == destination);
     let (bom, crlf) = previous

@@ -1,7 +1,7 @@
 # Engineering notes
 
-Durable notes for future work on Folio. Unlike the historical plans under
-`docs/superpowers/`, this file describes the architecture and constraints that
+Durable notes for future work on Spelt (formerly Folio). Unlike the historical plans under
+`docs/superpowers/` (which keep the original Folio name), this file describes the architecture and constraints that
 should outlive any one feature pass. Current performance numbers live in
 [performance-results.md](performance-results.md); still-open work lives in
 [ROADMAP.md](ROADMAP.md).

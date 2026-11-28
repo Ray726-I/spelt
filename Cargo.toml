@@ -1,5 +1,5 @@
 [package]
-name = "folio"
+name = "spelt"
 version = "0.1.0"
 description = "A quiet, file-focused Markdown reader and editor"
 edition = "2021"

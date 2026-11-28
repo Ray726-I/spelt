@@ -28,7 +28,7 @@ function syncOpenAffordance() {
   }
   const pickerOption = $('picker-toggle');
   if (pickerOption) {
-    const pickerLabel = native ? 'Use Folio file picker' : 'Use system file picker';
+    const pickerLabel = native ? 'Use Spelt file picker' : 'Use system file picker';
     pickerOption.querySelector('.menu-text').textContent = pickerLabel;
     pickerOption.setAttribute('aria-label', pickerLabel);
   }
@@ -37,7 +37,7 @@ function setFilePicker(next) {
   const value = next === 'native' ? 'native' : 'folio';
   preferences.set('filePicker', value);
   syncOpenAffordance();
-  status(value === 'native' ? 'System file picker enabled' : 'Folio file picker enabled');
+  status(value === 'native' ? 'System file picker enabled' : 'Spelt file picker enabled');
 }
 function toggleFilePicker() { setFilePicker(filePicker() === 'native' ? 'folio' : 'native'); }
 let nativePickActive = false;
@@ -91,7 +91,7 @@ function updateTitle() {
   if (key === renderedTitleKey) return;
   renderedTitleKey = key;
   syncDocumentMode();
-  $('document-name').textContent = name || 'Folio';
+  $('document-name').textContent = name || 'Spelt';
   const emblem = document.querySelector('.document-emblem');
   const kind = owner.active ? fileIconName(owner.path || owner.name) : 'folder';
   emblem?.querySelector('use')?.setAttribute('href', `#i-${kind}`);
@@ -119,7 +119,7 @@ function updateTitle() {
   saveButton.setAttribute('aria-label', compactSaveLabel);
   saveStateElement.setAttribute('aria-label', state.state === 'error' && ownerStatus?.error ? `Save failed: ${ownerStatus.error}` : `Save state: ${accessibleText || 'no document'}`);
   clearTimeout(titleTimer);
-  titleTimer = setTimeout(() => sendTitle(name || 'Folio', (owner.content !== owner.saved)), 120);
+  titleTimer = setTimeout(() => sendTitle(name || 'Spelt', (owner.content !== owner.saved)), 120);
 }
 function countWords(text) {
   let words = 0, inWord = false;
@@ -530,6 +530,10 @@ async function openPath(path, confirmed = false, view = null) {
   const wasLocked = transitionLocked;
   try {
     rememberDocument();
+    if (confirmed) {
+      const reloading = [...documents.values()].find(doc => samePath(doc.path, path));
+      if (reloading) documentSessions.cancelAutoSave(reloading);
+    }
     setTransitionLocked(true);
     const document = await invoke('open_document', { path, reuseExisting: !confirmed });
     if (!document || typeof document !== 'object' || typeof document.content !== 'string' || typeof document.path !== 'string') throw new Error('The document could not be opened.');
@@ -867,7 +871,8 @@ async function restoreStartupWorkspace(layout, launchPaths) {
   }
 }
 async function save(saveAs = false, force = false, owner = current, automatic = false) {
-  if (!owner.active || owner.closing) return false;
+  if (!documentSessions.isLive(owner)) return false;
+  const sessionGeneration = documentSessions.generationOf(owner);
   if (!saveAs && ((owner === current ? documentReadOnly : owner.view?.readOnly) || owner.writable === false)) { toast('This document is read-only. Use Save as to create a writable copy.'); return false; }
   if (owner === current) {
     finishEditorComposition();
@@ -878,6 +883,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
   if (owner === current && !automatic) status('Saving…'); setSaveStatus('saving');
   try {
     const saved = await invoke('save_document', { documentId: owner.documentId, content: snapshot, saveAs, force });
+    if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     if (!saved || typeof saved !== 'object' || typeof saved.path !== 'string') { setSaveStatus(null); if (owner === current) status(''); return false; }
     const pathChanged = saved.path !== previousPath;
     if (saved.lineEnding) {
@@ -914,6 +920,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     if (pathChanged) await renderPreview();
     return true;
   } catch (error) {
+    if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     status('');
     const failure = commandError(error);
     if (automatic) { owner.autoSavePaused = failure.code === 'file_changed'; setSaveStatus({error:failure.message}); if (owner.autoSavePaused) status('Automatic saving paused: file changed on disk. Save to review.'); return false; }
@@ -930,17 +937,21 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
       { label: 'Overwrite', value: 'overwrite', style: 'destructive' }
     ];
     let choice = await ask(title, message, [choices[0], { label: 'Compare versions…', value: 'compare' }, ...choices.slice(1)]);
+    if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     if (choice === 'compare') {
       let onDisk;
       try { onDisk = await invoke('document_disk_version', { documentId: owner.documentId }); }
       catch (error) {
+        if (!documentSessions.isLive(owner, sessionGeneration)) return false;
         choice = await ask(title, `${message} The disk version could not be read. ${errorMessage(error)}`, choices);
       }
+      if (!documentSessions.isLive(owner, sessionGeneration)) return false;
       if (typeof onDisk === 'string') {
         choice = await ask('Compare versions', message, choices, null, [
           ['Your edits', owner.content], ['On disk', onDisk]
         ]);
       }
+      if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     }
     if (choice === 'copy') {
       const path = await invoke('duplicate_document', { documentId: owner.documentId, content: owner.content });
@@ -952,16 +963,11 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     return false;
   }
 }
-const documentSaves = new Map();
 function requestSave(saveAs = false) {
   if (transitionLocked) return Promise.resolve(false);
   const owner = focusedDocument();
   if (!owner.documentId) return enqueue(() => save(saveAs, false, owner));
-  const previous = documentSaves.get(owner.documentId);
-  const operation = previous ? previous.catch(() => {}).then(() => save(saveAs, false, owner)) : save(saveAs, false, owner);
-  documentSaves.set(owner.documentId, operation);
-  operation.catch(toast).finally(() => { if (documentSaves.get(owner.documentId) === operation) documentSaves.delete(owner.documentId); });
-  return operation;
+  return documentSessions.enqueueSave(owner, () => save(saveAs, false, owner), { onError: toast });
 }
 function newDocument(sample = false) {
   return enqueue(async () => {
@@ -1031,10 +1037,10 @@ function allCommands() {
     );
   }
   commands.push(
-    { label: 'Folio Lab…', icon: 'theme', detail: 'Explore optional extras', action: openLab },
+    { label: 'Spelt Lab…', icon: 'theme', detail: 'Explore optional extras', action: openLab },
     { label: 'Inspect app state…', icon: 'view', detail: 'State machines, transitions and violations', action: () => FolioState.openInspector() },
     { label: 'Change theme…', icon: 'theme', detail: 'Choose a color theme', scope: 'themes' },
-    { label: filePicker() === 'native' ? 'Use Folio file picker' : 'Use system file picker', icon: 'open', detail: filePicker() === 'native' ? 'Folio dialog with folders and typed paths' : 'System dialog for files and folders', action: toggleFilePicker },
+    { label: filePicker() === 'native' ? 'Use Spelt file picker' : 'Use system file picker', icon: 'open', detail: filePicker() === 'native' ? 'Spelt dialog with folders and typed paths' : 'System dialog for files and folders', action: toggleFilePicker },
     { label: 'Try a sample document', icon: 'file', action: () => newDocument(true) },
     { label: 'Clear recent files', icon: 'close', action: () => { preferences.set('recent', []); renderRecent(); toast('Recent files cleared'); } }
   );
@@ -1077,7 +1083,7 @@ function allCommands() {
     { label: 'Keyboard shortcuts', icon: 'view', action: () => showHelp(true) },
     { label: 'Documentation', icon: 'file', action: () => runAppAction('documentation') },
     { label: 'Report an issue', icon: 'open', action: () => runAppAction('issue') },
-    { label: 'About Folio', icon: 'read', action: () => showHelp() }
+    { label: 'About Spelt', icon: 'read', action: () => showHelp() }
   );
   return commands;
 }
@@ -1644,7 +1650,17 @@ $('save').onclick = () => requestSave();
 $('outline-close').onclick = () => { setOutline(false); document.querySelector('[data-dock-tab="outline"]')?.focus(); };
 $('width-toggle').onclick = toggleDocumentWidth;
 $('zoom-in').onclick = () => zoomWindow(.1); $('zoom-out').onclick = () => zoomWindow(-.1); $('zoom-reset').onclick = () => zoomWindow(0, true);
-$('reload').onclick = () => { const owner = current; return enqueue(async () => { if (owner !== current || !owner.path || !(await allowDiscard())) return false; return openPath(owner.path, true); }); }; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); (documentMode === 'source' ? $('document-source') : $('reader-scroll')).focus({ preventScroll: true }); };
+$('reload').onclick = () => {
+  const owner = current;
+  return enqueue(async () => {
+    if (owner !== current || !owner.path) return false;
+    documentSessions.cancelAutoSave(owner);
+    await documentSessions.waitForSave(owner);
+    if (owner !== current || !owner.path) return false;
+    if (!(await allowDiscard())) { scheduleAutomaticSave(owner); return false; }
+    return openPath(owner.path, true);
+  });
+}; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); (documentMode === 'source' ? $('document-source') : $('reader-scroll')).focus({ preventScroll: true }); };
 $('find-input').oninput = updateFind; $('find-next').onclick = () => nextFind(1); $('find-previous').onclick = () => nextFind(-1); $('find-close').onclick = closeFind;
 $('find-input').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); nextFind(event.shiftKey ? -1 : 1); } };
 function followHeadingLink(fragment) {
@@ -1786,7 +1802,7 @@ async function saveClipboardImage(payload, selection) {
   const documentPath = owner.path, content = owner.content;
   const data = payload.file ? await readFileBase64(payload.file) : payload.data;
   const size = payload.file ? payload.file.size : payload.size;
-  if (size > MAX_PASTED_IMAGE_BYTES) throw new Error("The pasted image exceeds Folio's 10 MB image limit.");
+  if (size > MAX_PASTED_IMAGE_BYTES) throw new Error("The pasted image exceeds Spelt's 10 MB image limit.");
   const saved = await invoke('save_pasted_image', { documentId: owner.documentId, data, mime: payload.mime });
   return finishImageInsertion(saved, owner, documentPath, content, selection);
 }
@@ -1981,7 +1997,7 @@ async function requestClose(event) {
 
 const SAMPLE = `# A quiet place for your words
 
-Folio opens **individual Markdown files**. Read comfortably, edit directly, and save right back to disk. Use the document dropdown to choose **Read**, **Edit**, or **Source**. Turn on **Open as read-only** to protect the file in every mode.
+Spelt opens **individual Markdown files**. Read comfortably, edit directly, and save right back to disk. Use the document dropdown to choose **Read**, **Edit**, or **Source**. Turn on **Open as read-only** to protect the file in every mode.
 
 ## Make yourself at home
 
@@ -2009,7 +2025,7 @@ Use the dock to search, browse headings and open files. Press **Ctrl+Shift+P** f
 
 \`\`\`rust
 fn main() {
-    let message = "Hello, Folio!";
+    let message = "Hello, Spelt!";
     println!("{message}");
 }
 \`\`\`
@@ -2037,7 +2053,7 @@ async function start() {
   zoomText(0); zoomWindow(0); renderRecent(); setDocumentWidth(wideLayout, false);
   syncOpenAffordance();
   applyTheme(selectedTheme, false); applyReadingFont(readingFont, false);
-  if (!window.__TAURI__) { toast('Open Folio from your app menu to enable file access.'); return; }
+  if (!window.__TAURI__) { toast('Open Spelt from your app menu to enable file access.'); return; }
   await Promise.all([
     listen('request-close', requestClose),
     listen('quit-sequence-cancelled', event => cancelQuitClose(event.payload?.quitToken)),

@@ -377,14 +377,14 @@ class X11:
             if attrs.width < 300 or attrs.height < 200:
                 continue
             title = self.window_title(window)
-            if "Folio" not in title:
+            if "Spelt" not in title:
                 continue
             owner = self.window_pid(window)
             if owner == pid:
                 matches.append(window)
             elif owner is None and isolated:
                 # Only the isolated runner may fall back to a title match; this
-                # keeps the script away from a user's existing Folio windows.
+                # keeps the script away from a user's existing Spelt windows.
                 matches.append(window)
         return matches
 
@@ -667,7 +667,7 @@ class Smoke:
         self.log(f"typed roundtrip exact: {show_bytes('bytes', final)}")
 
     def report(self) -> None:
-        print("PASS: native XTest keyboard drove real Folio/WebKit")
+        print("PASS: native XTest keyboard drove real Spelt/WebKit")
         print(f"  window title: {self.title()!r}")
         print(f"  _NET_WM_PID: {self.owner_pid}")
         print(f"  scratch: {self.scratch}")
@@ -696,8 +696,8 @@ def main() -> int:
     parser.add_argument(
         "--binary",
         type=Path,
-        default=repo_root / "target" / "debug" / "folio",
-        help="Folio debug binary (default: target/debug/folio)",
+        default=repo_root / "target" / "debug" / "spelt",
+        help="Spelt debug binary (default: target/debug/spelt)",
     )
     parser.add_argument(
         "--scratch-dir",
@@ -735,7 +735,7 @@ def main() -> int:
 
     binary = args.binary.expanduser().resolve()
     if not binary.is_file():
-        print(f"FAIL: Folio binary not found: {binary}", file=sys.stderr)
+        print(f"FAIL: Spelt binary not found: {binary}", file=sys.stderr)
         return 2
 
     owns_scratch_dir = args.scratch_dir is None
@@ -786,7 +786,7 @@ def main() -> int:
             wait_for(
                 find_window,
                 args.startup_timeout,
-                "Folio X11 window for the launched PID",
+                "Spelt X11 window for the launched PID",
                 process,
             )
         )
@@ -794,7 +794,7 @@ def main() -> int:
         # Wait until the app has finished opening the disposable document.
         wait_for(
             lambda: scratch.name in x11.window_title(window)
-            and "Folio" in x11.window_title(window),
+            and "Spelt" in x11.window_title(window),
             args.startup_timeout,
             "document title after startup",
             process,

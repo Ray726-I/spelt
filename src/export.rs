@@ -285,7 +285,7 @@ fn build_document(body: &str, has_math: bool, theme: &ExportTheme) -> Result<Str
         css.push_str(&KATEX_CSS);
     }
     let output = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"{EXPORT_CSP}\"><meta name=\"color-scheme\" content=\"dark light\"><title>Folio document</title><style>{css}</style></head><body><main class=\"markdown\">{ALERT_SPRITE}{body}</main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"{EXPORT_CSP}\"><meta name=\"color-scheme\" content=\"dark light\"><title>Spelt document</title><style>{css}</style></head><body><main class=\"markdown\">{ALERT_SPRITE}{body}</main></body></html>"
     );
     Ok(output)
 }

@@ -1231,7 +1231,7 @@ pub fn build_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
         RENDERER_LABEL,
         WebviewUrl::App("mermaid-renderer.html".into()),
     )
-    .title("Folio diagram renderer")
+    .title("Spelt diagram renderer")
     .inner_size(1.0, 1.0)
     .visible(false)
     .focused(false)

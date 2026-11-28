@@ -3,7 +3,6 @@
 let companionDocument = null, companionFollows = false, focusedPane = 'main', companionTimer = 0, companionGeneration = 0;
 let paneComposing = false, workspaceWindowLabel = 'main', companionAbort = null, companionMaxTimer = 0;
 let companionSyncFrame = 0, companionSyncPositions = [], companionSyncLineStarts = [], companionSyncContent = null;
-const autoSaveTimers = new Map();
 function focusedDocument() { return focusedPane === 'companion' && companionDocument ? companionDocument : current; }
 function focusPane(pane) {
   focusedPane = pane; $('document-view').dataset.focusedPane = pane;
@@ -50,6 +49,7 @@ function refreshCompanionOutline() {
   const liveKeys = new Set(companionOutlineEntries.map(entry => entry.key));
   companionOutlineCollapsed = new Set([...companionOutlineCollapsed].filter(key => liveKeys.has(key)));
   list.replaceChildren(renderOutlineRows(companionOutlineEntries, toggleCompanionOutlineEntry, 'companion-outline-row-'));
+  syncOutlineIndicator();
   applyOutlineRowVisibility(companionOutlineEntries, companionOutlineCollapsed);
   $('outline-count').textContent = `${headings.length} ${headings.length === 1 ? 'heading' : 'headings'}`;
   if (focused) {
@@ -173,28 +173,40 @@ async function renderReadingCompanion() {
   scheduleCompanionSync();
 }
 function scheduleAutomaticSave(doc) {
-  clearTimeout(autoSaveTimers.get(doc.documentId)); autoSaveTimers.delete(doc.documentId);
-  if (!preferences.get('autoSaveFiles', false) || !doc.documentId || !doc.path || doc.content === doc.saved || doc.autoSavePaused) return;
-  autoSaveTimers.set(doc.documentId,setTimeout(() => {
-    autoSaveTimers.delete(doc.documentId);
-    if (paneComposing || transitionLocked) { scheduleAutomaticSave(doc); return; }
-    if (!documents.has(doc.documentId) || doc.closing || doc.transferring || !doc.path || doc.writable === false || (doc === current ? documentReadOnly : doc.view?.readOnly) || doc.autoSavePaused || !preferences.get('autoSaveFiles',false)) return;
-    const previous = documentSaves.get(doc.documentId);
-    const operation = (previous || Promise.resolve()).catch(() => {}).then(() => { if (transitionLocked || paneComposing || doc.closing || doc.transferring || !documents.has(doc.documentId) || doc.autoSavePaused || doc.writable === false || (doc === current ? documentReadOnly : doc.view?.readOnly) || !preferences.get('autoSaveFiles',false)) return false; return save(false,false,doc,true); });
-    documentSaves.set(doc.documentId, operation);
-    operation.catch(() => {}).finally(() => { if (documentSaves.get(doc.documentId) === operation) documentSaves.delete(doc.documentId); });
-  },1000));
+  if (!doc?.documentId) return;
+  const isReadOnly = target => target === current ? documentReadOnly : target.view?.readOnly;
+  documentSessions.scheduleAutoSave(doc, {
+    delay: 1000,
+    canSchedule: target => Boolean(
+      preferences.get('autoSaveFiles', false) &&
+      target.path &&
+      target.content !== target.saved &&
+      !target.autoSavePaused
+    ),
+    canRun: target => {
+      if (paneComposing || transitionLocked) return 'defer';
+      if (
+        !target.path ||
+        target.writable === false ||
+        isReadOnly(target) ||
+        target.autoSavePaused ||
+        !preferences.get('autoSaveFiles', false)
+      ) return false;
+      return true;
+    },
+    runSave: target => save(false, false, target, true)
+  });
 }
 async function moveDocumentToNewWindow(doc = focusedDocument()) {
   if (!doc.documentId || transitionLocked) return false;
   if (doc === current) rememberDocument();
   const wasLocked = transitionLocked;
   try {
-    doc.transferring = true; setTransitionLocked(true); clearTimeout(autoSaveTimers.get(doc.documentId)); autoSaveTimers.delete(doc.documentId);
-    await documentSaves.get(doc.documentId); await recoveryWriter.flush(doc);
-    const session = JSON.parse(JSON.stringify(doc)); delete session.transferring; delete session.closing;
+    doc.transferring = true; setTransitionLocked(true); documentSessions.cancelAutoSave(doc);
+    await documentSessions.waitForSave(doc); await recoveryWriter.flush(doc);
+    const session = JSON.parse(JSON.stringify(doc)); delete session.transferring; delete session.closing; delete session.superseded;
     await invoke('new_window',{documentId:doc.documentId,session});
-    recoveryWriter.transferred(doc); documents.delete(doc.documentId);
+    recoveryWriter.transferred(doc); documentSessions.remove(doc);
     if (companionDocument === doc) closeReadingCompanion();
     if (doc === current) {
       const next = [...documents.values()].at(-1);

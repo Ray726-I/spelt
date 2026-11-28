@@ -1143,36 +1143,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "folio"
-version = "0.1.0"
-dependencies = [
- "ammonia",
- "base64 0.22.1",
- "chrono",
- "comrak",
- "cssparser 0.38.0",
- "gtk",
- "html5ever 0.40.1",
- "libc",
- "percent-encoding",
- "roxmltree",
- "rustix",
- "same-file",
- "serde",
- "serde_json",
- "sha2",
- "syntect",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tempfile",
- "toml 0.8.2",
- "trash",
-]
-
-[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3538,6 +3508,36 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "spelt"
+version = "0.1.0"
+dependencies = [
+ "ammonia",
+ "base64 0.22.1",
+ "chrono",
+ "comrak",
+ "cssparser 0.38.0",
+ "gtk",
+ "html5ever 0.40.1",
+ "libc",
+ "percent-encoding",
+ "roxmltree",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syntect",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "toml 0.8.2",
+ "trash",
 ]
 
 [[package]]

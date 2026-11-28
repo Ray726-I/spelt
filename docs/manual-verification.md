@@ -9,12 +9,12 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
 
 1. Run `cargo fmt --all -- --check`, `cargo test --locked`, and
    `cargo clippy --locked --all-targets -- -D warnings`.
-2. Run `cargo build --locked --release` and launch `./target/release/folio`.
+2. Run `cargo build --locked --release` and launch `./target/release/spelt`.
 3. Confirm the window opens at 1120×800, is resizable down to 600×440, and has
    normal decorations.
 4. Open the webview inspector and confirm there are no CSP violations or console
    errors on startup, and that no requests are made before a document is opened.
-5. With session restore enabled and one file left open, quit Folio and open a
+5. With session restore enabled and one file left open, quit Spelt and open a
    different file from the operating system. Confirm the requested file stays
    selected while the previous tab loads.
 
@@ -35,8 +35,8 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
    and the document does not jump.
 7. Ctrl/Command-click a `#heading` link and confirm it scrolls.
 8. Left-click an `https://` link; confirm it opens in the default browser and the
-   Folio window stays on the document.
-9. Middle-click the same link and drag it toward the window; confirm Folio does
+   Spelt window stays on the document.
+9. Middle-click the same link and drag it toward the window; confirm Spelt does
    **not** navigate away. This verifies both the `auxclick`/`dragstart` guards and
    the `on_navigation` allowlist in `src/main.rs`.
 10. Try a relative link inside the document folder (opens), a `../` escape (error),
@@ -92,7 +92,7 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
 
 1. Run `./scripts/install-local.sh` and confirm the desktop entry appears under
    "Open With".
-2. Open a `.md` file from the file manager and confirm Folio opens it.
+2. Open a `.md` file from the file manager and confirm Spelt opens it.
 3. Launch a second instance with a file; confirm the existing window focuses and
    opens it.
 
@@ -100,7 +100,7 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
 
 1. Build the `.app` bundle and confirm the `md`/`markdown`/`mdown`/`mdtxt`
    associations appear in Finder's "Open With".
-2. Open a file from Finder while Folio is closed, then while it is running.
+2. Open a file from Finder while Spelt is closed, then while it is running.
    The first uses argv or the open event; the second must use
    `RunEvent::Opened` and reuse the existing window.
 3. Confirm Command-based shortcuts work and the window close button prompts to
@@ -130,7 +130,7 @@ changes to `src/main.rs`, `tauri.conf.json`, the CSP, or the UI modules.
    Appearance preference and a Workspace preference. Reset each section and
    confirm the other retains its values. Check keyboard focus and scrolling at
    600 × 440 and with enlarged UI text.
-6. Edit the same disposable file in Folio and another editor. Compare both
+6. Edit the same disposable file in Spelt and another editor. Compare both
    versions, save a separate copy, and verify both originals remain available.
 7. Repeat the editing and save workflow on the packaged build for each supported
    platform, with its native IME and keyboard conventions.
@@ -141,16 +141,16 @@ Run on Linux, Windows, and macOS using the actual native webview, not only the
 Chromium tests. Record OS/version, app commit, package type, result, and failures;
 an unchecked item is not evidence of platform support.
 
-1. From a fresh profile, verify Open uses Folio's picker. Switch to **Use system
+1. From a fresh profile, verify Open uses Spelt's picker. Switch to **Use system
    file picker**, restart, and check toolbar, welcome, keyboard, and palette Open.
 2. Use **Open folder…** with each preference. The system picker must be a folder
-   dialog; Folio's picker retains its combined file/folder behavior. Check all
+   dialog; Spelt's picker retains its combined file/folder behavior. Check all
    declared Markdown extensions, spaces, Unicode, and a missing initial folder.
 3. Cancel either picker while dirty: no save prompt or content/recents mutation.
    Select a destination while dirty, then Cancel the unsaved prompt: retain the
    original document. Cancel/error then retry must work; duplicate shortcuts must
    not open multiple native modals. Save/Save As must remain system dialogs.
-4. In Folio's picker, click then type a different path; confirm the typed path
+4. In Spelt's picker, click then type a different path; confirm the typed path
    opens. Type then click a row; confirm the row opens instead. Limited listings
    must explain that some entries are omitted, without claiming a complete sort.
 5. Open a document that exceeds the line/nesting/image preview budget. Verify a
@@ -186,7 +186,7 @@ D-Bus tooling, then run:
 cargo build --locked
 timeout 180s dbus-run-session -- xvfb-run -a env \
   GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-  FOLIO_NATIVE_PROBE=1 ./target/debug/folio
+  FOLIO_NATIVE_PROBE=1 ./target/debug/spelt
 ```
 
 The debug-only probe creates temporary fixtures and exits. Require exit status

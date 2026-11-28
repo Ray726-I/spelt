@@ -12,7 +12,7 @@ assert.match(menuSource, /"folio:quit"/, 'native Folio menu includes guarded Qui
 assert.match(menuSource, /app\.emit_to\(label,\s*"native-menu-action",\s*action\)/, 'Tauri dispatch targets only the selected window label, never broadcasts');
 assert.match(menuSource, /Submenu::with_id\(app,\s*(?:tauri::menu::)?WINDOW_SUBMENU_ID/, 'Window uses the Tauri/AppKit reserved role');
 assert.match(menuSource, /Submenu::with_id\(app,\s*(?:tauri::menu::)?HELP_SUBMENU_ID/, 'Help uses the Tauri/AppKit reserved role');
-assert.match(menuSource, /"picker-toggle"[\s\S]*?"Use Folio File Picker"[\s\S]*?"Use System File Picker"/, 'native File menu exposes both picker choices');
+assert.match(menuSource, /"picker-toggle"[\s\S]*?"Use Spelt File Picker"[\s\S]*?"Use System File Picker"/, 'native File menu exposes both picker choices');
 assert.doesNotMatch(menuSource, /"new-window",\s*"New Window",\s*Some\("Cmd\+Shift\+N"\)/, 'New Window does not claim the webview new-document shortcut');
 for (const role of ['cut', 'copy', 'paste', 'select-all']) {
   assert(menuSource.includes(`PredefinedMenuItem::${role.replace('-', '_')}`), `native menu has ${role} role`);

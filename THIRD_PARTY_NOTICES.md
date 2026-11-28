@@ -1,6 +1,6 @@
 # Third-party notices
 
-Folio's original source code is licensed under the [MIT License](LICENSE).
+Spelt's original source code is licensed under the [MIT License](LICENSE).
 Bundled dependencies retain their own copyright notices and licenses.
 
 | Component | Version | License | Included notices |

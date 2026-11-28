@@ -2,7 +2,7 @@
   {
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "main",
-    "description": "The main Folio webview. Application commands are granted one by one; the renderer webview receives none of them.",
+    "description": "The main Spelt webview. Application commands are granted one by one; the renderer webview receives none of them.",
     "webviews": ["main", "workspace-*"],
     "permissions": [
       "core:default",

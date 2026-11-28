@@ -622,7 +622,7 @@ function initializePreferencesPanel() {
 
 function showHelp(shortcuts = false) {
   if ($('help-dialog').open) return;
-  $('help-title').textContent = shortcuts ? 'Keyboard shortcuts' : 'About Folio';
+  $('help-title').textContent = shortcuts ? 'Keyboard shortcuts' : 'About Spelt';
   $('help-dialog').classList.toggle('shortcuts', shortcuts);
   const content = $('help-content'); content.replaceChildren();
   if (shortcuts) {
@@ -641,7 +641,7 @@ function showHelp(shortcuts = false) {
         : 'On macOS, use Command in place of Ctrl for most shortcuts. Tab switching uses Control+Tab / Control+Shift+Tab because Command+Tab switches apps. Command+H is macOS Hide, Command+W closes the window, and Command+Q quits the app. Use the in-window Edit and File menus for Find and replace, Close file and Quit. Escape exits focus mode.')
       : 'On macOS, use Command in place of Ctrl. Escape exits focus mode.';
     content.append(note);
-  } else { const p = document.createElement('p'); p.textContent = 'Folio 0.1.0 · A quiet place for Markdown. Read, edit and keep your files on your own disk. Built with Rust and Tauri. MIT licensed.'; content.append(p); }
+  } else { const p = document.createElement('p'); p.textContent = 'Spelt 0.1.0 · A quiet place for Markdown. Read, edit and keep your files on your own disk. Built with Rust and Tauri. MIT licensed.'; content.append(p); }
   $('help-dialog').showModal(); $('help-close').focus();
 }
 async function editClipboard(action) {
@@ -788,8 +788,8 @@ function runAppAction(action) {
     heading: () => { if (focusedPane === 'companion') focusPane('companion'); setOutline(true); $('outline-items').querySelector('button')?.focus(); },
     top: () => { const scroller = $(focusedPane === 'companion' ? 'companion-scroll' : documentMode === 'source' ? 'document-source' : 'reader-scroll'); scroller.scrollTop = 0; }, bottom: () => { const scroller = $(focusedPane === 'companion' ? 'companion-scroll' : documentMode === 'source' ? 'document-source' : 'reader-scroll'); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),
-    documentation: () => invoke('open_link', { url: 'https://github.com/Ray726-I/folio#readme' }),
-    issue: () => invoke('open_link', { url: 'https://github.com/Ray726-I/folio/issues' }),
+    documentation: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt#readme' }),
+    issue: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt/issues' }),
     'copy-path': () => navigator.clipboard.writeText(current.path).then(() => status('Document path copied')),
     reveal: () => invoke('reveal_document', { documentId: current.documentId }), rename: renameDocument,
     duplicate: () => { const entry = workspaceEntry(current.path); if (entry) return enqueue(() => performTreeOperation('duplicate', entry)); return enqueue(async () => { const path = await invoke('duplicate_document', { documentId: current.documentId, content: current.content }); if (path) status(`Duplicated to ${path}`); }); },

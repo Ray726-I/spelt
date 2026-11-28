@@ -138,9 +138,9 @@ async function runPalette(page, query) {
     await page.waitForFunction(() => localStorage.getItem('folio.filePicker') === JSON.stringify('native'));
     assert.equal(await page.locator('#app-status').textContent(), 'System file picker enabled', 'switching reports status');
     await runPalette(page, 'dialog');
-    assert.ok(await page.evaluate(() => [...document.querySelectorAll('#command-results .command-label')].some(el => el.textContent === 'Use Folio file picker')), 'toggle is findable via dialog detail text');
-    await page.locator('#command-search').fill('folio');
-    assert.ok(await page.evaluate(() => [...document.querySelectorAll('#command-results .command-label')].some(el => el.textContent === 'Use Folio file picker')), 'toggle is findable via folio picker text');
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('#command-results .command-label')].some(el => el.textContent === 'Use Spelt file picker')), 'toggle is findable via dialog detail text');
+    await page.locator('#command-search').fill('spelt');
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('#command-results .command-label')].some(el => el.textContent === 'Use Spelt file picker')), 'toggle is findable via spelt picker text');
     await page.keyboard.press('Escape');
     await page.evaluate(() => { if (document.getElementById('command-dialog').open) document.getElementById('command-dialog').close(); });
     assert.equal(await page.evaluate(() => filePicker()), 'native', 'preference persists as native');
@@ -291,7 +291,7 @@ async function runPalette(page, query) {
     assert.equal(await page.evaluate(() => window.nativeCalls.find(c => c.command === 'pick_open_target').args.start), notes, 'native pick starts from the active folder');
 
     // 10. Open folder… honors Folio mode via the existing chooser.
-    await runPalette(page, 'Use Folio file picker');
+    await runPalette(page, 'Use Spelt file picker');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => filePicker() === 'folio');
     await page.evaluate(() => { if (document.getElementById('command-dialog').open) document.getElementById('command-dialog').close(); window.nativeCalls = []; });

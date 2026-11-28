@@ -15,15 +15,9 @@ function renderOutlineRows(entries, onToggle, prefix = 'outline-row-') {
     entry.depth = stack.length;
     stack.push(index);
     const row = entry.row || document.createElement('div');
-    // Reconciled rows keep their active/context state alongside the reused
-    // button. Replacing className would erase the row wash while the active
-    // index stays unchanged, so the scroll spy has no new section to paint.
+    // Reconciled rows keep their active/context state alongside the reused button.
     row.classList.add('outline-row'); row.id = prefix + index;
-    // The hover/active wash is its own leaf box behind the row's controls.
-    // Painting it as the row's background made WebKitGTK repaint the area
-    // around the label control in two chunks, so a section change could leave
-    // the previous wash in the gutter and the new one under the label at the
-    // same time. A leaf box has a single damage rectangle.
+    // The hover wash covers the row without repainting the label background.
     if (!entry.wash) {
       const wash = document.createElement('span'); wash.className = 'outline-wash'; wash.setAttribute('aria-hidden', 'true');
       entry.wash = wash;
@@ -110,17 +104,13 @@ function applyOutlineVisibility() {
 
 function syncOutlineContext() {
   outlineContextEntry?.button.classList.remove('active-ancestor');
-  // Companion mirror of the paint() row state below: the ancestor wash lives
-  // on the row and on the wash leaf so it never depends on :has() matching.
   outlineContextEntry?.row?.classList.remove('is-active-ancestor');
-  outlineContextEntry?.wash?.classList.remove('is-active-ancestor');
   let index = outlineActiveIndex;
   while (index >= 0 && outlineEntries[index]?.row.hidden) index = outlineEntries[index].parent;
   outlineContextEntry = index >= 0 ? outlineEntries[index] : null;
   if (outlineContextEntry && index !== outlineActiveIndex) {
     outlineContextEntry.button.classList.add('active-ancestor');
     outlineContextEntry.row?.classList.add('is-active-ancestor');
-    outlineContextEntry.wash?.classList.add('is-active-ancestor');
   }
   const tabEntry = outlineContextEntry || outlineEntries.find(entry => !entry.row.hidden);
   if (outlineTabEntry !== tabEntry) {
@@ -128,8 +118,26 @@ function syncOutlineContext() {
     if (tabEntry) tabEntry.button.tabIndex = 0;
     outlineTabEntry = tabEntry;
   }
+  syncOutlineIndicator();
   return outlineContextEntry?.button;
 }
+
+function syncOutlineIndicator() {
+  const list = $('outline-items'), row = outlineContextEntry?.row;
+  if (row?.parentElement !== list || !list.clientWidth || !list.clientHeight) {
+    delete list.dataset.outlineIndicator;
+    return;
+  }
+  // One composited shape moves within the scroll content. The old and new
+  // rows never have to repaint independent pieces of the current highlight.
+  const bounds = row.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+  list.style.setProperty('--indicator-x', `${bounds.left - viewport.left - list.clientLeft + list.scrollLeft}px`);
+  list.style.setProperty('--indicator-y', `${bounds.top - viewport.top - list.clientTop + list.scrollTop}px`);
+  list.style.setProperty('--indicator-width', `${bounds.width}px`);
+  list.style.setProperty('--indicator-height', `${bounds.height}px`);
+  list.dataset.outlineIndicator = row.classList.contains('is-active-ancestor') ? 'ancestor' : 'active';
+}
+new ResizeObserver(syncOutlineIndicator).observe($('outline-items'));
 
 function focusOutlineEntry(entry) {
   if (!entry || entry.row.hidden) return;

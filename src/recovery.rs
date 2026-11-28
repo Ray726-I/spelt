@@ -48,6 +48,59 @@ impl Store {
             budget: 256 * 1024 * 1024,
         }
     }
+    pub fn migrate_from(&self, legacy_root: &Path) -> Result<(), String> {
+        if !legacy_root.is_dir()
+            || legacy_root == self.root
+            || same_file::is_same_file(legacy_root, &self.root).unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(legacy_root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((id, kind)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if self.path(id, "current").is_err() {
+                continue;
+            }
+            let priority = match kind {
+                "floor" => 0,
+                "previous" => 1,
+                k if k.starts_with("damaged-") => 2,
+                "current" => 3,
+                _ => continue,
+            };
+            entries.push((priority, name, path));
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        self.initialize()?;
+        for (_, name, src) in entries {
+            let dst = self.root.join(&name);
+            if dst.exists() {
+                continue;
+            }
+            if fs::rename(&src, &dst).is_err() {
+                let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+                self.atomic(&dst, &bytes)?;
+                let _ = fs::remove_file(&src);
+            }
+        }
+        #[cfg(unix)]
+        fs::File::open(&self.root)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir(legacy_root);
+        Ok(())
+    }
     fn path(&self, id: &str, kind: &str) -> Result<PathBuf, String> {
         if id.is_empty()
             || id.len() > 160
@@ -461,5 +514,49 @@ mod tests {
         large.content = "x".repeat(crate::document::MAX_DOCUMENT_BYTES as usize + 1);
         assert!(store.write(large).is_err());
         assert_eq!(store.list().unwrap()[0].revision, 1);
+    }
+    #[test]
+    fn migrates_legacy_recovery_drafts_floors_and_damaged_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_dir = dir.path().join("dev.folio.desktop").join("recovery-v1");
+        let current_dir = dir.path().join("dev.spelt.desktop").join("recovery-v1");
+
+        let mut legacy = Store::new(legacy_dir.clone());
+        legacy.write(record(1)).unwrap();
+        legacy.write(record(2)).unwrap();
+
+        let mut retired = record(1);
+        retired.document_id = "doc-retired".into();
+        legacy.write(retired).unwrap();
+        legacy.discard("doc-retired").unwrap();
+
+        std::fs::write(legacy_dir.join("doc-damaged.current"), "corrupt bytes").unwrap();
+
+        let mut migrated = Store::new(current_dir.clone());
+        migrated.migrate_from(&legacy_dir).unwrap();
+
+        let active = migrated.list().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].document_id, "doc-1");
+        assert_eq!(active[0].revision, 2);
+        assert_eq!(active[0].content, "draft 2");
+
+        // Retired floor must stay retired after migration.
+        assert!(migrated.restore("doc-retired").is_err());
+        let mut resurrect = record(9);
+        resurrect.document_id = "doc-retired".into();
+        assert!(migrated.write(resurrect).is_err());
+
+        // Damaged files are migrated and surfaced as warnings.
+        let warnings = migrated.warnings().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].document_id, "doc-damaged");
+
+        // Idempotent when called again and never overwrites newer Spelt files.
+        migrated.write(record(3)).unwrap();
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("doc-1.current"), "stale").unwrap();
+        migrated.migrate_from(&legacy_dir).unwrap();
+        assert_eq!(migrated.restore("doc-1").unwrap().content, "draft 3");
     }
 }

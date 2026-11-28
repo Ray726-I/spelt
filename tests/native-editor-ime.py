@@ -56,11 +56,11 @@ def wait_for_window(x11, pid: int, timeout: float = 20.0):
         if windows:
             return max(windows, key=lambda window: (x11.attributes(window).width if x11.attributes(window) else 0))
         time.sleep(0.2)
-    raise SystemExit("FAIL: the Folio window never appeared")
+    raise SystemExit("FAIL: the Spelt window never appeared")
 
 
 def main() -> int:
-    binary = REPO / "target" / "debug" / "folio"
+    binary = REPO / "target" / "debug" / "spelt"
     if not binary.exists():
         print(f"FAIL: {binary} is missing; run `cargo build` first", file=sys.stderr)
         return 2

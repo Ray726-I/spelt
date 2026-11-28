@@ -2976,8 +2976,24 @@ body.focus-mode .navigation-rail { display:none; }
 /* Outline: a deliberate type scale (root label, H1, H2, then regular depth)
    over level-compressed indentation, so structure scans without staircasing. */
 #outline-items {
-  padding-top:6px
+  padding-top:6px;
+  position:relative
 }
+
+#outline-items[data-outline-indicator]::before {
+  content:"";
+  position:absolute;
+  top:0;
+  left:0;
+  width:var(--indicator-width);
+  height:var(--indicator-height);
+  border-radius:5px;
+  background:var(--outline-active-wash);
+  pointer-events:none;
+  transform:translate3d(var(--indicator-x),var(--indicator-y),0);
+  will-change:transform
+}
+#outline-items[data-outline-indicator="ancestor"]::before { background:var(--outline-ancestor-wash); }
 
 .outline-link {
   position:relative;
@@ -3048,21 +3064,8 @@ body.focus-mode .navigation-rail { display:none; }
 .outline-disclosure>.icon { width:12px; height:12px; transition:transform .12s ease; }
 .outline-disclosure[aria-expanded="true"]>.icon { transform:rotate(90deg); }
 .outline-disclosure:hover { background:var(--hover); color:var(--fg); }
-/* The hover and active washes are a dedicated leaf box behind the row's
-   controls, never the row's own background. WebKitGTK's damage-aware
-   compositor has repainted a row background around the label control in
-   separate chunks, leaving the previous and current active washes visible
-   side by side (a torn highlight) even without any scrolling. A leaf box with
-   no descendants damages as one rectangle, so switching rows swaps the wash
-   atomically; opaque colours keep it out of the semi-transparent layer path.
-   The active wash is declared last so hovering the active row keeps it. */
 .outline-wash { position:absolute; inset:0; border-radius:5px; pointer-events:none; }
-.outline-row:hover .outline-wash { background:var(--outline-hover-wash); }
-/* State lands on the wash itself: a direct background change on a leaf box
-   keeps the repaint damage to one rectangle instead of invalidating the row
-   and its label control. */
-.outline-row .outline-wash.is-active-ancestor { background:var(--outline-ancestor-wash); }
-.outline-row .outline-wash.is-active { background:var(--outline-active-wash); }
+.outline-row:hover:not(.is-active,.is-active-ancestor) .outline-wash { background:var(--outline-hover-wash); }
 .outline-row:has(.outline-link.active-ancestor) .outline-disclosure { color:var(--accent); }
 .outline-row.is-active-ancestor .outline-disclosure { color:var(--accent); }
 .outline-row .outline-link.active { background:transparent; color:var(--fg); font-weight:600; }

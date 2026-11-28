@@ -10,27 +10,25 @@ const source = `# Handbook\n\n## 8.5 YouTube embed\n\nParagraph to promote.\n\n$
   const { page } = session;
   const state = () => page.evaluate(() => ({
     active: outlineActiveIndex,
+    indicator: document.getElementById('outline-items').dataset.outlineIndicator,
     entries: outlineEntries.map(entry => ({
       text: entry.text, hidden: entry.row.hidden,
       button: entry.button.classList.contains('active'),
       row: entry.row.classList.contains('is-active'),
-      wash: entry.wash.classList.contains('is-active'),
       current: entry.button.getAttribute('aria-current'),
       ancestorButton: entry.button.classList.contains('active-ancestor'),
       ancestorRow: entry.row.classList.contains('is-active-ancestor'),
-      ancestorWash: entry.wash.classList.contains('is-active-ancestor'),
     })),
   }));
   const assertSingle = (value, message) => {
     assert.equal(value.entries.filter(entry => entry.button).length, 1, `${message}: one active button`);
     assert.equal(value.entries.filter(entry => entry.row).length, 1, `${message}: one active row`);
     assert.equal(value.entries.filter(entry => entry.current === 'location').length, 1, `${message}: one current location`);
+    assert.equal(value.indicator, value.entries[value.active].hidden ? 'ancestor' : 'active', `${message}: indicator tracks the visible current location`);
     value.entries.forEach((entry, index) => {
       assert.equal(entry.button, index === value.active, `${message}: button ${index} matches the active index`);
       assert.equal(entry.row, entry.button, `${message}: row ${index} matches its button`);
-      assert.equal(entry.wash, entry.row, `${message}: wash ${index} mirrors its row`);
       assert.equal(entry.ancestorRow, entry.ancestorButton, `${message}: ancestor state stays unified`);
-      assert.equal(entry.ancestorWash, entry.ancestorRow, `${message}: ancestor wash stays unified`);
       if (entry.ancestorRow) assert.equal(entry.hidden, false, `${message}: context ancestor is visible`);
     });
   };

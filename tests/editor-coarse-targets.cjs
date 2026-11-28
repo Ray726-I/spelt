@@ -46,7 +46,7 @@ const FIXTURE = `<!doctype html>
       <button id="open-chevron" class="button ghost open-chevron" aria-label="More open options"><svg class="icon" aria-hidden="true"></svg></button>
     </div>
   </div>
-  <div class="window-title"><div class="window-title-line"><span>Folio</span></div></div>
+  <div class="window-title"><div class="window-title-line"><span>Spelt</span></div></div>
   <div class="header-end"><button id="home" class="icon-button" aria-label="Go to welcome screen"><svg class="icon" aria-hidden="true"></svg></button></div>
 </header>
 <main id="workspace">

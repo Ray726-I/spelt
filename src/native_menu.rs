@@ -43,7 +43,7 @@ const EDIT: &[(&str, &str, Option<&str>)] = &[
 ];
 const VIEW: &[(&str, &str, Option<&str>)] = &[
     ("commands", "Command Window…", Some("Cmd+Shift+P")),
-    ("lab", "Folio Lab…", None),
+    ("lab", "Spelt Lab…", None),
     ("companion", "Show Reading Companion", None),
     ("files", "Toggle File Explorer", None),
     ("outline", "Toggle Outline", None),
@@ -102,8 +102,8 @@ fn add_group(
 
 pub fn build(app: &AppHandle, state: &NativeMenuState) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
-    let folio = Submenu::new(app, "Folio", true)?;
-    add(app, &folio, state, "about", "About Folio", None)?;
+    let folio = Submenu::new(app, "Spelt", true)?;
+    add(app, &folio, state, "about", "About Spelt", None)?;
     folio.append(&PredefinedMenuItem::separator(app)?)?;
     folio.append(&MenuItem::with_id(
         app,
@@ -122,7 +122,7 @@ pub fn build(app: &AppHandle, state: &NativeMenuState) -> tauri::Result<Menu<tau
     folio.append(&MenuItem::with_id(
         app,
         "folio:quit",
-        "Quit Folio",
+        "Quit Spelt",
         true,
         Some("Cmd+Q"),
     )?)?;
@@ -134,7 +134,7 @@ pub fn build(app: &AppHandle, state: &NativeMenuState) -> tauri::Result<Menu<tau
         state,
         "picker-toggle",
         if state.picker_native {
-            "Use Folio File Picker"
+            "Use Spelt File Picker"
         } else {
             "Use System File Picker"
         },

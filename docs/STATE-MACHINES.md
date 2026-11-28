@@ -1,7 +1,7 @@
 # State machines
 
-Folio's UI is a set of small state machines that grew inside plain variables,
-DOM attributes and promises. This document is the inventory of those machines,
+Spelt's UI (formerly Folio) is a set of small state machines that grew inside plain variables,
+DOM attributes and promises. (Internal `window.FolioState` and `folio.debugState` names keep their original `Folio` prefix for compatibility.) This document is the inventory of those machines,
 the contract for the ones that are now explicit, and the migration path for the
 rest. It is written for people and agents: every machine has a stable id, named
 states, named events, guards, and a JSON snapshot.

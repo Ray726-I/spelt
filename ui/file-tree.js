@@ -138,7 +138,7 @@ async function applyTreeResult(result) {
 async function performTreeOperation(action, entry, destination = null, content) {
   const changing = action === 'rename' || action === 'move';
   try {
-    if (changing) { setTransitionLocked(true); await Promise.all(treeAffected(entry).map(doc => documentSaves.get(doc.documentId))); }
+    if (changing) { setTransitionLocked(true); await documentSessions.waitForAllSaves(treeAffected(entry)); }
     const args = { action, path: entry.path, destination }; if (content !== undefined) args.content = content;
     const result = await invoke('file_operation', args);
     if (changing) await applyTreeResult(result);
@@ -166,7 +166,7 @@ async function trashTreeEntry(entry) {
   try {
     // Save As may move any captured session into or out of this subtree. Wait
     // for captured saves before computing the sessions requiring review.
-    await Promise.all([...documentSaves.values()]);
+    await documentSessions.waitForAllSaves();
     for (const doc of treeAffected(entry)) {
       if (doc.content === doc.saved) continue;
       const choice = await ask('Keep your changes?', `“${doc.name}” has unsaved changes.`, [{ label: 'Cancel', value: 'cancel' }, { label: 'Keep as unnamed', value: 'keep' }, { label: 'Save', value: 'save', style: 'suggested' }]);
@@ -192,7 +192,7 @@ async function trashTreeEntry(entry) {
       } else {
         // Native trash has committed. Close clean sessions without a second prompt.
         doc.path = null; doc.closing = true;
-        try { await invoke('close_document', { documentId: doc.documentId }); documents.delete(doc.documentId); void recoveryWriter.discard(doc).catch(() => {}); }
+        try { await invoke('close_document', { documentId: doc.documentId }); documentSessions.remove(doc); void recoveryWriter.discard(doc).catch(() => {}); }
         finally { doc.closing = false; }
       }
     }

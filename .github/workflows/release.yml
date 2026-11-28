@@ -51,11 +51,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: Folio v__VERSION__
+          releaseName: Spelt v__VERSION__
           releaseBody: |
-            Linux packages for Folio __VERSION__.
+            Linux packages for Spelt __VERSION__.
 
-            Download the AppImage for a portable install or the Debian package for a system package install. Folio uses the host's GTK and WebKitGTK runtime.
+            Download the AppImage for a portable install or the Debian package for a system package install. Spelt uses the host's GTK and WebKitGTK runtime.
           releaseDraft: false
           prerelease: false
           args: --verbose

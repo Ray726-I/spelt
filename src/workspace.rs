@@ -373,15 +373,19 @@ impl Registry {
         self.activate_for(window, &id).unwrap();
         id
     }
-    pub fn open_for(
-        &mut self,
+    pub fn owner_for_path(&self, canonical: &Path) -> Option<&str> {
+        self.sessions
+            .iter()
+            .find(|(_, doc)| doc.as_ref().is_some_and(|d| d.path == canonical))
+            .map(|(id, _)| self.owner(id))
+    }
+    pub fn check_open_for(
+        &self,
         window: &str,
-        path: &Path,
+        canonical: &Path,
         reuse: bool,
-        activate: bool,
-    ) -> Result<(String, Document), String> {
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        self.check_workspace_write(&canonical)?;
+    ) -> Result<(), String> {
+        self.check_workspace_write(canonical)?;
         if let Some((id, _)) = self
             .sessions
             .iter()
@@ -392,16 +396,45 @@ impl Registry {
                 self.ensure_not_writing(id)?;
             }
         }
-        let main_active = self.active.clone();
-        let (id, data) = self.open_with_reuse(path, reuse)?;
-        if window != "main" || !activate {
-            self.active = main_active;
+        Ok(())
+    }
+    pub fn publish_open_for(
+        &mut self,
+        window: &str,
+        document: OpenDocument,
+        mut data: Document,
+        reuse: bool,
+        activate: bool,
+    ) -> Result<(String, Document), String> {
+        self.check_open_for(window, &document.path, reuse)?;
+        let id = self
+            .sessions
+            .iter()
+            .find(|(_, item)| item.as_ref().is_some_and(|item| item.path == document.path))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(fresh_id);
+        if !reuse || !self.sessions.contains_key(&id) {
+            self.sessions.insert(id.clone(), Some(document));
         }
         self.owners.insert(id.clone(), window.into());
         if activate {
             self.activate_for(window, &id)?;
         }
+        data.document_id = id.clone();
         Ok((id, data))
+    }
+    #[cfg(test)]
+    pub fn open_for(
+        &mut self,
+        window: &str,
+        path: &Path,
+        reuse: bool,
+        activate: bool,
+    ) -> Result<(String, Document), String> {
+        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        self.check_open_for(window, &canonical, reuse)?;
+        let (document, data) = document::load(path)?;
+        self.publish_open_for(window, document, data, reuse, activate)
     }
     pub fn begin_transfer(
         &mut self,
@@ -472,6 +505,7 @@ impl Registry {
     pub fn open(&mut self, path: &Path) -> Result<(String, Document), String> {
         self.open_with_reuse(path, false)
     }
+    #[cfg(test)]
     pub fn open_with_reuse(
         &mut self,
         path: &Path,
@@ -1087,5 +1121,34 @@ mod tests {
         let mut empty = QuitCoordinator::default();
         assert_eq!(empty.begin(Vec::new()), QuitStart::NoWindows);
         assert!(empty.allows_exit(&[]));
+    }
+    #[test]
+    fn split_open_rejects_concurrent_write_reservation_and_foreign_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let (doc, data) = document::load(&path).unwrap();
+        let mut registry = Registry::default();
+        registry.check_open_for("main", &doc.path, true).unwrap();
+
+        // Another document reserves a write to the same path while load was in flight.
+        let writer = registry.new_document_for("main");
+        registry.reserve_write(&writer, &doc.path, true).unwrap();
+        assert!(registry
+            .publish_open_for("main", doc.clone(), data, true, true)
+            .is_err());
+        registry.release_write(&writer);
+
+        // Window B opens the file first; window A's concurrent publish must fail.
+        let (doc_b, data_b) = document::load(&path).unwrap();
+        registry
+            .publish_open_for("workspace-b", doc_b, data_b, true, true)
+            .unwrap();
+        let (doc_a, data_a) = document::load(&path).unwrap();
+        assert_eq!(registry.owner_for_path(&doc_a.path), Some("workspace-b"));
+        assert!(registry
+            .publish_open_for("main", doc_a, data_a, true, true)
+            .is_err());
     }
 }

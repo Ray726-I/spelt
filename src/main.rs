@@ -327,7 +327,7 @@ fn new_window(
     register_created_window(&state, &label);
     let built =
         tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
-            .title("Folio")
+            .title("Spelt")
             .inner_size(1120.0, 800.0)
             .min_inner_size(600.0, 440.0)
             .decorations(true)
@@ -703,6 +703,29 @@ fn bootstrap(
     })
 }
 
+fn foreign_open_error(
+    owner: Option<String>,
+    window: &str,
+    background: bool,
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    let Some(owner) = owner.filter(|owner| owner != window) else {
+        return Ok(());
+    };
+    if !background {
+        if let Some(target) = app.get_webview_window(&owner) {
+            let _ = target.unminimize();
+            let _ = target.set_focus();
+        }
+    }
+    Err(if background {
+        "This file is open in another window."
+    } else {
+        "This file is open in another window. Its owning window has been focused."
+    }
+    .into())
+}
+
 #[tauri::command(async)]
 fn open_document(
     path: String,
@@ -716,37 +739,38 @@ fn open_document(
     if *state.picker_active.lock().unwrap() {
         return Err("Finish choosing a file or folder first.".into());
     }
+    let reuse = reuse_existing.unwrap_or(true);
     let background = background.unwrap_or_default();
-    if let Ok(path) = Path::new(&path).canonicalize() {
-        let registry = state.document_registry();
-        if let Some((id, _)) = registry
-            .sessions
-            .iter()
-            .find(|(_, doc)| doc.as_ref().is_some_and(|doc| doc.path == path))
-        {
-            if registry.owner(id) != webview.label() {
-                if !background {
-                    if let Some(owner) = app.get_webview_window(registry.owner(id)) {
-                        let _ = owner.unminimize();
-                        let _ = owner.set_focus();
-                    }
-                }
-                let message = if background {
-                    "This file is open in another window."
-                } else {
-                    "This file is open in another window. Its owning window has been focused."
-                };
-                return Err(message.into());
+    if let Ok(canonical) = Path::new(&path).canonicalize() {
+        let foreign_owner = {
+            let registry = state.document_registry();
+            let foreign = registry
+                .owner_for_path(&canonical)
+                .filter(|owner| *owner != webview.label())
+                .map(str::to_owned);
+            if foreign.is_none() {
+                registry.check_open_for(webview.label(), &canonical, reuse)?;
             }
-        }
+            foreign
+        };
+        foreign_open_error(foreign_owner, webview.label(), background, &app)?;
     }
-    let (_, data) = state.document_registry().open_for(
-        webview.label(),
-        Path::new(&path),
-        reuse_existing.unwrap_or(true),
-        !background,
-    )?;
-    Ok(data)
+    let (loaded, data) = document::load(Path::new(&path))?;
+    let foreign_owner = {
+        let mut registry = state.document_registry();
+        let foreign = registry
+            .owner_for_path(&loaded.path)
+            .filter(|owner| *owner != webview.label())
+            .map(str::to_owned);
+        if foreign.is_none() {
+            let (_, published) =
+                registry.publish_open_for(webview.label(), loaded, data, reuse, !background)?;
+            return Ok(published);
+        }
+        foreign
+    };
+    foreign_open_error(foreign_owner, webview.label(), background, &app)?;
+    unreachable!()
 }
 
 #[tauri::command(async)]
@@ -1019,12 +1043,15 @@ fn recovery_store<'a>(
 ) -> Result<std::sync::MutexGuard<'a, Option<recovery::Store>>, String> {
     let mut store = state.recovery.lock().unwrap();
     if store.is_none() {
-        *store = Some(recovery::Store::new(
-            app.path()
-                .app_data_dir()
-                .map_err(|e| e.to_string())?
-                .join("recovery-v1"),
-        ));
+        let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let current = recovery::Store::new(app_data.join("recovery-v1"));
+        if let Some(parent) = app_data.parent() {
+            let legacy = parent.join("dev.folio.desktop").join("recovery-v1");
+            if let Err(error) = current.migrate_from(&legacy) {
+                eprintln!("Could not migrate legacy Folio recovery drafts: {error}");
+            }
+        }
+        *store = Some(current);
     }
     Ok(store)
 }
@@ -1423,7 +1450,7 @@ fn save_pasted_image(
     // Bound the encoded payload before decoding it, so an oversized clipboard
     // request cannot allocate first and fail the size check afterwards.
     if data.len() as u64 > (document::MAX_IMAGE_BYTES / 3 + 1) * 4 {
-        return Err("The pasted image exceeds Folio's 10 MB image limit.".into());
+        return Err("The pasted image exceeds Spelt's 10 MB image limit.".into());
     }
     let bytes = STANDARD
         .decode(data.as_bytes())
@@ -1595,9 +1622,9 @@ fn set_title(
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
     let title = if name.is_empty() {
-        "Folio".to_string()
+        "Spelt".to_string()
     } else {
-        format!("{}{} — Folio", if dirty { "● " } else { "" }, name)
+        format!("{}{} — Spelt", if dirty { "● " } else { "" }, name)
     };
     window.set_title(&title).map_err(|error| error.to_string())
 }
@@ -3363,11 +3390,11 @@ fn main() {
         .iter()
         .any(|argument| argument == "--help" || argument == "-h")
     {
-        println!("Folio — a Markdown reader and editor\n\nUsage: folio [FILE|FOLDER]\n\nOpen a Markdown file or folder directly, or launch without a path to use the picker.\nCtrl+O open · Ctrl+S save · Ctrl+E read/edit · Ctrl+= / Ctrl+- window zoom");
+        println!("Spelt — a Markdown reader and editor\n\nUsage: spelt [FILE|FOLDER]\n\nOpen a Markdown file or folder directly, or launch without a path to use the picker.\nCtrl+O open · Ctrl+S save · Ctrl+E read/edit · Ctrl+= / Ctrl+- window zoom");
         return;
     }
     if arguments.iter().any(|argument| argument == "--version") {
-        println!("Folio {}", env!("CARGO_PKG_VERSION"));
+        println!("Spelt {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let state = Arc::new(AppState::default());
@@ -3436,7 +3463,7 @@ fn main() {
                 renderer::MAIN_LABEL,
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("Folio")
+            .title("Spelt")
             .inner_size(1120.0, 800.0)
             .min_inner_size(600.0, 440.0)
             .decorations(true)
@@ -3581,7 +3608,7 @@ fn main() {
             mermaid_render_result
         ])
         .build(tauri::generate_context!())
-        .expect("Folio could not start");
+        .expect("Spelt could not start");
     app.run(handle_run_event);
 }
 

@@ -1,5 +1,6 @@
 'use strict';
-const documents = new Map(), closedDocuments = [];
+const documentSessions = new DocumentSessionRegistry();
+const documents = documentSessions.documents, documentSaves = documentSessions.pendingSaves, closedDocuments = [];
 let unnamedNumber = 0;
 const recoveryWarnings = new Map();
 let availableRecoveryIds = new Set(), renderedRecoveryNotice = '';
@@ -78,7 +79,7 @@ function rememberDocument() {
 }
 function registerDocument(doc) {
   if (!doc.documentId) return;
-  doc.revision = doc.revision || 0; documents.set(doc.documentId, doc); renderTabs(); persistWorkspace();
+  doc.revision = doc.revision || 0; documentSessions.register(doc); renderTabs(); persistWorkspace();
 }
 async function activateDocument(doc, capture = true) {
   if (doc === current) return true;
@@ -308,7 +309,7 @@ function animateTabPositions(before, list) {
 function commitTabOrder(list) {
   const ordered = [...list.querySelectorAll('.document-tab')].map(tab => documents.get(tab.dataset.documentId)).filter(Boolean);
   if (ordered.length !== documents.size) return;
-  documents.clear(); for (const doc of ordered) documents.set(doc.documentId, doc);
+  documentSessions.reorder(ordered);
   persistWorkspace();
 }
 function beginTabDrag(event, item, doc) {
@@ -381,17 +382,18 @@ function beginTabDrag(event, item, doc) {
 async function closeWorkspaceDocument(doc = current) {
   if (!doc || doc.closing || (doc !== current && !documents.has(doc.documentId))) return false;
   if (doc === current) rememberDocument();
-  await documentSaves.get(doc.documentId);
+  documentSessions.cancelAutoSave(doc);
+  await documentSessions.waitForSave(doc);
   if (doc.content !== doc.saved) {
     const choice = await ask('Save your changes?', `“${doc.name}” has changes that haven't been saved.`, [{ label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }, { label: 'Save', value: 'save', style: 'suggested' }]);
-    if (choice === 'cancel') return false;
+    if (choice === 'cancel') { scheduleAutomaticSave(doc); return false; }
     if (choice === 'save') {
-      if (!(await save(false, false, doc))) return false;
+      if (!(await save(false, false, doc))) { scheduleAutomaticSave(doc); return false; }
       // A save conflict can reload the document into a fresh object. Close the
       // live session rather than the stale snapshot, or the reloaded tab would
       // remain active but be removed from the document map.
       doc = documents.get(doc.documentId) || doc;
-      if (doc.content !== doc.saved) return false;
+      if (doc.content !== doc.saved) { scheduleAutomaticSave(doc); return false; }
     }
   }
   doc.closing = true; const lockActive = doc === current;
@@ -399,14 +401,14 @@ async function closeWorkspaceDocument(doc = current) {
   if (lockActive) setTransitionLocked(true);
   await invoke('close_document', { documentId: doc.documentId });
   void recoveryWriter.discard(doc).catch(() => {});
-  if (companionDocument === doc) closeReadingCompanion(); clearTimeout(autoSaveTimers.get(doc.documentId)); autoSaveTimers.delete(doc.documentId);
+  if (companionDocument === doc) closeReadingCompanion();
   // Do not carry the in-flight close flags into the reopen snapshot: save()
   // refuses a document that still looks like it is closing.
   const closed = { ...doc, view: doc.view };
-  delete closed.closing; delete closed.transferring;
+  delete closed.closing; delete closed.transferring; delete closed.superseded;
   closedDocuments.push(closed);
   if (closedDocuments.length > 50) closedDocuments.shift();
-  documents.delete(doc.documentId);
+  documentSessions.remove(doc);
   if (doc === current) {
     const next = [...documents.values()].at(-1);
     if (next) await activateDocument(next, false);
@@ -453,7 +455,7 @@ async function reopenDocument() {
   }
 }
 async function reviewWindowClose(registerCancel = null, isCancelled = () => false) {
-  rememberDocument(); await Promise.allSettled([...documentSaves.values()]); const edited = [...documents.values()].filter(d => d.content !== d.saved);
+  rememberDocument(); documentSessions.cancelAllAutoSaves(); await documentSessions.waitForAllSaves(); const edited = [...documents.values()].filter(d => d.content !== d.saved);
   if (current.active && !documents.has(current.documentId) && current.content !== current.saved) edited.push(current);
   const cleanDrafts = () => [...documents.values()].filter(doc =>
     doc.content === doc.saved && recoveryWriter.states.get(doc.documentId)?.savedRevision != null)

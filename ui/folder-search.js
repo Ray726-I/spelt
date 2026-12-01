@@ -124,8 +124,8 @@ async function searchFolderContents(restoreMatch = null) {
         const span = foldedSearchSpan(current.content.slice(offset, lineEnd), query);
         const from = span ? offset + span.from : offset;
         const to = span ? offset + span.to : offset;
-        jumpToSource(from);
-        if (span && documentMode !== 'source') { editor?.selectRange(from, to); editor?.highlightRange?.(from, to); }
+        jumpToSource(from, to);
+        if (span && documentMode !== 'source') editor?.highlightRange?.(from, to);
       };
       groups.get(hit.path).append(button);
     }

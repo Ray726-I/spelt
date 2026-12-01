@@ -61,8 +61,11 @@ function editorPresentation(_show, locked, fallback) {
 }
 // Kept for blocks whose exact byte range the ledger cannot prove. Atoms with a
 // provable range open their own in-place editor instead of reaching this.
-function revealSourceForEdit() {
-  toast('This block’s exact source could not be located. Edit it from the source snapshot.');
+function revealSourceForEdit(from) {
+  setDocumentMode('source');
+  if (documentMode !== 'source') return;
+  if (Number.isInteger(from)) jumpToSource(from);
+  toast('Edit this block directly in Markdown source.');
 }
 function openSourceSnapshot() {
   if (!current.active || $('source-dialog').open) return;

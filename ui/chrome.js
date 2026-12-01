@@ -30,14 +30,10 @@ function restoreSourceCaret() {
   if (documentMode !== 'source' || !editor) return;
   const input = $('document-source'), selection = editor.getSelection?.();
   if (!selection) return;
-  const start = Math.max(0, Math.min(selection.anchor, input.value.length));
-  const end = Math.max(0, Math.min(selection.head, input.value.length));
-  input.setSelectionRange(Math.min(start, end), Math.max(start, end), start > end ? 'backward' : 'forward');
-  const line = input.value.slice(0, start).split('\n').length - 1;
-  const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 20;
-  if (line * lineHeight < input.scrollTop || (line + 1) * lineHeight > input.scrollTop + input.clientHeight) {
-    input.scrollTop = Math.max(0, line * lineHeight - input.clientHeight / 3);
-  }
+  const caret = sourceCaret(input);
+  if (selection.anchor === caret.anchor && selection.head === caret.head) return;
+  revealSourceRange(input, { from: Math.min(selection.anchor, selection.head),
+    to: Math.max(selection.anchor, selection.head), backward: selection.anchor > selection.head });
 }
 function sourceLineAtViewport(input) {
   const style = getComputedStyle(input);
@@ -116,8 +112,10 @@ function sourceMatchRects(input, { from, to }) {
     top: rect.top - origin.top + top, bottom: rect.bottom - origin.top + top
   })), start, wrapped ? null : end) || [];
 }
-function revealSourceRange(input, range, first = sourceMatchRects(input, range)[0]) {
-  input.setSelectionRange(range.from, range.to);
+function revealSourceRange(input, range, first) {
+  const head = range.backward ? range.from : range.to;
+  if (!first || range.from !== range.to) first = sourceMatchRects(input, { from: head, to: head })[0];
+  input.setSelectionRange(range.from, range.to, range.backward ? 'backward' : 'forward');
   editor?.setSourceSelection?.(sourceCaret(input));
   if (!first) return;
   if (first.top < input.scrollTop || first.bottom > input.scrollTop + input.clientHeight) {
@@ -719,13 +717,13 @@ function replaceMatches(all) {
   }
   editor.replaceContent(next); syncDocumentMode(); updateFind();
 }
-function jumpToSource(offset) {
+function jumpToSource(offset, end = offset) {
   if (documentMode === 'source') {
     const input = $('document-source');
     input.focus({ preventScroll: true });
-    revealSourceRange(input, { from: offset, to: offset });
+    revealSourceRange(input, { from: offset, to: end });
   }
-  else editor?.selectRange(offset);
+  else editor?.selectRange(offset, end);
 }
 // Standalone exports render math and diagrams with the same local assets as
 // the preview, but never by scraping preview DOM. Native returns the exact job

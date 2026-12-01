@@ -51,6 +51,36 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
     });
     assert.equal(await page.evaluate(() => document.activeElement === outlineEntries[2].button), true,
       'deleting the focused heading moves focus to the nearest surviving row');
+    const sourceResult = await page.evaluate(async () => {
+      setDocumentMode('source');
+      const source = 'Intro.\n\n# Parent\n\nChild\n-----\n';
+      const shift = 'One more paragraph.\n\n';
+      const preview = $('preview');
+      const query = preview.querySelectorAll.bind(preview);
+      let headingQueries = 0;
+      preview.querySelectorAll = selector => {
+        if (selector === 'h1,h2,h3,h4,h5,h6') headingQueries++;
+        return query(selector);
+      };
+      editor.replaceSource(source, { anchor: 0, head: 0 });
+      await refreshEditorOutline();
+      const parent = outlineEntries[0], child = outlineEntries[1];
+      toggleOutlineEntry(parent, false);
+      parent.button.focus();
+      editor.replaceSource(shift + source, { anchor: 0, head: 0 });
+      await refreshEditorOutline();
+      const scanned = await limitedOutlineWorker.run('First\nline\n===\n\n~~~\nHidden\n---\n~~~\n');
+      const words = await wordCountWorker.run('one\u00a0two\u3000three\n');
+      return { headingQueries, retained: parent === outlineEntries[0] && child === outlineEntries[1],
+        focused: document.activeElement === parent.button, collapsed: child.row.hidden,
+        offset: parent.offset, expectedOffset: (shift + source).indexOf('# Parent'), scanned, words,
+        workerLoaded: typeof runOutlineWorker === 'function' };
+    });
+    assert.deepEqual(sourceResult, {
+      headingQueries: 0, retained: true, focused: true, collapsed: true,
+      offset: sourceResult.expectedOffset, expectedOffset: sourceResult.expectedOffset,
+      scanned: [{ text: 'First line', offset: 0, lineNumber: 0, level: 1 }], words: 3, workerLoaded: true
+    });
     assert.deepEqual(session.errors, []);
     console.log('PASS: outline row reconciliation preserves focus, collapse and source offsets across edits');
   } finally { await session.close(); bundle.cleanup(); }

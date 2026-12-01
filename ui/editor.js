@@ -1,7 +1,7 @@
 'use strict';
 // Shell adapter. The engines live in the locally bundled editor/ modules.
 let editor = null, editorDocument = null, editorPath = null, outlineTimer, documentLimited = false;
-let outlineRevision = 0, outlineFallbackIdentity = 0;
+let outlineRevision = 0;
 // Larger files stay in Source to skip the rich editor's full parse.
 const MAX_RICH_LENGTH = 2 * 1024 * 1024;
 let previewLimitSource = null;
@@ -100,31 +100,25 @@ function lineStartsFor(text) {
   for (let index = 0; index < text.length; index++) if (text[index] === '\n') starts.push(index + 1);
   return starts;
 }
-function sourceOutline(text) {
-  const headings = [];
-  let fence = null, offset = 0, lineNumber = 0;
-  while (offset < text.length && headings.length < 1000) {
-    const next = text.indexOf('\n', offset);
-    const end = next < 0 ? text.length : next;
-    const line = text.slice(offset, Math.min(end, offset + 400));
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
-    } else if (!fence) {
-      const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
-      if (heading) headings.push({ key: `source-heading-${offset}`, level: heading[1].length, text: heading[2].trim(), offset, lineNumber });
-    }
-    offset = end + 1;
-    lineNumber++;
-  }
-  return headings;
-}
-function refreshEditorOutline(force = false) {
+function refreshEditorOutline(force = false, background = !force) {
   if (!force && focusedPane === 'companion') { refreshCompanionOutline(); return; }
   if ((!editor && !documentLimited) || !current.active) return;
   if (!force && $('outline').hidden && !(dockVisible && dockTab === 'outline')) return;
-  const headings = documentLimited ? sourceOutline(current.content) : (!editor.isSource?.() && editor.getHeadings?.()) || window.FolioEditor.headings(current.content);
+  const sourceMode = documentLimited || editor.isSource?.();
+  const source = current.content, owner = current;
+  if (sourceMode && background) {
+    const limited = documentLimited, mounted = editor;
+    return (limited ? limitedOutlineWorker : sourceHeadingWorker).run(source).then(headings => {
+      if (headings && owner === current && source === current.content && editor === mounted &&
+          (limited ? documentLimited : editor?.isSource?.()) && focusedPane !== 'companion') {
+        applyEditorOutline(headings, true);
+      }
+    });
+  }
+  const headings = documentLimited ? sourceOutline(source) : (!sourceMode && editor.getHeadings?.()) || window.FolioEditor.headings(source);
+  applyEditorOutline(headings, sourceMode);
+}
+function applyEditorOutline(headings, sourceMode) {
   $('outline').hidden = !headings.length || !dockVisible || dockTab !== 'outline'; $('outline-divider').hidden = $('outline').hidden;
   const previousEntries = outlineEntries;
   const previousByKey = new Map((outlineStateDocument === current ? previousEntries : []).filter(entry => entry.key).map(entry => [entry.key, entry]));
@@ -132,11 +126,14 @@ function refreshEditorOutline(force = false) {
   const nextEntries = [];
   let treeChanged = headings.length !== previousEntries.length;
   let lineStarts;
-  const elements = [...$('preview').querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const reuseTargets = !sourceMode && outlineStateDocument === current && headings.length === previousEntries.length &&
+    headings.every((heading, index) => !heading.raw && heading.key === previousEntries[index].key &&
+      heading.level === previousEntries[index].level && previousEntries[index].element?.isConnected);
+  const elements = sourceMode || reuseTargets ? [] : $('preview').querySelectorAll('h1,h2,h3,h4,h5,h6');
   const seenIds = new Set(), nextSuffix = new Map();
   let cursor = 0;
   for (const heading of headings) {
-    let element = null;
+    let element = reuseTargets ? previousEntries[nextEntries.length].element : null;
     while (cursor < elements.length) {
       const candidate = elements[cursor];
       const extension = candidate.closest('.extension-preview');
@@ -162,10 +159,11 @@ function refreshEditorOutline(force = false) {
       nextSuffix.set(base, suffix + 1);
     }
     seenIds.add(id);
-    let entry = heading.key ? previousByKey.get(heading.key) : null;
+    const key = heading.key || 'source:' + id;
+    let entry = previousByKey.get(key);
     if (!entry) {
       const button = document.createElement('button'); button.className = 'outline-link'; button.tabIndex = -1;
-      entry = { button, key: heading.key || `outline-fallback-${++outlineFallbackIdentity}` };
+      entry = { button, key };
       button.onclick = () => {
         const caret = headingCaretOffset(entry.offset);
         if (documentMode === 'source') { jumpToSource(caret); setActiveOutline(outlineEntries.indexOf(entry), { instant: true }); return; }
@@ -205,7 +203,8 @@ function refreshEditorOutline(force = false) {
   // The companion reuses this list for its own buttons, and the dock can show
   // the panel without rebuilding it: if the live DOM is not our rows, rebuild
   // even when the heading data itself did not change.
-  const domStale = $('outline-items').firstElementChild !== (outlineEntries[0]?.row ?? null);
+  const first = $('outline-items').firstElementChild;
+  const domStale = outlineEntries.length ? first !== outlineEntries[0].row : first && !first.classList.contains('sidebar-empty');
   if (treeChanged || outlineStateDocument !== current || domStale) buildOutlineTree(previousEntries);
   if (!outlineEntries.length && !$('outline-items').querySelector('.sidebar-empty')) { const empty = document.createElement('p'); empty.className = 'sidebar-empty'; empty.textContent = 'Add a heading to build the outline.'; $('outline-items').append(empty); }
   // A document without headings keeps the panel collapsed by design. Keep the
@@ -270,10 +269,13 @@ function showSourceFallback(reason, failed = false) {
   $('retry-preview').hidden = false;
   syncPreviewRetry(current.content);
   $('folder-empty').hidden = true;
-  syncDocumentMode(); refreshEditorOutline(true); syncDocumentChrome();
+  syncDocumentMode();
+  const outlined = refreshEditorOutline(true, true);
+  syncDocumentChrome();
   if (typeof renderNavigationDock === 'function') renderNavigationDock();
   previewMachine.send(failed ? 'FAIL' : 'FALLBACK', { reason });
   status('');
+  return outlined;
 }
 window.addEventListener('beforeprint', () => {
   const printed = $('preview').querySelector('pre.document-over-limit');
@@ -329,7 +331,7 @@ async function mountUnifiedEditor() {
   }
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   if (limited) {
-    showSourceFallback(String(limited), failed);
+    await showSourceFallback(String(limited), failed);
     finishMounting();
     return;
   }
@@ -337,7 +339,7 @@ async function mountUnifiedEditor() {
     await loadAsset('vendor/editor/editor.js');
     await loadAsset('vendor/editor/editor.css', true);
   } catch {
-    if (current === documentAtOpen && generation === renderGeneration) showSourceFallback('assets', true);
+    if (current === documentAtOpen && generation === renderGeneration) await showSourceFallback('assets', true);
     finishMounting();
     return;
   }
@@ -447,14 +449,14 @@ async function mountUnifiedEditor() {
     editor.restoreSession?.(current.view?.editor);
     syncDocumentMode();
   } catch {
-    showSourceFallback('editor', true);
+    await showSourceFallback('editor', true);
     finishMounting();
     return;
   }
   syncDocumentMode();
   previewMachine.send('READY');
   finishMounting();
-  $('folder-empty').hidden = true; refreshEditorOutline();
+  $('folder-empty').hidden = true; await refreshEditorOutline();
   if (typeof renderNavigationDock === 'function') renderNavigationDock();
   status('');
 }

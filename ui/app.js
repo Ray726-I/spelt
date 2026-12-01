@@ -121,20 +121,11 @@ function updateTitle() {
   clearTimeout(titleTimer);
   titleTimer = setTimeout(() => sendTitle(name || 'Spelt', (owner.content !== owner.saved)), 120);
 }
-function countWords(text) {
-  let words = 0, inWord = false;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    const space = code === 32 || (code >= 9 && code <= 13) || code === 0xa0 || code === 0x1680
-      || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029
-      || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff;
-    if (space) inWord = false;
-    else if (!inWord) { inWord = true; words++; }
-  }
-  return words;
-}
-function updateStats() {
-  const words = countWords(current.content), active = Boolean(current.active);
+async function updateStats() {
+  const owner = current, source = owner.content;
+  const words = source.length < 65536 ? countWords(source) : await wordCountWorker.run(source);
+  if (words == null || owner !== current || source !== current.content) return;
+  const active = Boolean(current.active);
   $('word-count').textContent = `${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}`;
   $('word-count').hidden = !active;
   $('reading-time').textContent = words ? `${Math.max(1, Math.ceil(words / 220))} min read` : '';

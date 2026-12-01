@@ -20,7 +20,7 @@ const { openEditor } = require('./editor-browser.cjs');
     for (const mode of ['Read', 'Edit', 'Source']) {
       await selector.click();
       assert.equal(await menu.isVisible(), true);
-      assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['Read', 'Edit', 'Source']);
+      assert.deepEqual(await menu.getByRole('menuitemradio').locator('.menu-text').allTextContents(), ['Read', 'Edit', 'Source']);
       await menu.getByRole('menuitemradio', { name: mode, exact: true }).click();
       await page.mouse.move(0, 0);
       assert.equal(await selected.textContent(), mode);

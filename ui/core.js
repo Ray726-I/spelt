@@ -76,8 +76,11 @@ document.addEventListener('toggle', event => {
     if (document.activeElement && document.activeElement !== document.body) return;
     const previous = lastDialogReturnFocus;
     if (previous?.isConnected && !previous.hidden && previous.getClientRects().length) { previous.focus({ preventScroll: true }); return; }
+    if (!$('document-view')?.hidden && typeof documentMode !== 'undefined' && documentMode === 'source') {
+      focusSource(); return;
+    }
     const target = !$('document-view')?.hidden
-      ? (typeof documentMode !== 'undefined' && documentMode === 'source' && !$('document-source')?.hidden ? $('document-source') : $('reader-scroll'))
+      ? $('reader-scroll')
       : !$('welcome')?.hidden ? $('welcome-open') : null;
     target?.focus({ preventScroll: true });
   });

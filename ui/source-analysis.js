@@ -86,7 +86,16 @@ function analysisWorker(create, fallback) {
 }
 function workerFromScript(code) {
   const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-  try { return new Worker(url); } finally { URL.revokeObjectURL(url); }
+  try {
+    const worker = new Worker(url);
+    const release = () => URL.revokeObjectURL(url);
+    worker.addEventListener('message', release, { once: true });
+    worker.addEventListener('error', release, { once: true });
+    // A superseded first request can terminate before the script loads.
+    const terminate = worker.terminate.bind(worker);
+    worker.terminate = () => { release(); terminate(); };
+    return worker;
+  } catch (error) { URL.revokeObjectURL(url); throw error; }
 }
 function scanWorker(scan) {
   return analysisWorker(() => workerFromScript(`self.onmessage = ({data}) => self.postMessage((${scan})(data));`), scan);
@@ -94,9 +103,8 @@ function scanWorker(scan) {
 const wordCountWorker = scanWorker(countWords);
 const limitedOutlineWorker = scanWorker(sourceOutline);
 const sourceHeadingWorker = analysisWorker(async () => {
-  const path = 'vendor/editor/outline-worker.js';
-  if (location.protocol !== 'file:') return new Worker(path);
-  // Local file previews have opaque origins and cannot load file: workers.
-  await loadAsset(path);
+  // Load the bundled factory through the app's asset loader. Blob workers
+  // work with both file previews and WebKit's custom app URL scheme.
+  await loadAsset('vendor/editor/outline-worker.js');
   return workerFromScript(`(${runOutlineWorker})();`);
 }, text => window.FolioEditor?.headings(text) ?? sourceOutline(text));

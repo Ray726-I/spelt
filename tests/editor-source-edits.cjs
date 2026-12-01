@@ -436,3 +436,13 @@ for (const source of [
 for (const [source, from, to, insert] of [
   ['Hello\n', 5, 5, ' '], ['Hello', 5, 5, '\t'], ['Hello x\n', 6, 7, ''],
 ]) assert.equal(trySourceEdit(parseSource(source), {from, to, insert}), null);
+
+// Horizontal padding after a marked paragraph is outside the printed text.
+{
+  const source = 'First **bold**, then editable words.  \n\nNeighbor.\n';
+  const before = parseSource(source), from = source.indexOf('words');
+  const next = trySourceEdit(before, { from, to: from, insert: 'more ' });
+  assert.ok(next, 'interior typing stays local when the paragraph ends in spaces');
+  assert.equal(next.source, source.replace('words', 'more words'));
+  assert.ok(next.doc.eq(parseSource(next.source).doc));
+}

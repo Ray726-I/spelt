@@ -1,5 +1,34 @@
 # Performance measurements — final implementation
 
+## Sustained editing on 2026-12-02
+
+The table compares revision `538d8c9` with the large-document changes on the
+same machine in headless Chromium 151. Each case types 120 characters near the
+end of the document in ten bursts, with the outline open. The fixture repeats
+marked paragraphs with trailing spaces. Times measure keydown to the second
+animation frame. Native input-to-display latency requires a separate measurement.
+
+| Size and mode | Earlier median / p95 (ms) | Updated median / p95 (ms) | Earlier / updated long tasks over 50 ms |
+|---|---:|---:|---:|
+| 100 KiB Rich | — | 12.3 / 18.7 | — / 0 |
+| 1 MiB Rich | 559.2 / 861.2 | 32.2 / 71.7 | 160 / 3 |
+| 1 MiB Source | 27.6 / 47.2 | 10.8 / 16.3 | 10 / 0 |
+| 2,047 KiB Rich | — | 75.2 / 116.6 | — / 37 |
+| 8 MiB Source fallback | 303.7 / 562.2 | 17.1 / 28.3 | 279 / 0 |
+
+Use `npm run test:native-editor -- --large-source` for a Linux WebKit
+exact-byte save and undo check on an 8.4 MB document.
+
+Run `npm run bench:session -- fallback 8192 120` for the largest case. Use
+`rich 1024 120` or `source 1024 120` for the 1 MiB fixture. The benchmark
+uses a mocked native bridge to exercise the requested mode, including formatted
+editing beyond the automatic block-count threshold. Each cell is one session
+on a shared development machine. Host scheduling and the fixture's Markdown
+affect the numbers. In particular, trailing spaces after marked prose used to
+invalidate source mappings and trigger full document parses on repeated edits.
+
+## Earlier performance measurements
+
 For a native Linux baseline, `npm run test:native-editor` reports launch to
 document title and time from the Save shortcut until the expected bytes and
 clean title are observable. These are Xvfb smoke measurements that include
@@ -44,7 +73,7 @@ Run `npm run bench:keystrokes` and `node scripts/bench-interactions.cjs` separat
 
 To sample typing across a 1 MiB document, run `node scripts/bench-keystrokes.cjs --sizes 1024 --positions start,middle,end --scenarios interior,boundary`. Each row includes parser and model-rebase counter deltas, incremental edit counts, and fallback reasons for timed edits. The historical rows use the default start position.
 
-Typing uses three warmups followed by 12 accepted edits for each scenario at each size. Stress uses two warmups and eight accepted edits. Each size starts a fresh browser; scenarios run in the reported order against that document. Plain and marked interiors, the end of a plain text run, alternating space/period, Backspace, Unicode insertText and synthetic composition are reported separately. Editing is near the beginning of the document. These fixtures do not model every syntax boundary.
+The historical typing run used three warmups followed by 12 accepted edits for each scenario at each size. The current default collects 100 timed edits per case. The historical stress run used two warmups and eight accepted edits. Each size starts a fresh browser; scenarios run in the reported order against that document. Plain and marked interiors, the end of a plain text run, alternating space/period, Backspace, Unicode insertText and synthetic composition are reported separately. Editing is near the beginning of the document. These fixtures do not model every syntax boundary.
 
 Canonical publication is measured in-page with a minimal `current.content` setter hook; it includes that hook but no geometry/trace instrumentation. Keyboard scenarios report keydown→source and beforeinput→source. Unicode and composition insertText have no keydown, so that column is empty. Synthetic compositionstart/end wrap browser insertText: this is a composition-path probe, **not an OS IME measurement**. The timing benchmark excludes candidate windows and native language input. The separate `npm run test:native-ime` smoke exercises native input through fcitx5 and Mozc.
 

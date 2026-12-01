@@ -10,7 +10,6 @@
   <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/inter-latin-wght-normal.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/source-serif-4-latin-wght-normal.woff2">
   <script src="paths.js" defer></script>
-  <script src="source-analysis.js" defer></script>
   <script src="document-budget.js" defer></script>
   <script src="core.js" defer></script>
   <script src="state.js" defer></script>
@@ -19,6 +18,8 @@
   <script src="preview.js" defer></script>
   <script src="outline.js" defer></script>
   <script src="diagram-viewer.js" defer></script>
+  <script src="source-analysis.js" defer></script>
+  <script src="source-surface.js" defer></script>
   <script src="editor.js" defer></script>
   <script src="chrome.js" defer></script>
   <script src="native-menu.js" defer></script>
@@ -245,6 +246,7 @@
         </div>
         <div id="reading-guide-marker" class="reading-guide-marker" aria-hidden="true" hidden></div>
         </template><div id="reader-scroll" class="reader-scroll" tabindex="0" aria-label="Markdown document">
+          <div id="virtual-source" hidden></div>
           <textarea id="document-source" class="document-source" aria-label="Markdown source" spellcheck="false" hidden></textarea>
           <div id="source-find-overlay" aria-hidden="true" hidden><div></div></div>
           <article id="preview" class="markdown"></article>

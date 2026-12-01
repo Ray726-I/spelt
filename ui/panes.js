@@ -236,7 +236,7 @@ async function mountTransferredDocument({ token, document: captured }) {
     setLineEnding(current.lineEnding || null); showDocument(); await refreshEditorSurface();
     for (const entry of outlineEntries) if (current.view?.outline?.includes(entry.offset)) toggleOutlineEntry(entry, false);
     $('reader-scroll').scrollTop = current.view?.scroll || 0;
-    $('document-source').scrollTop = current.view?.sourceScroll || 0;
+    sourceScroller().scrollTop = current.view?.sourceScroll || 0;
     const findOpen = Boolean(current.view?.findOpen || current.view?.replaceOpen);
     $('find-input').value = current.view?.find || ''; $('find-bar').hidden = !findOpen; $('replace-bar').hidden = !current.view?.replaceOpen;
     if (findOpen) { updateFind(current.view?.findIndex, { reveal: false }); }
@@ -385,11 +385,11 @@ function scheduleCompanionSync() {
 function syncCompanionScroll() {
   if (!$('companion-sync').checked || companionDocument !== current) return;
   const main = $('reader-scroll'), preview = $('companion-scroll');
-  const source = $('document-source');
+  const source = sourceScroller();
   let line;
   if (documentMode === 'source') {
     const height = parseFloat(getComputedStyle(source).lineHeight) || 24;
-    line = Math.floor(source.scrollTop / height) + 1;
+    line = virtualSource ? virtualSource.lineAtViewport() + 1 : Math.floor(source.scrollTop / height) + 1;
   } else {
     const bounds = main.getBoundingClientRect();
     const offset = editor?.sourceAtCoords?.({ left: bounds.left + bounds.width / 2, top: bounds.top + 16 });

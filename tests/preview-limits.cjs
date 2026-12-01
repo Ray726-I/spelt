@@ -61,6 +61,12 @@ const small = '# Small again\n\nBack under the limit.\n';
     await page.locator('#find-input').fill('LIMIT');
     assert.equal(await page.locator('#find-result').textContent(), '1 / 1');
     assert.deepEqual(await shown.evaluate(input => [input.selectionStart, input.selectionEnd]), [limited.indexOf('LIMIT'), limited.indexOf('LIMIT') + 5]);
+    await page.evaluate(() => openReplace());
+    await page.locator('#replace-input').fill('Updated');
+    await page.locator('#replace-all').click();
+    assert.equal(await page.evaluate(() => current.content), limited.replace('LIMIT', 'Updated'));
+    await page.evaluate(() => undoRedo());
+    assert.equal(await page.evaluate(() => current.content), limited, 'native fallback Replace all is a single undo step');
     await page.locator('#find-close').click();
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     await shown.focus();
@@ -84,28 +90,28 @@ const small = '# Small again\n\nBack under the limit.\n';
     // editor; the single-editor build must keep refusing to parse it.
     const huge = '# Huge\n\n' + '日'.repeat(750_000) + '\n\nFALLBACK NEEDLE\n' + 'line\n'.repeat(300);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/huge.md'); }, huge);
-    await shown.waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#editor-notice').isVisible(), true, 'an oversized document shows the Source notice');
-    assert.equal((await shown.inputValue()).length, huge.length, 'the oversized source is shown in full');
-    assert.equal(await shown.getAttribute('wrap'), 'off', 'fallback source stays unwrapped regardless of document size');
+    const virtual = page.locator('#virtual-source .cm-content');
+    await virtual.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#editor-notice').isVisible(), true);
+    assert.equal(await page.evaluate(() => virtualSource.content.length), huge.length);
     await page.keyboard.press('Control+f');
     await page.locator('#find-input').fill('FALLBACK NEEDLE');
     await page.waitForFunction(() => $('find-result').textContent === '1 / 1');
-    assert.equal(await shown.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), 'FALLBACK NEEDLE');
-    assert.equal(await page.locator('#source-find-overlay span').isVisible(), true);
-    assert.equal(await page.evaluate(() => wrappedSourceProbe === null), true, 'large fallback search measures only the matching line');
-    const longMatch = await shown.evaluate(input => {
-      const range = { from: input.value.indexOf('FALLBACK NEEDLE'), to: input.value.length };
-      const rects = sourceMatchRects(input, range);
-      revealSourceRange(input, range, rects[0]);
-      return { paintRows: rects.length, selectedToEnd: input.selectionEnd === range.to };
+    await page.locator('#virtual-source .source-active-match').waitFor();
+    assert.equal(await page.evaluate(() => {
+      const { anchor, head } = virtualSource.selection;
+      return current.content.slice(anchor, head);
+    }), 'FALLBACK NEEDLE');
+    const longMatch = await page.evaluate(() => {
+      const from = current.content.indexOf('FALLBACK NEEDLE'), to = current.content.length;
+      revealSourceRange($('document-source'), { from, to });
+      return virtualSource.selection.head === to && wrappedSourceProbe === null;
     });
-    assert.ok(longMatch.paintRows <= 96, 'long matches cap highlight geometry independently of the selection');
-    assert.equal(longMatch.selectedToEnd, true, 'long matches select the full source range');
+    assert.ok(longMatch, 'virtual selection reaches the last line without a textarea layout probe');
     await page.locator('#find-close').click();
 
     // Dropping back under the limit restores the editor.
-    await shown.fill(small);
+    await page.evaluate(text => replaceSourceText(0, current.content.length, text), small);
     await page.locator('#retry-preview').click();
     await page.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#editor-notice').isVisible(), false, 'the notice clears for a normal document');

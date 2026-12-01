@@ -17,7 +17,7 @@ import { parser as markdownParser, GFM } from '@lezer/markdown';
 
 import budget from '../document-budget.js';
 const OFFSCREEN_PARAGRAPH_THRESHOLD = 1500;
-const MAX_DEFERRED_PARAGRAPH_LENGTH = 80;
+const MAX_DEFERRED_PARAGRAPH_LENGTH = 400;
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'OS', 'Super', 'Hyper']);
 // Rendered formulas are single rich atoms. Their TeX source has no visible
@@ -2836,7 +2836,11 @@ export function createRichEditor(parent, options) {
     const dom = document.createElement('p');
     const update = next => {
       if (next.type !== schema.nodes.paragraph) return false;
-      dom.toggleAttribute('data-folio-short-paragraph', next.content.size <= MAX_DEFERRED_PARAGRAPH_LENGTH);
+      const length = next.content.size;
+      if (length <= MAX_DEFERRED_PARAGRAPH_LENGTH) {
+        const lines = String(Math.max(1, Math.ceil(length / 80)));
+        if (dom.dataset.folioLines !== lines) dom.dataset.folioLines = lines;
+      } else dom.removeAttribute('data-folio-lines');
       return true;
     };
     update(node);
@@ -2854,7 +2858,7 @@ export function createRichEditor(parent, options) {
     if (!view.dom.classList.contains('folio-many-blocks')) return view.coordsAtPos(pos);
     const $pos = view.state.doc.resolve(pos);
     const block = $pos.depth ? view.nodeDOM($pos.before(1)) : view.nodeDOM(pos);
-    if (!(block instanceof HTMLElement) || !block.hasAttribute('data-folio-short-paragraph')
+    if (!(block instanceof HTMLElement) || !block.hasAttribute('data-folio-lines')
         || getComputedStyle(block).contentVisibility !== 'auto') return view.coordsAtPos(pos);
 
     const scroller = view.dom.closest('#reader-scroll');
@@ -3505,6 +3509,14 @@ export function createRichEditor(parent, options) {
     if (handleDrag) return;
     queueHover(event.clientX, event.clientY, event.target instanceof Element ? event.target : null);
   }
+  function tableControlBounds(wrapper) {
+    const viewport = wrapper.getBoundingClientRect();
+    const table = wrapper.querySelector('table')?.getBoundingClientRect();
+    // The expand button reserves space above the grid inside the wrapper.
+    // Keep horizontal handles within its scroll viewport and vertical handles on the grid.
+    return table ? { left: viewport.left, right: viewport.right, width: viewport.width,
+      top: table.top, bottom: table.bottom, height: table.height } : viewport;
+  }
   function updateHoverAnchor(clientX, clientY, rawTarget) {
     if (handleDrag) return;
     const target = rawTarget instanceof Element ? rawTarget : null;
@@ -3514,7 +3526,7 @@ export function createRichEditor(parent, options) {
     let wrapper = target.closest('.tableWrapper');
     const rectangles = new Map();
     const boundsFor = candidate => {
-      if (!rectangles.has(candidate)) rectangles.set(candidate, candidate.getBoundingClientRect());
+      if (!rectangles.has(candidate)) rectangles.set(candidate, tableControlBounds(candidate));
       return rectangles.get(candidate);
     };
     if (!wrapper || !view.dom.contains(wrapper)) {
@@ -4476,7 +4488,7 @@ export function createRichEditor(parent, options) {
       dropLine.hidden = true;
       return;
     }
-    const wrapRect = rectangles?.get(anchor.wrapper) || anchor.wrapper.getBoundingClientRect();
+    const wrapRect = rectangles?.get(anchor.wrapper) || tableControlBounds(anchor.wrapper);
     if (wrapRect.bottom < 0 || wrapRect.top > window.innerHeight || wrapRect.width <= 0 || wrapRect.height <= 0) {
       addRowBtn.hidden = true;
       addColBtn.hidden = true;

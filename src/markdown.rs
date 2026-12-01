@@ -161,24 +161,22 @@ fn check_node_budget<'a>(
 /// nesting depth, and the conservative LaTeX math scanning budget), parses the
 /// source with the same options used by the renderer
 /// (`markdown_options()`, `render.r#unsafe = true`, `render.sourcepos = true`),
-/// and then checks the AST node and list nesting budgets. It returns the first failure, or `None`
-/// when the document is within those budgets.
+/// and then checks the AST node and list nesting budgets. It returns the top-level block count on success.
 ///
 /// It deliberately does *not* render HTML, sanitize output, resolve images, or
 /// build edit blocks. That makes it a cheap approximation of the render budget:
 /// it covers source size, line count, nesting depth, LaTeX math scan work, and
 /// AST node count, but it does not predict the HTML-byte or image-byte limits
 /// that only rendering can discover.
-pub fn preview_check(source: &str, limits: &RenderLimits) -> Option<PreviewLimitError> {
-    if let Err(error) = preflight(source, limits) {
-        return Some(error);
-    }
+pub fn preview_check(source: &str, limits: &RenderLimits) -> Result<usize, PreviewLimitError> {
+    preflight(source, limits)?;
     let mut options = markdown_options();
     options.render.r#unsafe = true;
     options.render.sourcepos = true;
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options);
-    check_node_budget(root, limits).err()
+    check_node_budget(root, limits)?;
+    Ok(root.children().count())
 }
 
 #[allow(dead_code)] // used by unit tests and the editor fixture
@@ -1883,7 +1881,7 @@ mod tests {
             ..DEFAULT_RENDER_LIMITS
         };
         assert_eq!(
-            preview_check(&source, &limits).unwrap().kind,
+            preview_check(&source, &limits).unwrap_err().kind,
             PreviewLimitKind::ListDepth
         );
         assert_eq!(
@@ -1900,7 +1898,7 @@ mod tests {
                 ..limits
             }
         )
-        .is_none());
+        .is_ok());
     }
 
     #[test]
@@ -2109,13 +2107,13 @@ mod tests {
             ..DEFAULT_RENDER_LIMITS
         };
         let error = preview_check("# heading\n\nA paragraph with **bold** text.", &tight)
-            .expect("a document over the node budget must be reported");
+            .expect_err("a document over the node budget must be reported");
         assert_eq!(error.kind, PreviewLimitKind::AstNodes);
 
         assert_eq!(
             preview_check("# heading\n\nA small paragraph.", &DEFAULT_RENDER_LIMITS),
-            None,
-            "a small document under the default limits must pass"
+            Ok(2),
+            "a small document under the default limits reports its top-level block count"
         );
     }
 

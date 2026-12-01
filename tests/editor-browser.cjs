@@ -163,10 +163,10 @@ async function openEditor(source, viewport = { width: 1180, height: 900 }, optio
   }, source);
   if (options.bootstrap) await page.addInitScript(state => { const original=window.__TAURI__.core.invoke; window.__TAURI__.core.invoke=(command,args)=>command==='bootstrap'?Promise.resolve(state):original(command,args); }, options.bootstrap);
   await page.goto(pathToFileURL(path.resolve('ui/index.html')).href);
-  await page.waitForFunction(() => typeof editor !== 'undefined' && editor && !busy);
+  await page.waitForFunction(allowFallback => typeof editor !== 'undefined' && (editor || allowFallback && documentLimited) && !busy, Boolean(options.allowFallback));
   // Editor tests exercise editing; application tests can request Reading mode.
   if (options.reading) await page.evaluate(() => setDocumentMode('reading'));
-  if (!options.reading && !options.defaultMode) await page.evaluate(() => { if (typeof setDocumentMode === 'function') setDocumentMode('edit'); });
+  if (!options.reading && !options.defaultMode && !options.allowFallback) await page.evaluate(() => { if (typeof setDocumentMode === 'function') setDocumentMode('edit'); });
   return {
     browser, page, errors, requests,
     async holdOpen(path, content, failure = null) { await page.evaluate(({ path, content, failure }) => holdOpen(path, content, failure), { path, content, failure }); },

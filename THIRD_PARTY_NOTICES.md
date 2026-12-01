@@ -40,5 +40,6 @@ Rust and development-only npm dependencies are listed in `Cargo.lock` and
 
 The offline editor bundle uses pinned ProseMirror, CodeMirror, Markdown-it,
 Lezer, diff and their dependencies. Exact package versions and bundled license
-texts are generated into `ui/vendor/editor/NOTICE.txt` by
+texts are generated into `ui/vendor/editor/NOTICE.txt` and
+`ui/vendor/source/NOTICE.txt` by
 `npm run build:editor`; source and the lockfile are included in this repository.

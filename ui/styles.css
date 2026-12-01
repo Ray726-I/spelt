@@ -4418,6 +4418,12 @@ dialog {
 .recent-submenu { position:relative; }
 #open-recent-menu { position:fixed; margin:0; width:max-content; min-width:min(240px,calc(100vw - 16px)); max-width:min(320px,calc(100vw - 16px)); max-height:calc(100vh - 16px); overflow-y:auto; z-index:61; }
 #open-recent-menu .menu-item { padding-left:10px; overflow:hidden; text-overflow:ellipsis; display:block; }
+#virtual-source { height:100%; min-height:0; }
+#virtual-source .cm-editor { height:100%; color:var(--fg); background:var(--bg); font-size:var(--text-size); }
+#virtual-source .cm-scroller { overflow:auto; font:inherit; font-family:var(--font-mono); line-height:1.7; }
+#virtual-source .cm-content { padding:28px max(24px,calc((100% - 1000px)/2)); caret-color:var(--fg); }
+#virtual-source .source-active-match { background:var(--find-highlight, #c7983059); }
+#virtual-source .cm-focused { outline:none; }
 .document-source { display:block; width:100%; min-height:100%; resize:none; margin:0; border:0; outline:0; padding:28px max(24px,calc((100% - 1000px)/2)); background:var(--bg); color:var(--fg); font:var(--text-size)/1.7 var(--font-mono); tab-size:4; }
 #reader-scroll:has(> .document-source:not([hidden])) { position:relative; }
 #source-find-overlay { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
@@ -4445,14 +4451,17 @@ html[data-reading-font="mono"] { --font-reading:var(--font-mono); }
 .markdown { line-height:var(--document-line-height,1.7); }
 html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-reading-width,var(--reading-width)); }
 .markdown p,.markdown ul,.markdown ol { margin-bottom:var(--document-paragraph-spacing,1.15em); }
-/* Limit one-line estimates to short prose in a wide viewport. Long, wrapped
-   paragraphs can accumulate enough height error to move the saved passage. */
+/* Use estimated rows only for bounded prose; reuse the measured height after first layout. */
 @media screen and (min-width: 840px) {
   @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
-    .ProseMirror.folio-many-blocks > p[data-folio-short-paragraph]:not(:has(.image-widget, .math-inline, .html-inline, br, .soft-break)) {
+    .ProseMirror.folio-many-blocks > p[data-folio-lines]:not(:has(.image-widget, .math-inline, .html-inline, br, .soft-break)) {
       content-visibility: auto;
-      contain-intrinsic-block-size: auto 1lh;
+      contain-intrinsic-block-size: auto var(--estimated-prose-height, 1lh);
     }
+    .folio-many-blocks > [data-folio-lines="2"] { --estimated-prose-height: 2lh; }
+    .folio-many-blocks > [data-folio-lines="3"] { --estimated-prose-height: 3lh; }
+    .folio-many-blocks > [data-folio-lines="4"] { --estimated-prose-height: 4lh; }
+    .folio-many-blocks > [data-folio-lines="5"] { --estimated-prose-height: 5lh; }
   }
 }
 html[data-heading-style="plain"] .markdown h2 { border-left:0; padding-left:0; }
@@ -4489,7 +4498,7 @@ body.focus-mode .app-menubar { display:none; }
   body { display:block; height:auto; overflow:visible; background:white; color:black; }
   .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#toast,dialog,.folio-table-tools,.math-edit { display:none!important; }
   #workspace,#document-view,.document-body,#reader-scroll { display:block!important; height:auto; overflow:visible; }
-  #document-source,#source-find-overlay { display:none!important; }
+  #virtual-source,#document-source,#source-find-overlay { display:none!important; }
   #preview { display:block!important; max-width:none; color:black; padding:0; }
   .markdown { --read-body:black; --read-strong:black; }
   .markdown h1,.markdown h2,.markdown h3 { break-after:avoid; }

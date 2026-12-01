@@ -124,6 +124,10 @@ function mappedLeaf(text, sourceFrom, sourceTo, names, charMap, extra = {}) {
 function sliceLeaf(leaf, start, length) {
   if (leaf.kind !== 'text') return leaf;
   const text = leaf.text.slice(start, start + length);
+  if (leaf.linear) {
+    const sourceFrom = leaf.sourceFrom + start;
+    return { ...leaf, text, sourceFrom, sourceTo: sourceFrom + length };
+  }
   let charMap = null;
   if (leaf.charMap) {
     charMap = leaf.charMap.slice(start, start + length);
@@ -635,7 +639,12 @@ export function buildLedger(source, doc, options = {}) {
   }
 
   function mapParagraph(pmNode, pmFrom, lezerNode, owner, range) {
-    mapTextBlock(pmNode, pmFrom, lezerNode, owner, range || { from: lezerNode.from, to: lezerNode.to });
+    const from = range?.from ?? lezerNode.from;
+    let to = range?.to ?? lezerNode.to;
+    // Markdown trims horizontal padding at the paragraph end. It stays in the
+    // source gap, outside the range that maps to editable rich text.
+    while (to > from && (source[to - 1] === ' ' || source[to - 1] === '\t')) to--;
+    mapTextBlock(pmNode, pmFrom, lezerNode, owner, { from, to });
   }
 
   function mapHeading(pmNode, pmFrom, lezerNode, owner) {

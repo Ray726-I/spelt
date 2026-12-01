@@ -52,7 +52,12 @@ Text.
     assert.ok(rhythm.quoteRadius >= 10, 'the callout uses the same rounded cards as math blocks');
     assert.equal(rhythm.quoteBorder, 3, 'the callout keeps its accent edge');
     assert.ok(rhythm.mathTop <= 10 && rhythm.mathBottom <= 10, 'math blocks use denser vertical padding');
-    assert.ok(rhythm.diagramTop >= 10 && rhythm.diagramBottom > rhythm.diagramTop, 'diagrams get deliberate vertical breathing room');
+    assert.ok(rhythm.diagramTop >= 32 && rhythm.diagramBottom >= 10, 'Edit leaves room for the code fence controls');
+    await page.evaluate(() => setDocumentMode('reading'));
+    assert.ok(await page.locator('.mermaid-host').first().evaluate(node => {
+      const style = getComputedStyle(node);
+      return parseFloat(style.paddingTop) >= 10 && parseFloat(style.paddingBottom) > parseFloat(style.paddingTop);
+    }), 'Read uses the compact diagram spacing');
 
     // The all-documents control is used to open the palette and receives focus
     // back when it closes. Keyboard focus retains a visible outline as well

@@ -3,6 +3,7 @@
 let editor = null, editorDocument = null, editorPath = null, outlineTimer, documentLimited = false;
 let outlineRevision = 0;
 // Larger files stay in Source to skip the rich editor's full parse.
+const MAX_AUTOMATIC_RICH_BLOCKS = 5000;
 const MAX_RICH_LENGTH = 2 * 1024 * 1024;
 let previewLimitSource = null;
 function overRichByteLimit(content) {
@@ -34,6 +35,9 @@ function changeContent(content) {
   if (editor) { editor.replaceContent(content); return; }
   if (content === current.content) return;
   if (!FolioDocumentBudget.allows(content)) { toast(FolioDocumentBudget.message); return; }
+  publishFallbackContent(content);
+}
+function publishFallbackContent(content) {
   current.content = content;
   documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
   if (documentLimited) {
@@ -42,9 +46,14 @@ function changeContent(content) {
   }
 }
 function undoRedo(redo = false) {
-  if (editor) return editor.undo(redo);
+  if (editor) {
+    const changed = editor.undo(redo);
+    if (changed && virtualSource) syncDocumentMode();
+    return changed;
+  }
   if (!documentLimited || documentMode !== 'source' || !documentWritable()) return false;
-  $('document-source').focus({ preventScroll: true });
+  if (virtualSource) return virtualSource.history(redo);
+  focusSource();
   return document.execCommand(redo ? 'redo' : 'undo');
 }
 function editorPresentation(_show, locked, fallback) {
@@ -253,7 +262,9 @@ function editValue({ title, value, placeholder = '' }) {
 
 function showSourceFallback(reason, failed = false) {
   documentLimited = true;
-  previewLimitSource = failed ? null : current.content;
+  const dense = reason === 'block-count';
+  previewLimitSource = failed || dense ? null : current.content;
+  $('retry-preview').textContent = dense ? 'Open formatted view' : 'Retry formatted view';
   editor?.destroy(); editor = null; editorDocument = current; editorPath = current.path;
   documentMode = 'source';
   if (current.view) delete current.view.editor;
@@ -265,6 +276,7 @@ function showSourceFallback(reason, failed = false) {
   $('editor-notice').hidden = false;
   $('editor-notice-message').textContent = failed
     ? 'The formatted view could not load. You can still work in Source.'
+    : dense ? 'This document has many blocks. Source mode keeps typing responsive.'
     : 'This file is too large or complex for the formatted view. You can still work in Source.';
   $('retry-preview').hidden = false;
   syncPreviewRetry(current.content);
@@ -288,13 +300,13 @@ $('retry-preview').onclick = () => enqueue(async () => {
   setTransitionLocked(true);
   try {
     editorDocument = null;
-    await mountUnifiedEditor();
+    await mountUnifiedEditor({ allowDense: true });
   } finally { setTransitionLocked(wasLocked); }
   if (current !== owner || documentLimited) return;
   setDocumentMode(current.writable === false ? 'reading' : 'edit');
   restoreDocumentViewportAnchor(anchor);
 });
-async function mountUnifiedEditor() {
+async function mountUnifiedEditor({ allowDense = false } = {}) {
   if (!current.active) {
     editor?.destroy(); editor = null; editorDocument = null; documentLimited = false;
     $('editor-notice').hidden = true;
@@ -327,8 +339,13 @@ async function mountUnifiedEditor() {
     try {
       const result = await invoke('preview_check', { content: current.content });
       limited = result?.limited ? String(result.limited) : false;
+      if (!limited && result?.blocks > MAX_AUTOMATIC_RICH_BLOCKS && !documentAtOpen.allowDenseRich) {
+        if (allowDense) documentAtOpen.allowDenseRich = true;
+        else limited = 'block-count';
+      }
     } catch { limited = 'check'; failed = true; }
   }
+  await prepareSourceSurface(documentAtOpen, limited);
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   if (limited) {
     await showSourceFallback(String(limited), failed);
@@ -465,7 +482,7 @@ $('lock-document').onclick = () => editor?.setLocked(!editor.isLocked());
 $('source-snapshot').onclick = openSourceSnapshot;
 function closeSourceSnapshot() {
   $('source-dialog').close();
-  if (documentMode === 'source') $('document-source').focus({ preventScroll: true });
+  if (documentMode === 'source') focusSource();
   else editor?.focus();
 }
 $('source-snapshot-close').onclick = closeSourceSnapshot;

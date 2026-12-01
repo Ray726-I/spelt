@@ -17,7 +17,7 @@ function stats(values) {
   return { median: sorted[Math.floor(sorted.length / 2)] ?? null, p95: sorted[Math.max(0, Math.ceil(sorted.length * .95) - 1)] ?? null, worst: sorted.at(-1) ?? null, count: sorted.length };
 }
 function args(argv) {
-  const result = { sizes: [10, 50, 100], chars: 12, warmup: 3, scenarios, positions: ['start'] };
+  const result = { sizes: [10, 50, 100], chars: 100, warmup: 3, scenarios, positions: ['start'] };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i].replace(/^--/, '');
     if (key === 'sizes') result.sizes = argv[++i].split(',').map(Number);
@@ -39,6 +39,7 @@ async function run() {
   const options = args(process.argv.slice(2));
   const report = { timestamp: new Date().toISOString(), environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0]?.model, cpus: os.cpus().length, node: process.version, bundleSHA256: crypto.createHash('sha256').update(fs.readFileSync('ui/vendor/editor/editor.js')).digest('hex'), build: 'checked-in production editor bundle, browser shell with mocked Tauri bridge', viewport: '1180x900', refresh: 'headless virtual display; rAF intervals reported, physical refresh unknown' }, options, limitations: ['Canonical publication includes a minimal setter hook; no layout/geometry instrumentation in this pass.', 'keyDownToSource applies only to keyboard events; Unicode insertText starts at beforeinput.', 'Double-rAF from beforeinput is a frame approximation, not input-to-paint or presentation.', 'EventTiming durations (where supported) are browser event-to-next-render estimates rounded by the browser and thresholded at 16ms; include warmup events and are not native presentation timestamps.', 'Composition is synthetic compositionstart/end around browser insertText; no OS IME, candidate UI, or native WebKit measured.'], results: [] };
   for (const kb of options.sizes) {
+    if (kb > 2048) throw Error('Rich editing is limited to 2 MiB. Use bench:session with fallback for larger files.');
     const session = await openEditor(fixture(kb * 1024));
     const { page } = session;
     try {
@@ -67,16 +68,19 @@ async function run() {
       });
       for (const position of options.positions) for (const scenario of options.scenarios) {
         if (!scenarios.includes(scenario)) throw Error(`Unknown scenario: ${scenario}`);
-        await page.evaluate(({ scenario, position, edits }) => {
+        const needsBackspaceRun = await page.evaluate(({ scenario, position, edits }) => {
           const paragraphs = document.querySelectorAll('#preview .ProseMirror > p');
           // The last paragraph may end in truncated fixture syntax.
           const p = paragraphs[position === 'start' ? 0 : position === 'middle' ? Math.floor(paragraphs.length / 2) : Math.max(0, paragraphs.length - 2)];
           const node = scenario === 'marked' ? p.querySelector('strong').firstChild : p.firstChild;
           const offset = scenario === 'boundary' ? node.length : Math.min(scenario === 'backspace' ? 35 : 8, node.length);
-          if (scenario === 'backspace' && edits > offset) throw Error('Reduce --chars or --warmup to keep Backspace in its starting text run.');
           const range = document.createRange(); range.setStart(node, offset); range.collapse(true);
           const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); p.closest('[contenteditable]').focus();
+          return scenario === 'backspace' && edits > offset;
         }, { scenario, position, edits: options.warmup + options.chars });
+        // Prepare a continuous deletion run outside the timed interval. Every
+        // measured Backspace then stays inside the selected text block.
+        if (needsBackspaceRun) await page.keyboard.insertText('x'.repeat(options.chars + options.warmup));
         await page.waitForTimeout(100);
         await page.evaluate(() => { __bench.events = []; });
         const samples = [], bailReasons = {};

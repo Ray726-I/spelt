@@ -35,8 +35,12 @@ should outlive any one feature pass. Current performance numbers live in
 - The Source snapshot is the exact live buffer, including unsaved changes, and
   works even when no rich editor is mounted.
 - Rich editing is capped at 2 MiB (`MAX_RICH_LENGTH` in `ui/editor.js`). Larger
-  documents keep their complete Markdown available read-only; the source buffer
-  itself is capped at 20 MiB.
+  documents open in editable Source, up to the 20 MiB document limit. The
+  native preview check counts top-level blocks. Above 5,000 blocks, Source
+  opens by default and the user can opt into formatted editing within the
+  existing rich size and structural limits. Source uses a virtualized
+  CodeMirror viewport for these dense documents, files above the rich byte
+  limit, and buffers with at least 1,048,576 UTF-16 code units.
 - Lock, undo/redo, selection and copy all operate on the canonical document,
   not on a second editor copy.
 - Paste prefers the clipboard's `text/plain` payload, even when `text/html` is

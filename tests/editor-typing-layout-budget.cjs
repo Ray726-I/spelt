@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { openEditor } = require('./editor-browser.cjs');
 (async () => {
-  const tail = 'Distinct paragraph near the end.';
+  const tail = 'A wrapped paragraph with ordinary prose. '.repeat(5) + 'Distinct paragraph near the end.';
   const source = '# Large document\n\nEditable opening paragraph.\n\n' + 'A paragraph with **bold** and a [link](https://example.com).\n\n'.repeat(1800) + tail + '\n';
   const session = await openEditor(source);
   try {

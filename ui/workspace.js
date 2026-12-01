@@ -68,7 +68,7 @@ function rememberDocument() {
   finishEditorComposition();
   editor?.checkpoint(); editor?.captureSelection?.();
   current.view = { editor: editor?.captureSession(), mode: documentMode, readOnly: documentReadOnly,
-    scroll: $('reader-scroll').scrollTop, sourceScroll: $('document-source').scrollTop,
+    scroll: $('reader-scroll').scrollTop, sourceScroll: sourceScroller().scrollTop,
     outline: outlineEntries.filter(e => outlineCollapsed.has(e.key || e.id)).map(e => e.offset),
     outlineScroll: $('outline-items').scrollTop,
     find: $('find-input').value, findOpen: !$('find-bar').hidden, replaceOpen: !$('replace-bar').hidden,
@@ -151,7 +151,7 @@ function rememberWorkspacePosition() {
   if (restoringWorkspace || !current.path || !current.documentId || transitionLocked || $('document-view').hidden) return;
   current.workspacePosition = {
     mode: documentMode, scroll: $('reader-scroll').scrollTop,
-    sourceScroll: $('document-source').scrollTop, anchor: typeof documentViewportAnchor === 'function' ? documentViewportAnchor() : null
+    sourceScroll: sourceScroller().scrollTop, anchor: typeof documentViewportAnchor === 'function' ? documentViewportAnchor() : null
   };
   persistWorkspace();
 }
@@ -169,7 +169,7 @@ for (const event of ['wheel', 'pointerdown', 'keydown']) {
 }
 window.addEventListener('pagehide', rememberWorkspacePosition);
 function restoreWorkspacePosition(doc) {
-  for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [$('document-source'), doc.view?.sourceScroll]]) {
+  for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [sourceScroller(), doc.view?.sourceScroll]]) {
     const behavior = element.style.scrollBehavior;
     element.style.scrollBehavior = 'auto';
     element.scrollTop = top || 0;

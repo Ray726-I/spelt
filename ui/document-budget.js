@@ -18,5 +18,20 @@
     if (length * 3 <= limit) return true;
     return allows(source.slice(0, from) + insert + source.slice(to));
   }
-  return { allows, allowsReplacement, message };
+  // A virtual editor supplies the inserted UTF-16 length per batch. Removing
+  // or inserting between surrogate halves can add at most four boundary bytes
+  // per splice. Recount the complete buffer only when this bound reaches the limit.
+  function trackEdits(source) {
+    let upper = Math.min(limit, source.length * 3);
+    return (next, insertedUnits, splices) => {
+      const bound = Math.min(next.length * 3, upper + insertedUnits * 3 + splices * 4);
+      if (bound <= limit) { upper = bound; return true; }
+      if (next.length > limit) return false;
+      const exact = encoder.encode(next).length;
+      if (exact > limit) return false;
+      upper = exact;
+      return true;
+    };
+  }
+  return { allows, allowsReplacement, trackEdits, limit, message };
 });

@@ -16,6 +16,7 @@ function clearDocumentViewportState() {
 }
 function documentWritable() { return focusedPane !== 'companion' && current.active && current.writable !== false && !documentReadOnly && !transitionLocked; }
 function sourceCaret(input) {
+  if (virtualSource) return virtualSource.selection;
   const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = input;
   return direction === 'backward' ? { anchor: end, head: start } : { anchor: start, head: end };
 }
@@ -52,6 +53,7 @@ function restoreSourceCaret() {
     to: Math.max(selection.anchor, selection.head), backward: selection.anchor > selection.head });
 }
 function sourceLineAtViewport(input) {
+  if (virtualSource) return virtualSource.lineAtViewport();
   const style = getComputedStyle(input);
   return Math.max(0, Math.floor((input.scrollTop + Math.max(0, 36 - parseFloat(style.paddingTop))) / (parseFloat(style.lineHeight) || 20)));
 }
@@ -129,6 +131,7 @@ function sourceMatchRects(input, { from, to }) {
   })), start, wrapped ? null : end) || [];
 }
 function revealSourceRange(input, range, first) {
+  if (virtualSource) return virtualSource.setSelection(range.backward ? range.to : range.from, range.backward ? range.from : range.to);
   const head = range.backward ? range.from : range.to;
   if (!first || range.from !== range.to) first = sourceMatchRects(input, { from: head, to: head })[0];
   input.setSelectionRange(range.from, range.to, range.backward ? 'backward' : 'forward');
@@ -142,6 +145,7 @@ function revealSourceRange(input, range, first) {
   }
 }
 function sourceOffsetAtViewport(input) {
+  if (virtualSource) return virtualSource.offsetAtViewport();
   const value = input.value;
   if (sourceUsesWrapping(input)) {
     return withSourceLayout(input, ({ top: topAt }) => {
@@ -185,6 +189,7 @@ function documentViewportAnchor() {
 function restoreDocumentViewportAnchor(offset) {
   if (!Number.isInteger(offset) || offset < 0 || offset > current.content.length) return false;
   if (documentMode === 'source') {
+    if (virtualSource) { virtualSource.restoreOffset(offset); return true; }
     const input = $('document-source'), style = getComputedStyle(input);
     const top = sourceTopAtOffset(input, offset);
     if (top === null) return false;
@@ -219,14 +224,16 @@ function syncDocumentMode() {
   if (editor && editor.isLocked() !== locked && !transitionLocked) editor.setLocked(locked);
   const source = $('document-source');
   source.readOnly = locked || (!editor && !documentLimited);
+  const virtual = syncVirtualSource(source.readOnly);
   const composingSource = sourceComposition?.owner === current && document.activeElement === source && !source.readOnly;
   if (documentLimited) $('document-source').setAttribute('wrap', 'off');
   else $('document-source').removeAttribute('wrap');
-  if (documentMode === 'source' && !composingSource && source.value !== current.content) {
+  if (!virtual && documentMode === 'source' && !composingSource && source.value !== current.content) {
     source.value = current.content;
   }
   if (documentMode === 'source' && editor?.isSource?.() && !composingSource) restoreSourceCaret();
-  $('document-source').hidden = !current.active || documentMode !== 'source';
+  source.hidden = virtual || !current.active || documentMode !== 'source';
+  if (virtual && source.value) source.value = '';
   if (wrappedSourceProbe && (source.hidden || !sourceUsesWrapping(source))) clearWrappedSourceProbe();
   $('preview').hidden = current.active && documentMode === 'source';
   const modeButton = $('document-mode-button');
@@ -261,13 +268,13 @@ function syncDocumentMode() {
     if (typeof syncDocumentChrome === 'function') syncDocumentChrome();
   }
   $('editor-lock-note').textContent = 'Read-only · You can select, copy, follow links and inspect the source. Turn off read-only to make changes.';
-  $('replace-one').disabled = $('replace-all').disabled = !documentWritable() || documentMode === 'reading' || !editor;
+  $('replace-one').disabled = $('replace-all').disabled = !documentWritable() || documentMode === 'reading' || (!editor && !documentLimited);
   document.querySelectorAll('[data-app-action]').forEach(button => {
     const action = button.dataset.appAction;
     if (['save', 'save-as', 'close', 'copy-path', 'rename', 'reveal', 'duplicate', 'html', 'pdf', 'find', 'replace', 'heading', 'top', 'bottom', 'reading', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'].includes(action)) button.disabled = !current.active;
     if (['rename', 'reveal', 'copy-path'].includes(action)) button.disabled = !current.path;
     if (['undo', 'redo', 'cut', 'paste', 'replace'].includes(action)) {
-      const usableSource = documentLimited && documentMode === 'source' && action !== 'replace';
+      const usableSource = documentLimited && documentMode === 'source';
       button.disabled = !documentWritable() || documentMode === 'reading' || (!editor && !usableSource);
     }
     if (action === 'find') button.disabled = !current.active && !activeFolder;
@@ -293,7 +300,7 @@ function setDocumentMode(next) {
   } else {
     editor?.checkpoint(); editor?.captureSelection?.();
   }
-  const reader = $('reader-scroll'), source = $('document-source');
+  const reader = $('reader-scroll'), source = sourceScroller();
   const previous = previousMode === 'source' ? source : reader;
   const previousTop = previous.scrollTop, previousHeight = previous.scrollHeight;
   const range = Math.max(0, previousHeight - previous.clientHeight);
@@ -314,10 +321,10 @@ function setDocumentMode(next) {
   if (leavingSource) editor?.setSourceOnly?.(false);
   syncDocumentMode(); closeAllMenus();
   syncFindSourceHint();
-  if (next === 'source') source.focus({ preventScroll: true });
+  if (next === 'source') focusSource();
   else if (next === 'edit') editor?.focus();
   else reader.focus({ preventScroll: true });
-  const target = next === 'source' ? source : reader;
+  const target = next === 'source' ? sourceScroller() : reader;
   const version = ++modeSwitchVersion;
   const restore = () => {
     if (current !== owner || documentMode !== next || version !== modeSwitchVersion) return;
@@ -669,6 +676,17 @@ async function editClipboard(action) {
   if (focusedPane === 'companion') { if (action === 'copy') return navigator.clipboard.writeText(window.getSelection()?.toString() || ''); if (action === 'select-all') { const range=document.createRange(); range.selectNodeContents($('companion-preview')); window.getSelection().removeAllRanges(); window.getSelection().addRange(range); } return; }
   if (!current.active) return;
   if (documentMode === 'source') {
+    if (virtualSource) {
+      const owner = current, snapshot = current.content, { anchor, head } = virtualSource.selection;
+      const from = Math.min(anchor, head), to = Math.max(anchor, head);
+      focusSource();
+      if (action === 'select-all') { virtualSource.setSelection(0, snapshot.length); return; }
+      if (action === 'copy' || action === 'cut') await navigator.clipboard.writeText(snapshot.slice(from, to));
+      const insert = action === 'paste' ? await navigator.clipboard.readText() : '';
+      if ((action === 'cut' || action === 'paste') && owner === current && snapshot === current.content)
+        replaceSourceText(from, to, insert);
+      return;
+    }
     const input = $('document-source'); input.focus();
     if (action === 'select-all') { input.select(); return; }
     const { selectionStart: from, selectionEnd: to } = input;
@@ -701,7 +719,7 @@ async function editClipboard(action) {
 function openReplace() { if (focusedPane === 'companion') return openCompanionFind(); if (!current.active) return; openFind(); findMachine.send('REPLACE'); $('replace-bar').hidden = false; syncDocumentChrome(); syncDocumentMode(); syncFindMachine(); }
 function replaceMatches(all) {
   clearTimeout(findRefreshTimer);
-  if (!documentWritable() || documentMode === 'reading' || !editor) return;
+  if (!documentWritable() || documentMode === 'reading' || (!editor && !documentLimited)) return;
   const query = $('find-input').value, replacement = $('replace-input').value;
   if (!query) return;
   let next;
@@ -713,7 +731,7 @@ function replaceMatches(all) {
     return regexSearch.run({ source, pattern: pattern.source, flags: pattern.flags, replacement }).then(result => {
       if (!result || current !== owner || current.content !== source || findVersion !== version || !documentWritable()) return;
       if (result.error) { $('find-result').textContent = result.error; return; }
-      editor.replaceContent(result.content); syncDocumentMode(); updateFind();
+      replaceFindContent(result.content); syncDocumentMode(); updateFind();
     });
   }
   if (findPending) {
@@ -730,14 +748,17 @@ function replaceMatches(all) {
       }
     }
     const match = matches[Math.max(0, findIndex)]; if (!match) return;
+    if (documentMode === 'source' && (!editor || virtualSource)) {
+      replaceSourceText(match.from, match.to, replacement); syncDocumentMode(); updateFind(); return;
+    }
     next = current.content.slice(0, match.from) + replacement + current.content.slice(match.to);
   }
-  editor.replaceContent(next); syncDocumentMode(); updateFind();
+  replaceFindContent(next); syncDocumentMode(); updateFind();
 }
 function jumpToSource(offset, end = offset) {
   if (documentMode === 'source') {
     const input = $('document-source');
-    input.focus({ preventScroll: true });
+    focusSource();
     revealSourceRange(input, { from: offset, to: end });
   }
   else editor?.selectRange(offset, end);
@@ -808,7 +829,7 @@ function runAppAction(action) {
     'zoom-in': () => zoomWindow(.1), 'zoom-out': () => zoomWindow(-.1), 'zoom-reset': () => zoomWindow(0, true),
     back: () => navigateDocumentHistory(-1), forward: () => navigateDocumentHistory(1),
     heading: () => { if (focusedPane === 'companion') focusPane('companion'); setOutline(true); $('outline-items').querySelector('button')?.focus(); },
-    top: () => { const scroller = $(focusedPane === 'companion' ? 'companion-scroll' : documentMode === 'source' ? 'document-source' : 'reader-scroll'); scroller.scrollTop = 0; }, bottom: () => { const scroller = $(focusedPane === 'companion' ? 'companion-scroll' : documentMode === 'source' ? 'document-source' : 'reader-scroll'); scroller.scrollTop = scroller.scrollHeight; },
+    top: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = 0; }, bottom: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),
     documentation: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt#readme' }),
     issue: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt/issues' }),
@@ -937,6 +958,11 @@ function initializeChrome() {
     sourceInputType = event.inputType || 'insertText';
     const insert = event.data ?? event.dataTransfer?.getData('text/plain') ??
       (sourceInputType === 'insertLineBreak' || sourceInputType === 'insertParagraph' ? '\n' : null);
+    // A bounded edit far below the byte ceiling needs no fallback selection snapshot.
+    if (!editor && insert != null && (current.content.length + insert.length) * 3 <= FolioDocumentBudget.limit) {
+      sourceBeforeInput = null;
+      return;
+    }
     sourceBeforeInput = sourceCaret(sourceInput);
     if (event.cancelable && insert != null && !sourceInsertionAllowed(current.content,
       Math.min(sourceBeforeInput.anchor, sourceBeforeInput.head), Math.max(sourceBeforeInput.anchor, sourceBeforeInput.head), insert)) {
@@ -955,7 +981,10 @@ function initializeChrome() {
     const composition = sourceComposition?.owner === current ? sourceComposition : null;
     applySourceInput(sourceInput, typing, before || composition?.before, composition);
   });
-  for (const event of ['select', 'click', 'keyup']) $('document-source').addEventListener(event, syncSourceSelection);
+  // Native selection changes cover keyboard navigation, pointer drags and
+  // programmatic selection. beforeinput records the exact pre-edit selection.
+  sourceInput.addEventListener('select', syncSourceSelection);
+  sourceInput.addEventListener('selectionchange', syncSourceSelection);
   sourceInput.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (editor && (event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) { event.preventDefault(); undoRedo(event.key.toLowerCase() === 'y' || event.shiftKey); syncDocumentMode(); }

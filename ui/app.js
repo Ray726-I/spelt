@@ -1304,6 +1304,7 @@ function openFind() {
   syncFindControl();
 }
 function clearHighlights() {
+  virtualSource?.match(null, false);
   $('source-find-overlay').hidden = true;
   editor?.clearHighlight?.();
 }
@@ -1386,6 +1387,7 @@ function positionSourceFindOverlay() {
   if (!overlay.hidden) overlay.firstElementChild.style.transform = `translate(${-input.scrollLeft}px,${-input.scrollTop}px)`;
 }
 function paintSourceFindMatch(match, reveal = false) {
+  if (virtualSource) { virtualSource.match(match, reveal); return; }
   const input = $('document-source');
   const rects = sourceMatchRects(input, match);
   const first = rects[0], overlay = $('source-find-overlay');
@@ -1440,7 +1442,7 @@ $('find-show-source').onclick = () => {
   requestAnimationFrame(() => {
     if (current !== owner || documentMode !== 'source') return;
     paintSourceFindMatch(match, true);
-    $('document-source').focus({ preventScroll: true });
+    focusSource();
   });
 };
 function nextFind(direction) {
@@ -1503,7 +1505,7 @@ function closeFind() {
   cancelFindSearch();
   findMachine.send('CLOSE');
   $('find-bar').hidden = true; $('replace-bar').hidden = true; syncDocumentChrome(); clearHighlights();
-  if (documentMode === 'source') $('document-source').focus({ preventScroll: true });
+  if (documentMode === 'source') focusSource();
   else editor?.focus();
   syncFindControl(); syncFindMachine();
 }
@@ -1657,7 +1659,7 @@ $('reload').onclick = () => {
     if (!(await allowDiscard())) { scheduleAutomaticSave(owner); return false; }
     return openPath(owner.path, true);
   });
-}; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); (documentMode === 'source' ? $('document-source') : $('reader-scroll')).focus({ preventScroll: true }); };
+}; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); if (documentMode === 'source') focusSource(); else $('reader-scroll').focus({ preventScroll: true }); };
 $('find-input').oninput = updateFind; $('find-next').onclick = () => nextFind(1); $('find-previous').onclick = () => nextFind(-1); $('find-close').onclick = closeFind;
 $('find-input').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); nextFind(event.shiftKey ? -1 : 1); } };
 function followHeadingLink(fragment) {
@@ -1748,6 +1750,7 @@ function clipboardImagePayload(event) {
   return { data: match[3], mime, size: Math.floor(match[3].length * 3 / 4) };
 }
 function insertSourceImageMarkdown(markdown, selection) {
+  if (virtualSource) return replaceSourceText(Math.min(selection.anchor, selection.head), Math.max(selection.anchor, selection.head), markdown);
   const input = $('document-source');
   const length = input.value.length;
   const anchor = Math.max(0, Math.min(Number(selection?.anchor ?? length), length));
@@ -1844,7 +1847,7 @@ function updateDropOverlay(paths) {
 document.addEventListener('paste', event => {
   if (event.defaultPrevented || !current.active) return;
   const target = event.target;
-  const inSource = target === $('document-source') || target?.closest?.('#document-source');
+  const inSource = target === $('document-source') || target?.closest?.('#document-source,#virtual-source');
   const inPreview = target?.closest?.('#preview');
   const readingSurface = documentMode === 'reading' && (target === document.body || target === document.documentElement || target?.closest?.('#reader-scroll'));
   if (!inSource && !inPreview && !readingSurface) return;
@@ -1928,11 +1931,11 @@ document.addEventListener('keydown', event => {
     // The editor is rebuilt during activation, so focus would otherwise fall
     // to <body> and swallow the next keystroke. Return it to the new document
     // when the shortcut was pressed from the document surface.
-    const wasEditing = Boolean(document.activeElement?.closest?.('#preview .ProseMirror')) || document.activeElement?.id === 'reader-scroll' || document.activeElement?.id === 'document-source';
+    const wasEditing = Boolean(document.activeElement?.closest?.('#preview .ProseMirror')) || document.activeElement?.id === 'reader-scroll' || document.activeElement?.closest?.('#document-source,#virtual-source');
     enqueue(async () => {
       if (!(await activateDocument(target))) return;
       if (!wasEditing) return;
-      if (documentMode === 'source') $('document-source').focus({ preventScroll: true });
+      if (documentMode === 'source') focusSource();
       else editor?.focus();
     });
     return;

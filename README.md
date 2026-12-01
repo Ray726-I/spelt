@@ -100,7 +100,10 @@ Preview work is bounded independently of file size: 200,000 lines and AST nodes,
 and 32 MiB of embedded image data URLs, counting repeated references. Local image
 reads are bounded and cached per render. If preview limits are exceeded, Spelt
 shows a diagnostic instead of truncating the document. Source provides the full
-Markdown so writable documents can still be changed and saved. Structural checks are conservative
+Markdown, with Find, Replace and undo available in writable files. Spelt also
+opens documents with more than 5,000 top-level blocks in Source by default.
+Choose **Open formatted view** to opt in when the file meets the rich editing
+limits. Structural checks are conservative
 for unusual indentation. Mermaid has a separate 256 KiB source and 8 MiB SVG limit.
 Folder and built-in picker listings may be incomplete when enumeration limits
 are reached; a notice identifies limited results rather than implying all

@@ -554,6 +554,8 @@ def title_is_dirty(title: str) -> bool:
 
 
 def show_bytes(label: str, value: bytes) -> str:
+    if len(value) > 1024:
+        return f"{label}={len(value)} bytes, ending {value[-16:]!r}"
     return f"{label}={value!r}"
 
 
@@ -716,6 +718,7 @@ def main() -> int:
         action="store_true",
         help="keep the temporary directory even on success",
     )
+    parser.add_argument("--large-source", action="store_true", help="exercise the virtual Source editor with an 8.4 MB file")
     args = parser.parse_args()
 
     if sys.platform != "linux":
@@ -746,7 +749,8 @@ def main() -> int:
     )
     scratch_dir.mkdir(parents=True, exist_ok=True)
     scratch = scratch_dir / "native-keyboard.md"
-    scratch.write_bytes(INITIAL)
+    initial = b"Large source prose.\n" * 420_000 + b"tail" if args.large_source else INITIAL
+    scratch.write_bytes(initial)
     log_path = scratch_dir / "app.log"
     log = log_path.open("wb")
 
@@ -811,6 +815,19 @@ def main() -> int:
 
         keyboard = Keyboard(x11)
         smoke = Smoke(x11, keyboard, window, scratch)
+        if args.large_source:
+            # Closing Find puts keyboard focus in the active Source surface.
+            keyboard.chord("f", ctrl=True)
+            time.sleep(0.2)
+            keyboard.chord("Escape")
+            time.sleep(0.2)
+            keyboard.chord("End", ctrl=True)
+            keyboard.type_text("x")
+            smoke.save_and_expect(initial + b"x", "large Source")
+            keyboard.chord("z", ctrl=True)
+            smoke.save_and_expect(initial, "large Source undo")
+            smoke.report()
+            return 0
         # Files now open in Reading mode. Select Edit through the real command
         # window before exercising OS-dispatched editor keystrokes.
         keyboard.chord("p", ctrl=True, shift=True)

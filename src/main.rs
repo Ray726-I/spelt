@@ -1537,14 +1537,24 @@ fn highlight_code(
 #[derive(Serialize)]
 struct PreviewCheck {
     limited: Option<String>,
+    blocks: usize,
 }
 
 #[tauri::command(async)]
 fn preview_check(content: String, webview: tauri::Webview) -> Result<PreviewCheck, String> {
     renderer::ensure_main(webview.label())?;
-    let limited = markdown::preview_check(&content, &markdown::DEFAULT_RENDER_LIMITS)
-        .map(|error| error.kind.as_str().to_string());
-    Ok(PreviewCheck { limited })
+    Ok(
+        match markdown::preview_check(&content, &markdown::DEFAULT_RENDER_LIMITS) {
+            Ok(blocks) => PreviewCheck {
+                limited: None,
+                blocks,
+            },
+            Err(error) => PreviewCheck {
+                limited: Some(error.kind.as_str().to_owned()),
+                blocks: 0,
+            },
+        },
+    )
 }
 
 /// Show the main window once the frontend says it is ready. Idempotent: later

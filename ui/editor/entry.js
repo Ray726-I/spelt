@@ -5,7 +5,7 @@ import { headingFromRawBlock } from './headings.js';
 import 'prosemirror-view/style/prosemirror.css';
 import 'prosemirror-tables/style/tables.css';
 
-const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+import budget from '../document-budget.js';
 function setScrollInstant(scroller, top) {
   const behavior = scroller.style.scrollBehavior;
   scroller.style.scrollBehavior = 'auto';
@@ -83,9 +83,9 @@ export function create(options) {
   const isUserLocked = () => locked;
   function record(next, after, before, typing = true, composition = null) {
     if (isLocked() || next === content) return;
-    if (next.length > MAX_SOURCE_BYTES / 4 && new TextEncoder().encode(next).length > MAX_SOURCE_BYTES) {
-      options.message('This edit would exceed the 20 MiB document limit. The previous document is preserved.');
-      richEditor?.setDocument(content, before || sourceSelection);
+    if (!budget.allows(next)) {
+      options.message(budget.message);
+      if (!sourceOnly) richEditor?.setDocument(content, before || sourceSelection);
       return;
     }
     const now = Date.now();
@@ -244,6 +244,7 @@ export function create(options) {
     replaceSource(next, selection, typing = true, before = null, composition = null) {
       if (next === content) { if (selection) sourceSelection = selection; return; }
       record(next, selection, before || sourceSelection, typing, composition);
+      if (content !== next) return;
       if (selection) sourceSelection = selection;
       richStale = true;
     },

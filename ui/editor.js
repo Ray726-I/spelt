@@ -33,6 +33,7 @@ function closeEditorPopups() {
 function changeContent(content) {
   if (editor) { editor.replaceContent(content); return; }
   if (content === current.content) return;
+  if (!FolioDocumentBudget.allows(content)) { toast(FolioDocumentBudget.message); return; }
   current.content = content;
   documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
   if (documentLimited) {

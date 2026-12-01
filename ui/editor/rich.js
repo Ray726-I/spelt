@@ -15,7 +15,7 @@ import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit } from './sou
 import { createHeadingMetadata } from './headings.js';
 import { parser as markdownParser, GFM } from '@lezer/markdown';
 
-const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+import budget from '../document-budget.js';
 const OFFSCREEN_PARAGRAPH_THRESHOLD = 1500;
 const MAX_DEFERRED_PARAGRAPH_LENGTH = 80;
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
@@ -412,9 +412,8 @@ export function createRichEditor(parent, options) {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
       return { handled: true, committed: false };
     }
-    const sourceLength = model.source.length - (to - from) + insert.length;
-    if (sourceLength > MAX_SOURCE_BYTES || (sourceLength > MAX_SOURCE_BYTES / 4 && new TextEncoder().encode(model.source.slice(0, from) + insert + model.source.slice(to)).length > MAX_SOURCE_BYTES)) {
-      options.message('This edit would exceed the 20 MiB document limit. The previous document is preserved.');
+    if (!budget.allowsReplacement(model.source, from, to, insert)) {
+      options.message(budget.message);
       return { handled: true, committed: false };
     }
     let patched;

@@ -459,6 +459,9 @@ pub fn save_to_destination(
     if bom {
         content.to_mut().insert(0, '\u{feff}');
     }
+    if content.len() as u64 > MAX_DOCUMENT_BYTES {
+        return Err("This document exceeds Spelt's current 20 MB limit.".into());
+    }
     let normalized_ending = if crlf { "CRLF" } else { "LF" };
     let (metadata, fingerprint, line_ending) =
         match write_atomically(&destination, &content, baseline)? {
@@ -782,6 +785,21 @@ fn write_atomically_portable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_limits_include_encoded_line_endings_and_bom() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("limit.md");
+        let mut text = "a".repeat(MAX_DOCUMENT_BYTES as usize - 5);
+        text.push('\n');
+        save_with_encoding(&path, &text, None, false, Some((true, true))).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(original.len() as u64, MAX_DOCUMENT_BYTES);
+        text.push('!');
+        let error = save_with_encoding(&path, &text, None, true, Some((true, true))).unwrap_err();
+        assert!(error.message().contains("limit"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
 
     #[test]
     fn clean_save_preserves_mixed_line_endings_and_checks_disk_changes() {

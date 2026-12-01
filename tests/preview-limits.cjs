@@ -38,6 +38,25 @@ const small = '# Small again\n\nBack under the limit.\n';
     assert.equal(await page.evaluate(() => current.content), limited, 'the canonical buffer is complete');
     assert.equal(await shown.inputValue(), limited, 'the complete Markdown is shown, not truncated');
     assert.equal(await page.locator('#retry-preview').isDisabled(), true, 'unchanged structural limits are permanent');
+    const guard = await shown.evaluate(input => {
+      const initial = current.content;
+      const oversized = '日'.repeat(Math.ceil(20 * 1024 * 1024 / 3));
+      input.setSelectionRange(1, 3, 'backward');
+      const typing = new InputEvent('beforeinput', { cancelable: true, inputType: 'insertText', data: oversized });
+      input.dispatchEvent(typing);
+      const clipboard = new DataTransfer();
+      clipboard.setData('text/plain', oversized);
+      const paste = new ClipboardEvent('paste', { cancelable: true, clipboardData: clipboard });
+      input.dispatchEvent(paste);
+      const before = new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: oversized });
+      input.dispatchEvent(before);
+      input.value = oversized;
+      input.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText' }));
+      return { typing: typing.defaultPrevented, paste: paste.defaultPrevented,
+        preserved: current.content === initial && input.value === initial,
+        selection: [input.selectionStart, input.selectionEnd, input.selectionDirection] };
+    });
+    assert.deepEqual(guard, { typing: true, paste: true, preserved: true, selection: [1, 3, 'backward'] });
     await page.keyboard.press('Control+f');
     await page.locator('#find-input').fill('LIMIT');
     assert.equal(await page.locator('#find-result').textContent(), '1 / 1');

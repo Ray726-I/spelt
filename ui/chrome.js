@@ -22,9 +22,25 @@ function sourceCaret(input) {
 function flushSourceComposition() {
   if (sourceComposition?.owner !== current || documentMode !== 'source' || !documentWritable()) return;
   const input = $('document-source');
-  if (input.value === current.content) return;
-  if (editor) editor.replaceSource(input.value, sourceCaret(input), true, sourceComposition.before, sourceComposition);
-  else if (documentLimited) changeContent(input.value);
+  applySourceInput(input, true, sourceComposition.before, sourceComposition);
+}
+function applySourceInput(input, typing, before, composition) {
+  const value = input.value;
+  if (value === current.content) return;
+  if (editor) editor.replaceSource(value, sourceCaret(input), typing, before, composition);
+  else if (documentLimited) changeContent(value);
+  if (value !== current.content) {
+    input.value = current.content;
+    if (before) input.setSelectionRange(Math.min(before.anchor, before.head), Math.max(before.anchor, before.head),
+      before.anchor > before.head ? 'backward' : 'forward');
+  }
+}
+function sourceInsertionAllowed(content, from, to, insert) {
+  // Textarea values normalize clipboard line endings before committing.
+  const normalized = insert.includes('\r') ? insert.replace(/\r\n?/g, '\n') : insert;
+  if (FolioDocumentBudget.allowsReplacement(content, from, to, normalized)) return true;
+  toast(FolioDocumentBudget.message);
+  return false;
 }
 function restoreSourceCaret() {
   if (documentMode !== 'source' || !editor) return;
@@ -659,11 +675,12 @@ async function editClipboard(action) {
     editor?.setSourceSelection?.(sourceCaret(input));
     const owner = current, snapshot = input.value;
     if (action === 'copy' || action === 'cut') {
-      await navigator.clipboard.writeText(input.value.slice(from, to));
+      await navigator.clipboard.writeText(snapshot.slice(from, to));
       if (action === 'cut' && owner === current && snapshot === input.value && documentMode === 'source' && documentWritable() && !input.readOnly) { input.setRangeText('', from, to, 'end'); input.dispatchEvent(new InputEvent('input', { inputType: 'deleteByCut' })); }
     } else if (action === 'paste' && !input.readOnly) {
       const text = await navigator.clipboard.readText();
       if (owner !== current || snapshot !== input.value || !documentWritable() || documentMode !== 'source') return;
+      if (!sourceInsertionAllowed(snapshot, from, to, text)) return;
       input.setRangeText(text, from, to, 'end'); input.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste' }));
     }
     return;
@@ -910,21 +927,33 @@ function initializeChrome() {
     flushSourceComposition();
     sourceComposition = null;
   });
+  sourceInput.addEventListener('paste', event => {
+    const text = event.clipboardData?.getData('text/plain');
+    if (event.cancelable && text && !sourceInsertionAllowed(current.content, sourceInput.selectionStart, sourceInput.selectionEnd, text)) {
+      event.preventDefault();
+    }
+  });
   sourceInput.addEventListener('beforeinput', event => {
-    sourceBeforeInput = syncSourceSelection() || { anchor: $('document-source').selectionStart, head: $('document-source').selectionEnd };
     sourceInputType = event.inputType || 'insertText';
+    const insert = event.data ?? event.dataTransfer?.getData('text/plain') ??
+      (sourceInputType === 'insertLineBreak' || sourceInputType === 'insertParagraph' ? '\n' : null);
+    sourceBeforeInput = sourceCaret(sourceInput);
+    if (event.cancelable && insert != null && !sourceInsertionAllowed(current.content,
+      Math.min(sourceBeforeInput.anchor, sourceBeforeInput.head), Math.max(sourceBeforeInput.anchor, sourceBeforeInput.head), insert)) {
+      event.preventDefault();
+      sourceBeforeInput = null;
+      return;
+    }
+    editor?.setSourceSelection?.(sourceBeforeInput);
   });
   sourceInput.addEventListener('input', event => {
-    const input = $('document-source');
-    if (!documentWritable() || documentMode !== 'source') { input.value = current.content; return; }
     const before = sourceBeforeInput;
     const typing = ['insertText', 'insertCompositionText', 'deleteContentBackward', 'deleteContentForward'].includes(event.inputType || sourceInputType);
     sourceBeforeInput = null;
     sourceInputType = 'insertText';
+    if (!documentWritable() || documentMode !== 'source') { sourceInput.value = current.content; return; }
     const composition = sourceComposition?.owner === current ? sourceComposition : null;
-    if (editor) editor.replaceSource(input.value, sourceCaret(input), typing, before || composition?.before, composition);
-    else if (documentLimited) changeContent(input.value);
-    if (input.value !== current.content) input.value = current.content;
+    applySourceInput(sourceInput, typing, before || composition?.before, composition);
   });
   for (const event of ['select', 'click', 'keyup']) $('document-source').addEventListener(event, syncSourceSelection);
   sourceInput.addEventListener('keydown', event => {

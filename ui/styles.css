@@ -787,31 +787,18 @@ main {
 }
 
 .app-mark {
-  width:88px;
-  height:88px;
+  width:48px;
+  height:48px;
   margin:0 auto 22px;
-  border-radius:24px;
   display:grid;
   place-items:center;
-  background:color-mix(in srgb,var(--accent) 13%,var(--bg));
-  color:var(--accent)
+  background:transparent
 }
 
 .app-mark svg {
-  height:69px;
-  width:69px
-}
-
-.app-mark rect {
-  fill:var(--panel);
-  stroke:currentColor;
-  stroke-width:3
-}
-
-.app-mark path {
-  stroke:currentColor;
-  stroke-width:3.5;
-  stroke-linecap:round
+  height:48px;
+  width:48px;
+  display:block
 }
 
 .welcome h1 {
@@ -1997,6 +1984,16 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   background:transparent;
   overflow-x:auto
 }
+.markdown .code-container.mermaid-host {
+  padding-top:32px
+}
+:root[data-document-mode="reading"] .code-container.mermaid-host > .code-fence-info,
+:root[data-document-mode="reading"] .code-container:has(> .math-block) > .code-fence-info {
+  display:none
+}
+:root[data-document-mode="reading"] .markdown .code-container.mermaid-host {
+  padding-top:10px
+}
 
 .markdown .mermaid-host svg {
   display:block;
@@ -2828,7 +2825,8 @@ body {
 }
 
 .navigation-rail button:focus-visible {
-  outline:none;
+  outline:2px solid var(--focus-ring);
+  outline-offset:-2px;
   background:color-mix(in srgb,var(--accent) 16%,transparent);
   color:var(--fg)
 }
@@ -3042,13 +3040,6 @@ body.focus-mode .navigation-rail { display:none; }
   outline-offset:-2px
 }
 
-/* The active row already carries the accent wash; a second outline around it
-   reads as a heavy border around "where I was" rather than useful focus. */
-.outline-row .outline-link.active:focus-visible,
-.outline-row .outline-link.active-ancestor:focus-visible {
-  outline:none
-}
-
 /* Keep outline rows steady while long titles truncate with an ellipsis.
    Disclosures share one gutter column while text steps by heading level,
    so chevrons align and deep headings keep horizontal room. */
@@ -3254,28 +3245,18 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 }
 
 .app-mark {
-  width:44px;
-  height:44px;
+  width:48px;
+  height:48px;
   margin:0 0 18px;
   border-radius:0;
   display:block;
-  background:transparent;
-  color:color-mix(in srgb,var(--accent) 82%,var(--muted))
+  background:transparent
 }
 
 .app-mark svg {
-  width:44px;
-  height:44px;
-  fill:none;
-  stroke:currentColor;
-  stroke-width:1.6;
-  stroke-linecap:round;
-  stroke-linejoin:round
-}
-
-.app-mark rect,.app-mark path {
-  fill:none;
-  stroke:currentColor
+  width:48px;
+  height:48px;
+  display:block
 }
 
 .welcome-eyebrow {
@@ -4612,7 +4593,7 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 
 .document-tabs { display:flex; align-items:center; border-bottom:1px solid var(--line); background:color-mix(in srgb,var(--surface) 55%,var(--bg)); min-height:34px; padding:0 12px; }
 .document-tabs[hidden] { display:none; }
-#tab-list { display:flex; flex:1; overflow-x:auto; scrollbar-width:thin; min-width:0; }
+#tab-list { display:flex; flex:0 1 auto; overflow-x:auto; scrollbar-width:thin; min-width:0; }
 .tab-item { display:flex; flex:1 1 220px; min-width:120px; max-width:240px; align-items:center; position:relative; border-right:1px solid var(--line); }
 .document-tab { display:flex; flex:1; width:100%; box-sizing:border-box; gap:7px; align-items:center; min-width:90px; max-width:240px; border:0; padding:8px 30px 8px 10px; background:transparent; color:var(--muted); font:inherit; font-size:12px; cursor:pointer; touch-action:none; }
 .document-tab span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -4623,7 +4604,8 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 .document-tab[aria-selected=true] { color:var(--fg); background:color-mix(in srgb,var(--bg) 88%,#fff); box-shadow:inset 0 -2px var(--accent); }
 .document-tab:not([aria-selected=true]):hover { background:color-mix(in srgb,var(--fg) 4%,transparent); color:var(--muted); }
 .tab-close { position:absolute; right:3px; width:24px; height:24px; opacity:0; }
-.tab-item:hover .tab-close,.tab-item:focus-within .tab-close { opacity:1; }
+.tab-item:has(.document-tab[aria-selected="true"]) .tab-close { opacity:.65; }
+.tab-item:hover .tab-close,.tab-item:focus-within .tab-close,.tab-item:has(.document-tab[aria-selected="true"]) .tab-close:hover { opacity:1; }
 .tab-close .icon,.document-tab .icon { width:14px; height:14px; flex-shrink:0; }
 .workspace-review { max-height:45vh; overflow:auto; display:grid; gap:12px; margin:18px 0; }
 .workspace-review label { display:flex; gap:12px; align-items:center; justify-content:space-between; }
@@ -4701,9 +4683,13 @@ main { display:flex; flex-direction:column; }
 .top-rail button:hover { background:var(--hover); color:var(--fg); }
 .top-rail button:focus-visible { outline:none; background:color-mix(in srgb,var(--accent) 16%,transparent); color:var(--fg); }
 .top-rail .icon { width:18px; height:18px; }
-.document-tabs .headerbar { container-type:normal; flex:none; min-height:40px; padding:0 10px; border:0; background:transparent; }
+.document-tabs .headerbar { container-type:normal; flex:none; margin-left:auto; min-height:40px; padding:0 10px; border:0; background:transparent; }
 .document-tabs .header-start,.document-tabs .window-title { display:none; }
 .document-tabs:not(:has([role="tab"])) #tab-list { display:none; }
+.document-tabs:not(:has([role="tab"])) #new-tab { display:none; }
+.tab-new { flex:none; width:28px; height:28px; margin:0 4px; color:var(--muted); }
+.tab-new .icon { width:14px; height:14px; }
+@media(pointer:coarse) { .tab-new { min-width:44px; min-height:44px; } }
 .document-tabs:not(:has([role="tab"])) .headerbar { flex:1; }
 .document-tabs:not(:has([role="tab"])) .header-start { display:flex; }
 .document-tabs:not(:has([role="tab"])) .window-title { display:block; }
@@ -4776,11 +4762,15 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 .folder-search-help p { margin:5px 0; }
 .folder-search-help code { color:var(--fg); font:inherit; }
 
-/* Column guides appear while editing a table. */
+/* Faint vertical column hairlines at rest, slightly clearer while editing a table. */
+.markdown table tr > :is(th,td):not(:first-child) {
+  box-shadow:inset 1px 0 color-mix(in srgb,var(--fg) 8%,transparent);
+}
 .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) {
-  box-shadow:inset 1px 0 color-mix(in srgb,var(--fg) 24%,transparent);
+  box-shadow:inset 1px 0 color-mix(in srgb,var(--fg) 16%,transparent);
 }
 @media(forced-colors:active) {
+  .markdown table tr > :is(th,td):not(:first-child),
   .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) { box-shadow:inset 1px 0 CanvasText; }
 }
 

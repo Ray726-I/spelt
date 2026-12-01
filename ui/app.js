@@ -269,10 +269,15 @@ function renderNavigationDock() {
     // rail honest instead of exposing a mode that would open an empty panel.
     // Before the first outline build, stay optimistic so the panel can open
     // and then reconcile itself.
-    const available = tab.dataset.dockTab !== 'outline' || outlineAvailable;
+    const available = tab.dataset.dockTab === 'outline'
+      ? outlineAvailable
+      : tab.dataset.dockTab === 'search'
+        ? Boolean(activeFolder)
+        : true;
     tab.disabled = !available;
     tab.setAttribute('aria-pressed', String(available && show && tab.dataset.dockTab === dockTab));
     if (tab.dataset.dockTab === 'outline') tab.title = available ? 'Outline — click again to close' : 'Outline — add a heading first';
+    if (tab.dataset.dockTab === 'search') tab.title = available ? 'Search in folder (Ctrl+Shift+F) — click again to close' : 'Search in folder — open a folder first';
   }
   syncFindControl();
 }
@@ -283,11 +288,12 @@ function syncFindControl() {
   if (!button) return;
   const companionFind = Boolean($('companion-find') && !$('companion-find').hidden);
   const companionTarget = companionFind || (typeof focusedPane !== 'undefined' && focusedPane === 'companion');
+  const folderFallback = !companionTarget && !current.active && Boolean(activeFolder);
   button.disabled = !companionTarget && !current.active && !activeFolder;
-  button.setAttribute('aria-pressed', String(companionTarget ? companionFind : activeFolder ? dockVisible && dockTab === 'search' : !$('find-bar').hidden));
-  button.setAttribute('aria-controls', companionTarget ? 'companion-find' : activeFolder ? 'folder-search' : 'find-bar');
-  button.setAttribute('aria-label', companionTarget ? 'Search reading companion' : activeFolder ? 'Search folder contents' : 'Search document');
-  button.title = companionTarget ? 'Search reading companion (Ctrl+F)' : activeFolder ? 'Search folder contents (Ctrl+Shift+F)' : 'Search document (Ctrl+F)';
+  button.setAttribute('aria-pressed', String(companionTarget ? companionFind : folderFallback ? dockVisible && dockTab === 'search' : !$('find-bar').hidden));
+  button.setAttribute('aria-controls', companionTarget ? 'companion-find' : folderFallback ? 'folder-search' : 'find-bar');
+  button.setAttribute('aria-label', companionTarget ? 'Search reading companion' : folderFallback ? 'Search folder contents' : 'Search document');
+  button.title = companionTarget ? 'Search reading companion (Ctrl+F)' : folderFallback ? 'Search folder contents (Ctrl+Shift+F)' : 'Search document (Ctrl+F)';
 }
 // The rail is the only sidebar control: pressing the active mode closes the
 // dock, pressing the other mode switches to it.
@@ -1639,13 +1645,13 @@ document.querySelector('[data-rail-action="find"]').addEventListener('click', ()
   const companionFind = $('companion-find');
   if (focusedPane === 'companion' && companionFind) { companionFind.hidden ? openCompanionFind() : closeCompanionFind(true); return; }
   if (companionFind && !companionFind.hidden) { closeCompanionFind(false); return; }
-  if (activeFolder) { toggleDock('search'); return; }
+  if (!current.active && activeFolder) { toggleDock('search'); return; }
   if ($('find-bar').hidden) openFind();
   else closeFind();
 });
 $('dock-open-folder').onclick = openFolderEntry;
 $('folder-refresh').onclick = () => activeFolder && enqueue(() => refreshTreeEntries());
-$('new').onclick = () => newDocument(); $('sample').onclick = () => newDocument(true);
+$('new').onclick = () => newDocument(); $('new-tab').onclick = () => newDocument(); $('sample').onclick = () => newDocument(true);
 $('save').onclick = () => requestSave();
 $('outline-close').onclick = () => { setOutline(false); document.querySelector('[data-dock-tab="outline"]')?.focus(); };
 $('width-toggle').onclick = toggleDocumentWidth;

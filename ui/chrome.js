@@ -557,6 +557,13 @@ function initializePreferencesPanel() {
     if (menu.hidden) openPreferencesPanel($('welcome-settings'));
     else closePreferencesPanel();
   };
+  $('theme-label').onclick = event => {
+    event.stopPropagation();
+    if (menu.hidden) {
+      openPreferencesPanel($('theme-label'));
+      $('preference-theme').focus();
+    } else closePreferencesPanel();
+  };
   for (const button of menu.querySelectorAll('[data-settings-section]')) {
     button.onclick = () => showSettingsSection(button.dataset.settingsSection);
   }
@@ -794,6 +801,7 @@ function runAppAction(action) {
     reveal: () => invoke('reveal_document', { documentId: current.documentId }), rename: renameDocument,
     duplicate: () => { const entry = workspaceEntry(current.path); if (entry) return enqueue(() => performTreeOperation('duplicate', entry)); return enqueue(async () => { const path = await invoke('duplicate_document', { documentId: current.documentId, content: current.content }); if (path) status(`Duplicated to ${path}`); }); },
     html: () => enqueue(exportDocumentHtml),
+    'source-snapshot': () => openSourceSnapshot(),
     pdf: () => { status('Choose a PDF destination in the print dialog'); window.print(); }
   };
   try { Promise.resolve(actions[action]?.()).catch(toast); } catch (error) { toast(error); }

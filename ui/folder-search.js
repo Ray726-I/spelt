@@ -176,5 +176,5 @@ function initializeFolderSearch() {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1));
     focusFolderMatch(buttons, next);
   });
-  $('folder-search-close').onclick = () => { dockVisible = false; renderNavigationDock(); document.querySelector('[data-rail-action="find"]').focus(); };
+  $('folder-search-close').onclick = () => { dockVisible = false; renderNavigationDock(); document.querySelector('[data-dock-tab="search"]')?.focus(); };
 }

@@ -1944,6 +1944,62 @@ export function createRichEditor(parent, options) {
       return replaceLogicalSelection('', 'delete', range).handled;
     };
   }
+  function findNodeBefore($pos) {
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      if ($pos.index(depth - 1) > 0) return $pos.doc.resolve($pos.before(depth)).nodeBefore;
+      if ($pos.node(depth - 1).type.spec.isolating) return null;
+    }
+    return null;
+  }
+  function findNodeAfter($pos) {
+    for (let depth = $pos.depth; depth > 0; depth--) {
+      if ($pos.index(depth - 1) < $pos.node(depth - 1).childCount - 1) return $pos.doc.resolve($pos.after(depth)).nodeAfter;
+      if ($pos.node(depth - 1).type.spec.isolating) return null;
+    }
+    return null;
+  }
+  // Prevent Backspace/Delete (and Mod-Backspace/Mod-Delete) from silently
+  // merging fenced code/raw blocks into headings or prose, or pulling prose
+  // into code blocks. Also demote a heading to a paragraph on Backspace at
+  // offset 0 instead of mashing it into the block above.
+  function guardBlockBoundary(backward, word = false) {
+    const isStructuredBlock = node => Boolean(node && (node.type.spec.code || node.type.spec.tableRole === 'table' || node.type === schema.nodes.math_block));
+    return (state, dispatch) => {
+      if (!(state.selection instanceof TextSelection) || !state.selection.empty) return false;
+      const $from = state.selection.$from;
+      const parent = $from.parent;
+      if (backward) {
+        if ($from.parentOffset !== 0) return false;
+        if (parent.type.spec.code) {
+          if (!word && parent.type === schema.nodes.code_block && parent.content.size === 0) {
+            if (!dispatch) return true;
+            if (options.isLocked()) return true;
+            return setBlockType(schema.nodes.paragraph)(state, dispatch);
+          }
+          return true;
+        }
+        if (parent.type === schema.nodes.heading) {
+          if (word) return true;
+          if (!dispatch) return true;
+          if (options.isLocked()) return true;
+          return setBlockType(schema.nodes.paragraph)(state, dispatch);
+        }
+        const before = findNodeBefore($from);
+        if (isStructuredBlock(before)) {
+          if (before.type.spec.tableRole === 'table' || before.type === schema.nodes.math_block) return true;
+          if (word || parent.content.size > 0 || before.type === schema.nodes.raw_block || $from.depth > 1) return true;
+        }
+        return false;
+      }
+      if ($from.parentOffset !== parent.content.size) return false;
+      if (parent.type.spec.code) return true;
+      const after = findNodeAfter($from);
+      if (isStructuredBlock(after)) {
+        if (word || after.type !== schema.nodes.code_block || after.content.size > 0) return true;
+      }
+      return false;
+    };
+  }
   // A fence typed as a complete paragraph (` ```js `) becomes a code block on
   // Enter. Without this, the paragraph serializer escaped the backticks and a
   // natural "fence, language, Enter, code" flow produced a literal paragraph.
@@ -2113,7 +2169,10 @@ export function createRichEditor(parent, options) {
       keymap({
         'Mod-b': toggleMark(schema.marks.strong), 'Mod-i': toggleMark(schema.marks.em), 'Mod-`': toggleMark(schema.marks.code),
         'Mod-a': selectAllLogical, 'F2': () => focusHeadingMarker(),
-        Backspace: deleteLogical(true), Delete: deleteLogical(false),
+        Backspace: chainCommands(guardBlockBoundary(true), deleteLogical(true)),
+        Delete: chainCommands(guardBlockBoundary(false), deleteLogical(false)),
+        'Mod-Backspace': guardBlockBoundary(true, true),
+        'Mod-Delete': guardBlockBoundary(false, true),
         'Shift-Enter': insertSoftBreak,
         Enter: chainCommands(enterFence, enterLogical, tableEnter, completeDivider, splitListItem(schema.nodes.list_item), baseKeymap.Enter),
         Tab: chainCommands(tabCell(1), sinkListItem(schema.nodes.list_item)), 'Shift-Tab': chainCommands(tabCell(-1), liftListItem(schema.nodes.list_item)),
@@ -3141,7 +3200,9 @@ export function createRichEditor(parent, options) {
               // Apply the browser's pre-mutation word range once. Native DOM
               // reconciliation can otherwise retry it as plain Backspace.
               event.preventDefault();
-              if (crossesTableRange(editor.state.doc.resolve(from), editor.state.doc.resolve(to))) return true;
+              const $from = editor.state.doc.resolve(from), $to = editor.state.doc.resolve(to);
+              if (crossesTableRange($from, $to)) return true;
+              if ($from.parent !== $to.parent && ($from.parent.type.spec.code || $to.parent.type.spec.code || ($to.parent.type === schema.nodes.heading && $to.parentOffset === 0))) return true;
               if (!options.isLocked()) editor.dispatch(editor.state.tr.delete(from, to).setMeta('folio-action', true).scrollIntoView());
               return true;
             }

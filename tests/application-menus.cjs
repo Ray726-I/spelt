@@ -17,7 +17,7 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.getByRole('menuitemradio', { name: 'Read', exact: true }).click();
     assert.equal(await page.locator('#document-mode-label').textContent(), 'Read');
     await page.locator('#document-mode-menu-button').click();
-    assert.deepEqual(await page.locator('#document-mode-menu [data-document-mode]').allTextContents(), ['Read', 'Edit', 'Source'], 'mode labels drop the repeated word');
+    assert.deepEqual(await page.locator('#document-mode-menu [data-document-mode] .menu-text').allTextContents(), ['Read', 'Edit', 'Source'], 'mode labels drop the repeated word');
     const original = await page.evaluate(() => current.content);
     await page.getByRole('menuitemradio', { name: 'Source', exact: true }).click();
     await page.locator('#document-source').fill(original + '\nSource addition.\n');

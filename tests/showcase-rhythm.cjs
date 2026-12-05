@@ -49,7 +49,7 @@ Text.
         diagramBottom: parseFloat(diagram.paddingBottom)
       };
     });
-    assert.ok(rhythm.quoteRadius >= 10, 'the callout uses the same rounded cards as math blocks');
+    assert.equal(rhythm.quoteRadius, 0, 'blockquotes use straight edges without a card radius');
     assert.equal(rhythm.quoteBorder, 3, 'the callout keeps its accent edge');
     assert.ok(rhythm.mathTop <= 10 && rhythm.mathBottom <= 10, 'math blocks use denser vertical padding');
     assert.ok(rhythm.diagramTop >= 32 && rhythm.diagramBottom >= 10, 'Edit leaves room for the code fence controls');

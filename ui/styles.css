@@ -1107,11 +1107,11 @@ kbd {
 
 .markdown blockquote {
   margin:1.4em 0;
-  border-left:3px solid var(--accent);
-  padding:10px 18px;
-  color:var(--muted);
-  background:var(--hover);
-  border-radius:10px
+  border-left:3px solid color-mix(in srgb,var(--fg) 22%,transparent);
+  padding:2px 0 2px 18px;
+  color:color-mix(in srgb,var(--read-body,var(--fg)) 80%,transparent);
+  background:transparent;
+  border-radius:0
 }
 
 .markdown blockquote>:last-child {
@@ -2242,9 +2242,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   color:var(--read-accent,var(--accent))
 }
 
-.markdown blockquote {
-  color:var(--read-body,var(--fg))
-}
 
 .markdown th {
   color:var(--read-strong,var(--fg))

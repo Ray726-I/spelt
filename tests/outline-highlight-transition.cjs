@@ -64,5 +64,14 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(activeRow.washBg, TRANSPARENT, 'hovering the active row does not paint over its indicator');
     assert.equal(activeRow.indicatorBg, neighbor.indicatorBg, 'hovering the active row keeps its accent wash');
     assert.equal(activeRow.rowLeft, neighbor.active.rowLeft, 'active wash keeps full-row geometry while hovered');
+    const duration = () => page.evaluate(() => getComputedStyle($('outline-items'), '::before').transitionDuration);
+    await page.evaluate(() => setActiveOutline(0));
+    assert.ok((await duration()).split(',').every(value => parseFloat(value) > 0), 'scroll-driven changes glide');
+    await page.evaluate(() => setActiveOutline(1, { instant: true }));
+    assert.ok((await duration()).split(',').every(value => parseFloat(value) === 0), 'explicit jumps snap');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => setActiveOutline(0));
+    assert.ok((await duration()).split(',').every(value => parseFloat(value) === 0), 'reduced motion snaps');
+
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

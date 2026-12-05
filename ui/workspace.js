@@ -247,6 +247,8 @@ function renderTabs() {
   }
   renderedTabs = signature;
   const list = $('tab-list');
+  const motion = !reducedMotion.matches && list.childElementCount !== documents.size;
+  const before = motion ? new Map([...list.children].map(item => [item.firstElementChild.dataset.documentId, item.getBoundingClientRect()])) : null;
   const focusedTab = document.activeElement?.closest('.tab-item');
   const focusedId = focusedTab?.querySelector('.document-tab')?.id;
   const closeFocused = document.activeElement?.classList.contains('tab-close');
@@ -291,6 +293,14 @@ function renderTabs() {
   }
   selectedTab = null;
   syncActiveTab();
+  if (before) {
+    animateTabPositions(before, list);
+    for (const item of list.children) {
+      if (before.has(item.firstElementChild.dataset.documentId)) continue;
+      item.animate?.([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 130, easing: motionEase });
+    }
+  }
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
 }
@@ -315,18 +325,29 @@ function syncActiveTab() {
     view.removeAttribute('role');
     view.removeAttribute('aria-labelledby');
   }
+  syncTabIndicator();
 }
+function syncTabIndicator() {
+  const list = $('tab-list');
+  const item = selectedTab?.parentElement;
+  list.toggleAttribute('data-tab-indicator', Boolean(item?.offsetWidth));
+  if (!item?.offsetWidth) return;
+  list.style.setProperty('--tab-indicator-left', `${item.offsetLeft}px`);
+  list.style.setProperty('--tab-indicator-width', item.offsetWidth);
+}
+window.addEventListener('resize', syncTabIndicator);
 function animateTabPositions(before, list) {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (reducedMotion.matches) return;
   for (const child of list.children) {
-    const previous = before.get(child), now = child.getBoundingClientRect();
-    if (previous && previous.left !== now.left && typeof child.animate === 'function') child.animate([{transform:`translateX(${previous.left-now.left}px)`},{transform:'translateX(0)'}], {duration:160,easing:'ease-out'});
+    const previous = before.get(child) || before.get(child.firstElementChild.dataset.documentId), now = child.getBoundingClientRect();
+    if (previous && previous.left !== now.left && typeof child.animate === 'function') child.animate([{transform:`translateX(${previous.left-now.left}px)`},{transform:'translateX(0)'}], {duration:180,easing:motionEase});
   }
 }
 function commitTabOrder(list) {
   const ordered = [...list.querySelectorAll('.document-tab')].map(tab => documents.get(tab.dataset.documentId)).filter(Boolean);
   if (ordered.length !== documents.size) return;
   documentSessions.reorder(ordered);
+  syncTabIndicator();
   persistWorkspace();
 }
 function beginTabDrag(event, item, doc) {
@@ -365,7 +386,7 @@ function beginTabDrag(event, item, doc) {
   };
   const updateDrag = () => {
       state.frame=0; if (!state.dragging) return;
-      state.ghost.style.transform=`translate(${state.lastX-state.startX}px, ${state.lastY-state.startY}px)`;
+      state.ghost.style.transform=`translate(${state.lastX-state.startX}px, ${state.lastY-state.startY}px) scale(${reducedMotion.matches ? 1 : 1.015})`;
       if (syncDropBeside()) return;
       const bounds=list.getBoundingClientRect();
       const direction=state.lastY >= bounds.top-12 && state.lastY <= bounds.bottom+12 ? (state.lastX < bounds.left+24 ? -1 : state.lastX > bounds.right-24 ? 1 : 0) : 0;
@@ -376,7 +397,7 @@ function beginTabDrag(event, item, doc) {
       const before=others.find(child => state.lastX < child.getBoundingClientRect().left + child.getBoundingClientRect().width/2) || null;
       if (before !== item.nextElementSibling && !(before===null && item===list.lastElementChild)) {
         const boxes=new Map([...list.children].map(child=>[child,child.getBoundingClientRect()]));
-        list.insertBefore(item,before); animateTabPositions(boxes,list);
+        list.insertBefore(item,before); animateTabPositions(boxes,list); syncTabIndicator();
       }
   };
   const finish = e => {
@@ -392,8 +413,8 @@ function beginTabDrag(event, item, doc) {
       commitTabOrder(list);
       if(state.dropBeside&&!state.canceled)showReadingCompanion(doc,false);
       const target=item.getBoundingClientRect(), ghost=state.ghost;
-      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && ghost.animate) {
-        const animation=ghost.animate([{transform:ghost.style.transform},{transform:`translate(${target.left-initial.left}px, ${target.top-initial.top}px)`}],{duration:160,easing:'ease-out'});
+      if (!reducedMotion.matches && ghost.animate) {
+        const animation=ghost.animate([{transform:ghost.style.transform},{transform:`translate(${target.left-initial.left}px, ${target.top-initial.top}px)`}],{duration:180,easing:motionEase});
         animation.onfinish=()=>ghost.remove(); animation.oncancel=()=>ghost.remove();
       } else ghost.remove();
     }

@@ -70,7 +70,16 @@ function fileIcon(path) {
   return node;
 }
 function toast(message) { $('toast').textContent = errorMessage(message); $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4500); }
-function status(message) { $('app-status').textContent = message; }
+let statusAnimation;
+function status(message) {
+  const label = $('app-status');
+  if (label.textContent === message) return;
+  statusAnimation?.cancel();
+  label.textContent = message;
+  if (message && !reducedMotion.matches) {
+    statusAnimation = label.animate?.([{ opacity: .55 }, { opacity: 1 }], { duration: 140, easing: motionEase });
+  }
+}
 let titleTimer = 0, lastSentTitle = { name: null, dirty: null };
 function sendTitle(name, dirty) {
   if (lastSentTitle.name === name && lastSentTitle.dirty === dirty) return;
@@ -270,8 +279,20 @@ function renderNavigationDock() {
     if (tab.dataset.dockTab === 'outline') tab.title = available ? 'Outline — click again to close' : 'Outline — add a heading first';
     if (tab.dataset.dockTab === 'search') tab.title = available ? 'Search in folder (Ctrl+Shift+F) — click again to close' : 'Search in folder — open a folder first';
   }
+  syncDockIndicator();
   syncFindControl();
 }
+function syncDockIndicator() {
+  const rail = document.querySelector('.rail-dock');
+  const active = rail.querySelector('[data-dock-tab][aria-pressed="true"]');
+  rail.toggleAttribute('data-rail-indicator', Boolean(active));
+  if (active) {
+    const y = `${active.offsetTop + active.offsetHeight / 2 - 9}px`;
+    if (rail.style.getPropertyValue('--rail-indicator-y') !== y) rail.style.setProperty('--rail-indicator-y', y);
+  }
+}
+window.addEventListener('resize', syncDockIndicator);
+
 // The rail's search button is an action, not a pane: it opens the in-document
 // find bar and keeps its pressed state in step with that bar.
 function syncFindControl() {
@@ -695,7 +716,7 @@ function createFolderRow(entry) {
   button.append(document.createElement('span'));
   return button;
 }
-function renderFolderEntries() {
+function renderFolderEntries({ animate = false } = {}) {
   renderNavigationDock();
   const list = $('folder-items'), scrollTop = list.scrollTop;
   const previousFocus = document.activeElement?.closest?.('.folder-entry')?.dataset.path || null;
@@ -707,7 +728,7 @@ function renderFolderEntries() {
   }
   $('folder-name').textContent = activeFolder.name || activeFolder.path;
   $('folder-name').title = activeFolder.path;
-  const next = new Map();
+  const next = new Map(), revealed = [];
   let collapsedDepth = Infinity;
   for (const entry of folderEntries) {
     const depth = Number(entry.depth) || 0;
@@ -715,7 +736,10 @@ function renderFolderEntries() {
     const key = pathKey(entry.path), expanded = expandedFolders.has(key);
     collapsedDepth = entry.directory && !expanded ? depth : Infinity;
     let button = folderRows.get(key);
-    if (!button || folderRowEntries.get(button)?.directory !== entry.directory) button = createFolderRow(entry);
+    if (!button || folderRowEntries.get(button)?.directory !== entry.directory) {
+      button = createFolderRow(entry);
+      if (animate && revealed.length < 15) revealed.push(button);
+    }
     if (folderRowEntries.get(button) !== entry) {
       button.dataset.depth = String(depth);
       button.style.setProperty('--depth', depth);
@@ -752,6 +776,7 @@ function renderFolderEntries() {
     } else pending.append(row);
   }
   if (pending.firstChild) list.append(pending);
+  animateRevealedRows(revealed);
   const tabStop = treeRow(previousFocus || treeFocusPath) || treeRow(current.path) || list.querySelector('.folder-entry');
   for (const row of list.querySelectorAll('.folder-entry[tabindex="0"]')) {
     if (row !== tabStop) row.tabIndex = -1;
@@ -1281,8 +1306,13 @@ function executeCommand(index) {
   // top layer on every step.
   if (row.command.scope) { openCommands(row.command.scope); return; }
   const dialog = $('command-dialog');
-  const wasOpen = dialog.open;
+  const wasOpen = dialog.open, ownerPane = focusedPane;
   if (wasOpen) dialog.close();
+  // Native dialog dismissal can restore focus to a different pane.
+  // Run the command in the pane that owned it at activation.
+  if (ownerPane !== focusedPane && (ownerPane === 'main' || companionDocument)) {
+    $(ownerPane === 'companion' ? 'companion-scroll' : 'reader-scroll').focus({ preventScroll: true });
+  }
   const action = () => {
     try { return Promise.resolve(row.command.action()).catch(toast); }
     catch (error) { toast(error); return Promise.resolve(false); }
@@ -1680,7 +1710,13 @@ document.querySelector('[data-rail-action="find"]').addEventListener('click', ()
   else closeFind();
 });
 $('dock-open-folder').onclick = openFolderEntry;
-$('folder-refresh').onclick = () => activeFolder && enqueue(() => refreshTreeEntries());
+$('folder-refresh').onclick = () => {
+  if (!activeFolder) return;
+  if (!reducedMotion.matches) $('folder-refresh').querySelector('.icon')?.animate?.([
+    { transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }
+  ], { duration: 180, easing: motionEase });
+  return enqueue(() => refreshTreeEntries());
+};
 $('new').onclick = () => newDocument(); $('new-tab').onclick = () => newDocument(); $('sample').onclick = () => newDocument(true);
 $('save').onclick = () => requestSave();
 $('outline-close').onclick = () => { setOutline(false); document.querySelector('[data-dock-tab="outline"]')?.focus(); };
@@ -2125,7 +2161,7 @@ async function start() {
   const startupLayout = workspaceWindowLabel === 'main' && preferences.get('restoreSession', true) ? restorableWorkspaceLayout() : {};
   const launchPaths = Array.isArray(state.paths) ? state.paths.filter(path => typeof path === 'string' && path) : [];
   if (state.pendingTransfer) {
-    await mountTransferredDocument(state.pendingTransfer);
+    await enqueue(() => mountTransferredDocument(state.pendingTransfer));
     for (const path of launchPaths) requestOpenLocation(path);
   }
   else {

@@ -95,6 +95,10 @@ await page.evaluate(()=>{const original=window.__TAURI__.core.invoke;window.__TA
   assert.ok(journal.write > journal.ack, 'destination journals only after native ownership transfers');
   assert.equal(journal.snapshot.content, 'moved source');
   assert.ok(journal.snapshot.revision > 4, 'destination protects a new revision');
+  assert.equal(await destination.page.locator('#preview .ProseMirror').count(), 0, 'opening directly in Source defers the formatted view');
+  await destination.page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
+  assert.equal(await destination.page.locator('#preview .ProseMirror').textContent(), 'moved source', 'printing prepares the formatted projection on demand');
+  assert.equal(await destination.page.evaluate(() => documentMode), 'source');
   assert.deepEqual(destination.errors,[]);
  } finally {await destination.close();}
 })().catch(e => {console.error(e);process.exitCode=1;});

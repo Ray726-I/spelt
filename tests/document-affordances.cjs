@@ -33,7 +33,7 @@ const {openEditor}=require('./editor-browser.cjs');
   await page.keyboard.press('Control+p');await page.locator('#command-search').fill('arcgui');
   assert.equal(await page.locator('#command-list .command-item').count(),1,'fuzzy matching searches unopened folder files');
   await page.keyboard.press('Escape');
-  assert.deepEqual(await page.evaluate(()=>{ $('folder-search-input').value='hello world in:docs/*.md -in:archive/*'; const options=parseFolderSearch($('folder-search-input').value); return [options, folderPathAllowed('/folder/docs/guide.md','/folder',options),folderPathAllowed('/folder/notes.md','/folder',options),folderPathAllowed('/folder/archive/old.md','/folder',options)];}),[{query:'hello world',include:'docs/*.md',exclude:'archive/*'},true,false,false]);
+  assert.deepEqual(await page.evaluate(()=>{ $('folder-search-input').value='hello world in:docs/*.md -in:archive/*'; const options=parseFolderSearch($('folder-search-input').value); const allowed=folderPathFilter('/folder',options); return [options, allowed('/folder/docs/guide.md'),allowed('/folder/notes.md'),allowed('/folder/archive/old.md')];}),[{query:'hello world',include:'docs/*.md',exclude:'archive/*'},true,false,false]);
   assert.deepEqual(await page.evaluate(()=>parseFolderSearch('hello in:"my notes/*.md" -in:old/*')), {query:'hello',include:'my notes/*.md',exclude:'old/*'});
   assert.equal(await page.locator('#folder-search input').count(),1,'folder search uses one input');
   await page.evaluate(()=>{showReadingCompanion();});await page.waitForSelector('#companion-preview h1');

@@ -48,7 +48,10 @@ const OUTLINE_SPY_OFFSET = 88;
 function setActiveOutline(index, options) {
   if (!outlineEntries.length) return;
   const active = Math.max(0, Math.min(index, outlineEntries.length - 1));
-  if (active === outlineActiveIndex) return;
+  if (active === outlineActiveIndex) {
+    if (options?.instant) syncOutlineIndicator(options);
+    return;
+  }
   const previous = outlineActiveIndex;
   outlineActiveIndex = active;
   const paint = entryIndex => {
@@ -62,7 +65,7 @@ function setActiveOutline(index, options) {
   };
   paint(previous);
   paint(active);
-  const list = $('outline-items'), selected = syncOutlineContext();
+  const list = $('outline-items'), selected = syncOutlineContext(options);
   if (!selected) return;
   if (!list.clientHeight || list.scrollHeight <= list.clientHeight) return;
   // A new section supersedes any previous follow animation, including when

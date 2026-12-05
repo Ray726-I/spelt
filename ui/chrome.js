@@ -251,6 +251,11 @@ function syncDocumentMode() {
   modeButton.setAttribute('aria-label', `Choose document mode — ${modeLabel}${documentReadOnly ? ', Read-only lock enabled' : ''}`);
   modeButton.title = `Choose document mode (${modeLabel})`;
   modeButton.querySelector('use').setAttribute('href', documentMode === 'reading' ? '#i-read' : documentMode === 'source' ? '#i-code' : '#i-edit');
+  if (previousDocumentMode && previousDocumentMode !== documentMode && !reducedMotion.matches) {
+    modeButton.querySelector('.icon')?.animate?.([
+      { opacity: .6, transform: 'scale(.9)' }, { opacity: 1, transform: 'scale(1)' }
+    ], { duration: 150, easing: motionEase });
+  }
   $('filesystem-permission').hidden = !current.active || !protectedFile;
   for (const button of document.querySelectorAll('button[data-document-mode]')) {
     button.setAttribute('aria-checked', String(button.dataset.documentMode === documentMode));
@@ -530,6 +535,7 @@ function preferencesFocusables() {
 }
 let preferencesOrigin = null, preferencesReturnFocus = null;
 function showSettingsSection(section) {
+  $('view-menu').querySelector('.settings-sections').dataset.section = section;
   for (const button of $('view-menu').querySelectorAll('[data-settings-section]')) {
     const active = button.dataset.settingsSection === section;
     button.setAttribute('aria-pressed', String(active));

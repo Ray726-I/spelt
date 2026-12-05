@@ -18,7 +18,8 @@ let companionOutlineEntries = [], companionOutlineDocument = null, companionOutl
 function toggleCompanionOutlineEntry(entry, expand = companionOutlineCollapsed.has(entry.key)) {
   if (!entry.children.length) return;
   if (expand) companionOutlineCollapsed.delete(entry.key); else companionOutlineCollapsed.add(entry.key);
-  applyOutlineRowVisibility(companionOutlineEntries, companionOutlineCollapsed);
+  applyOutlineRowVisibility(companionOutlineEntries, companionOutlineCollapsed, expand);
+  syncOutlineIndicator({ instant: true });
   if (document.activeElement.closest('.outline-row')?.hidden) entry.button.focus({ preventScroll: true });
 }
 function refreshCompanionOutline() {

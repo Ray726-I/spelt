@@ -97,7 +97,7 @@ const source = '# Heading\n\nBefore **bold** café 😀.\n\n| First | Second |\n
     await page.locator('.image-widget').hover(); assert.deepEqual(requests, []);
     await page.locator('#document-mode-menu-button').click(); await page.locator('#lock-document').click(); const locked = await text();
     await page.getByRole('button', { name: 'Load image', exact: true }).click();
-    await page.waitForFunction(() => window.calls.some(call => call.command === 'render_markdown' && call.args.remoteImages === true));
+    await page.waitForFunction(() => window.calls.some(call => call.command === 'resolve_document_image' && call.args.remoteImages === true && call.args.destination === 'https://example.com/tracker.png'));
     await page.waitForFunction(() => document.querySelector('.image-widget img') !== null);
     assert.equal(await text(), locked);
     assert.deepEqual(requests, ['https://example.com/tracker.png']);

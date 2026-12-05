@@ -219,8 +219,9 @@ function initializeFileTree() {
     if (!entry) return;
     if (!entry.directory) { requestOpen(entry.path); return; }
     const key = pathKey(entry.path);
-    if (!expandedFolders.delete(key)) expandedFolders.add(key);
-    renderFolderEntries(); persistWorkspace();
+    const expanding = !expandedFolders.delete(key);
+    if (expanding) expandedFolders.add(key);
+    renderFolderEntries({ animate: expanding }); persistWorkspace();
   });
   tree.addEventListener('contextmenu', event => {
     const row = event.target.closest('.folder-entry'), entry = folderRowEntries.get(row);
@@ -264,7 +265,7 @@ function initializeFileTree() {
     if (event.key === 'ArrowRight') {
       if (!entry.directory) return;
       if (row.getAttribute('aria-expanded') !== 'true') {
-        expandedFolders.add(pathKey(entry.path)); renderFolderEntries(); persistWorkspace();
+        expandedFolders.add(pathKey(entry.path)); renderFolderEntries({ animate: true }); persistWorkspace();
         const next = [...$('folder-items').querySelectorAll('.folder-entry')];
         const at = next.findIndex(item => samePath(item.dataset.path, entry.path));
         const child = next[at + 1];

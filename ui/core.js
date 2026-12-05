@@ -26,6 +26,15 @@ const headerObserver = new ResizeObserver(updateHeaderTitleSpace);
 headerSides.forEach(side => headerObserver.observe(side));
 window.addEventListener('resize', updateHeaderTitleSpace);
 updateHeaderTitleSpace();
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const motionEase = 'cubic-bezier(.2, .7, .3, 1)';
+function animateRevealedRows(rows) {
+  if (reducedMotion.matches) return;
+  for (const row of rows.slice(0, 15)) row.animate?.([
+    { opacity: 0, transform: 'translateY(-4px)' },
+    { opacity: 1, transform: 'translateY(0)' }
+  ], { duration: 130, easing: motionEase });
+}
 const { basename, dirname, isWithin, pathKey, samePath, setPlatform } = window.FolioPaths;
 const preferences = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(`folio.${key}`)) ?? fallback; } catch { return fallback; } },

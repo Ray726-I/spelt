@@ -76,17 +76,19 @@ function buildOutlineTree(previousEntries = []) {
 function toggleOutlineEntry(entry, expand = outlineCollapsed.has(entry.key || entry.id)) {
   if (!entry.children.length) return;
   if (expand) outlineCollapsed.delete(entry.key || entry.id); else outlineCollapsed.add(entry.key || entry.id);
-  applyOutlineVisibility();
+  applyOutlineVisibility(expand);
   if (document.activeElement?.closest('.outline-row')?.hidden) entry.button.focus({ preventScroll: true });
 }
 
-function applyOutlineRowVisibility(entries, collapsed) {
+function applyOutlineRowVisibility(entries, collapsed, animate = false) {
+  const newlyVisible = [];
   entries.forEach(entry => {
     let shown = true;
     for (let parent = entry.parent; parent >= 0; parent = entries[parent].parent) {
       if (collapsed.has(entries[parent].key || entries[parent].id)) { shown = false; break; }
     }
-    entry.row.hidden = !shown;
+    if (animate && shown && entry.row.hidden && newlyVisible.length < 15) newlyVisible.push(entry.button);
+    if (entry.row.hidden === shown) entry.row.hidden = !shown;
     if (entry.toggle) {
       const expanded = !collapsed.has(entry.key || entry.id);
       entry.toggle.setAttribute('aria-expanded', String(expanded));
@@ -94,15 +96,16 @@ function applyOutlineRowVisibility(entries, collapsed) {
       entry.toggle.title = expanded ? 'Collapse section' : 'Expand section';
     }
   });
+  animateRevealedRows(newlyVisible);
 }
 
-function applyOutlineVisibility() {
-  applyOutlineRowVisibility(outlineEntries, outlineCollapsed);
+function applyOutlineVisibility(animate = false) {
+  applyOutlineRowVisibility(outlineEntries, outlineCollapsed, animate);
   $('outline-count').textContent = outlineEntries.length ? `${outlineEntries.length} ${outlineEntries.length === 1 ? 'section' : 'sections'}` : 'No headings';
-  syncOutlineContext();
+  syncOutlineContext({ instant: true });
 }
 
-function syncOutlineContext() {
+function syncOutlineContext(options) {
   outlineContextEntry?.button.classList.remove('active-ancestor');
   outlineContextEntry?.row?.classList.remove('is-active-ancestor');
   let index = outlineActiveIndex;
@@ -118,11 +121,11 @@ function syncOutlineContext() {
     if (tabEntry) tabEntry.button.tabIndex = 0;
     outlineTabEntry = tabEntry;
   }
-  syncOutlineIndicator();
+  syncOutlineIndicator(options);
   return outlineContextEntry?.button;
 }
 
-function syncOutlineIndicator() {
+function syncOutlineIndicator({ instant = false } = {}) {
   const list = $('outline-items');
   const companion = typeof focusedPane !== 'undefined' && focusedPane === 'companion';
   const row = companion
@@ -135,13 +138,14 @@ function syncOutlineIndicator() {
   // One composited shape moves within the scroll content. The old and new
   // rows never have to repaint independent pieces of the current highlight.
   const bounds = row.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+  list.toggleAttribute('data-indicator-instant', instant || !list.hasAttribute('data-outline-indicator'));
   list.style.setProperty('--indicator-x', `${bounds.left - viewport.left - list.clientLeft + list.scrollLeft}px`);
   list.style.setProperty('--indicator-y', `${bounds.top - viewport.top - list.clientTop + list.scrollTop}px`);
   list.style.setProperty('--indicator-width', `${bounds.width}px`);
   list.style.setProperty('--indicator-height', `${bounds.height}px`);
   list.dataset.outlineIndicator = row.classList.contains('is-active-ancestor') ? 'ancestor' : 'active';
 }
-new ResizeObserver(syncOutlineIndicator).observe($('outline-items'));
+new ResizeObserver(() => syncOutlineIndicator({ instant: true })).observe($('outline-items'));
 
 function focusOutlineEntry(entry, allEntries) {
   if (!entry || entry.row.hidden) return;

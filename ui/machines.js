@@ -235,12 +235,33 @@ FolioState.invariant('modal-stack-unique', () => new Set(modalMachine.context.st
 // variables directly, and expose the modal stack as native dialogs open.
 if (typeof MutationObserver === 'function') {
   const observer = new MutationObserver(mutations => {
+    let dialogs = false, menus = false;
     for (const mutation of mutations) {
-      const target = mutation.target;
-      if (target instanceof HTMLDialogElement) syncModalMachine();
-      else if (target instanceof Element && target.classList.contains('menu')) syncMenuMachine();
+      if (mutation.type === 'attributes') {
+        dialogs ||= mutation.target.matches('dialog');
+        menus ||= mutation.target.matches('.menu');
+        continue;
+      }
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof Element) || !node.matches('dialog,.menu')) continue;
+        observe(node);
+        dialogs ||= node.matches('dialog');
+        menus ||= node.matches('.menu');
+      }
+      for (const node of mutation.removedNodes) {
+        if (node instanceof Element && node.matches('dialog[open],.menu:not([hidden])')) {
+          dialogs ||= node.matches('dialog');
+          menus ||= node.matches('.menu');
+        }
+      }
     }
+    if (dialogs) syncModalMachine();
+    if (menus) syncMenuMachine();
   });
-  observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['hidden', 'open'] });
+  const observe = element => observer.observe(element, {
+    attributes: true, attributeFilter: [element.matches('dialog') ? 'open' : 'hidden']
+  });
+  for (const element of document.querySelectorAll('dialog,.menu')) observe(element);
+  observer.observe(document.body, { childList: true });
 }
 document.addEventListener('toggle', event => { if (event.target instanceof HTMLDialogElement) syncModalMachine(); }, true);

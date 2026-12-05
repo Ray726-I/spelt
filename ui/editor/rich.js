@@ -629,6 +629,7 @@ export function createRichEditor(parent, options) {
     let checkbox;
     function update(next) {
       if (next.type !== node.type) return false;
+      const completed = !node.attrs.checked && next.attrs.checked === true;
       node = next; dom.classList.toggle('task-item', node.attrs.checked !== null);
       if (node.attrs.checked !== null) {
         if (!checkbox) {
@@ -646,6 +647,12 @@ export function createRichEditor(parent, options) {
         }
         checkbox.checked = node.attrs.checked; checkbox.disabled = options.isLocked();
       } else if (checkbox) { checkbox.remove(); checkbox = null; }
+      if (completed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        for (const child of contentDOM.children) {
+          if (!child.matches('ul,ol')) child.animate?.([{ opacity: .72 }, { opacity: 1 }],
+            { duration: 140, easing: 'cubic-bezier(.2,.7,.3,1)' });
+        }
+      }
       return true;
     }
     dom.append(contentDOM); update(node);

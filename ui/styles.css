@@ -39,6 +39,10 @@
 }
 
 :root {
+  --ease-out:cubic-bezier(.2,.7,.3,1);
+  --dur-fast:110ms;
+  --dur-base:150ms;
+  --dur-spatial:180ms;
   --bg:#fafafa;
   --fg:#2e3436;
   --surface:#eeeeec;
@@ -1357,7 +1361,7 @@ dialog::backdrop {
   box-shadow:0 0 0 1px color-mix(in srgb,var(--fg) 6%,transparent),0 2px 6px #0000001f,0 16px 36px -14px #00000066,0 32px 72px -32px #00000073;
   overflow:hidden;
   contain:layout paint;
-  animation:folio-command-in .11s cubic-bezier(.2,.7,.3,1)
+  animation:folio-command-in var(--dur-fast) var(--ease-out)
 }
 
 .command-dialog::backdrop {
@@ -2826,6 +2830,7 @@ body {
 }
 
 .rail-dock {
+  position:relative;
   display:flex;
   flex-direction:column;
   gap:4px;
@@ -2874,17 +2879,20 @@ body {
   background:color-mix(in srgb,var(--accent) 16%,transparent)
 }
 
-.navigation-rail button[aria-pressed="true"]::before {
+.rail-dock::before {
   content:"";
   position:absolute;
   left:-5px;
-  top:50%;
-  transform:translateY(-50%);
+  top:0;
   width:2px;
   height:18px;
   border-radius:0 2px 2px 0;
-  background:var(--accent)
+  background:var(--accent);
+  transform:translateY(var(--rail-indicator-y, 8px)) scaleY(0);
+  transition:transform var(--dur-spatial) var(--ease-out);
+  pointer-events:none
 }
+.rail-dock[data-rail-indicator]::before { transform:translateY(var(--rail-indicator-y, 8px)) scaleY(1); }
 
 .navigation-rail button:focus-visible {
   outline:2px solid var(--focus-ring);
@@ -3081,6 +3089,10 @@ body.focus-mode .navigation-rail { display:none; }
   transform:translate3d(var(--indicator-x),var(--indicator-y),0);
   will-change:transform
 }
+#outline-items[data-outline-indicator]:not([data-indicator-instant])::before {
+  transition:transform var(--dur-spatial) var(--ease-out), height var(--dur-spatial) var(--ease-out)
+}
+.pane-resizing #outline-items[data-outline-indicator]::before { transition:none; }
 #outline-items[data-outline-indicator="ancestor"]::before { background:var(--outline-ancestor-wash); }
 
 .outline-link {
@@ -4111,6 +4123,8 @@ dialog {
   scrollbar-color:color-mix(in srgb,var(--fg) 20%,transparent) transparent
 }
 .settings-sections {
+  position:relative;
+  isolation:isolate;
   display:flex;
   gap:3px;
   padding:4px;
@@ -4118,7 +4132,21 @@ dialog {
   border-radius:8px;
   background:var(--preference-field);
 }
+.settings-sections::before {
+  content:"";
+  position:absolute;
+  inset:4px auto 4px 4px;
+  width:calc((100% - 11px) / 2);
+  box-sizing:border-box;
+  border:1px solid var(--preference-line);
+  border-radius:5px;
+  background:var(--preference-surface);
+  transition:transform var(--dur-spatial) var(--ease-out);
+  pointer-events:none
+}
+.settings-sections[data-section="workspace"]::before { transform:translateX(calc(100% + 3px)); }
 .settings-sections button {
+  position:relative;
   flex:1;
   min-height:32px;
   border:1px solid transparent;
@@ -4131,8 +4159,6 @@ dialog {
 .settings-sections button:hover { color:var(--fg); }
 .settings-sections button[aria-pressed="true"] {
   color:var(--fg);
-  background:var(--preference-surface);
-  border-color:var(--preference-line);
 }
 .settings-sections button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .settings-explained { padding-block:7px; }
@@ -4831,6 +4857,7 @@ main { display:flex; flex-direction:column; }
 .tab-drag-preview .document-tab { pointer-events:none; }
 .tab-drag-preview .tab-close { display:none; }
 .tab-dragging { cursor:grabbing!important; user-select:none!important; }
+.tab-dragging .document-tab { cursor:grabbing!important; }
 @media(prefers-reduced-motion:reduce) { .tab-drag-preview { transition:none!important; } }
 
 /* Keep the document mode dropdown from crowding the icon cluster beside it. */
@@ -4994,4 +5021,59 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
     content-visibility: auto;
     contain-intrinsic-block-size: auto 3lh;
   }
+}
+
+@keyframes folio-surface-in {
+  from { opacity:0; translate:0 var(--entry-shift,-4px); }
+  to { opacity:1; translate:0 0; }
+}
+@keyframes folio-fade-in {
+  from { opacity:0; }
+  to { opacity:1; }
+}
+:where(.folio-link-popover, .selection-format, .tree-name-form, #find-bar, #replace-bar, #companion-find,
+       #disk-banner, #recovery-warning, #toast, #drop-overlay, #reading-companion):not([hidden]),
+:where(dialog[open]:not(#command-dialog)) {
+  animation:folio-surface-in var(--dur-fast) var(--ease-out);
+}
+/* Menu descendants can be fixed-position flyouts. Keep their viewport
+   geometry stable while the enclosing menu enters. */
+:where(.menu, .folio-table-menu, .folio-table-submenu):not([hidden]),
+:where(dialog[open])::backdrop,
+:where(#settings-appearance, #settings-workspace):not([hidden]) {
+  animation:folio-fade-in var(--dur-fast) var(--ease-out);
+}
+.selection-format[data-side="above"] { --entry-shift:4px; }
+.selection-format[data-side="below"] { --entry-shift:-4px; }
+#tab-list { position:relative; }
+#tab-list[data-tab-indicator]::before {
+  content:"";
+  position:absolute;
+  z-index:1;
+  top:0;
+  left:0;
+  width:1px;
+  height:2px;
+  background:var(--accent);
+  transform-origin:left center;
+  transform:translateX(var(--tab-indicator-left)) scaleX(var(--tab-indicator-width));
+  transition:transform var(--dur-spatial) var(--ease-out);
+  pointer-events:none;
+}
+#tab-list[data-tab-indicator] .document-tab[aria-selected=true] { box-shadow:none; }
+.document-tab, .tab-close { transition:background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
+.mode-button .mode-menu-caret, .reading-guide-marker { transition:transform var(--dur-base) var(--ease-out); }
+.folio-heading-source, .folio-table-add, .folio-table-handle {
+  transition:opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.markdown .task-item::after {
+  transform:scale(.55);
+  transition:opacity var(--dur-fast) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.markdown .task-item:has(>input:checked)::after { transform:scale(1); }
+.markdown .task-item:has(>input:not(:disabled):active)::before { transform:scale(.92); }
+:is(#pane-divider, .sidebar-resizer)::after { transition:scale var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+:is(#pane-divider, .sidebar-resizer):hover::after { scale:1.2 1; }
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast:0ms; --dur-base:0ms; --dur-spatial:0ms; }
 }

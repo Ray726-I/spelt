@@ -229,6 +229,7 @@ function applyEditorOutline(headings, sourceMode) {
     outlineTab.disabled = !available;
     outlineTab.setAttribute('aria-pressed', String(available && dockVisible && dockTab === 'outline' && !$('outline').hidden));
     outlineTab.title = available ? 'Outline — click again to close' : 'Outline — add a heading first';
+    syncDockIndicator();
   }
   const activeAtRefresh = outlineActiveIndex;
   requestAnimationFrame(() => { if (outlineActiveIndex === activeAtRefresh) updateActiveOutline(); });
@@ -295,6 +296,9 @@ function showSourceFallback(reason, failed = false) {
   return outlined;
 }
 window.addEventListener('beforeprint', () => {
+  // Source can start without a formatted view. Print CSS displays the
+  // formatted projection, so prepare it from the current buffer on demand.
+  if (editorDocument === current && documentMode === 'source') editor?.syncRich();
   const printed = $('preview').querySelector('pre.document-over-limit');
   if (printed) printed.textContent = current.content;
 });

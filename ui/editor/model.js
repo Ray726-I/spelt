@@ -92,8 +92,18 @@ class TableCellSerializerState extends MarkdownSerializerState {
   text(text, escape = true) {
     // GFM strips one backslash before every cell pipe, including in code.
     // Code text bypasses normal Markdown escaping, so add its table escape
-    // even when the literal code already ends in a backslash.
-    super.text(escape ? text : text.replace(/\|/g, '\\|'), escape);
+    // even when the literal code already ends in a backslash. In prose,
+    // super.text escapes `\` to `\\` but leaves `|` raw, so escape `|` on the
+    // emitted slice rather than guessing backslash parity across code spans.
+    if (!escape) {
+      super.text(text.replace(/\|/g, '\\|'), false);
+      return;
+    }
+    const before = this.out.length;
+    super.text(text, true);
+    if (this.out.indexOf('|', before) >= 0) {
+      this.out = this.out.slice(0, before) + this.out.slice(before).replace(/\|/g, '\\|');
+    }
   }
 }
 

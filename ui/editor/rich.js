@@ -1871,8 +1871,15 @@ export function createRichEditor(parent, options) {
     if (cell && $from.pos >= $cellPos.pos + cell.nodeSize - 2
       && nextCell($cellPos, 'horiz', 1) == null && nextCell($cellPos, 'vert', 1) == null) {
       if (dispatch) {
-        const added = addRowAfter(state, dispatch, view);
-        if (added && view) goToNextCell(1)(view.state, view.dispatch, view);
+        let combined = null;
+        const added = addRowAfter(state, tr => { combined = tr; }, view);
+        if (added && combined) {
+          const nextState = state.apply(combined);
+          goToNextCell(1)(nextState, moveTr => {
+            combined.setSelection(moveTr.selection).scrollIntoView();
+          }, view);
+          dispatch(combined);
+        }
       }
       return true;
     }
@@ -2046,12 +2053,12 @@ export function createRichEditor(parent, options) {
     if (!(state.selection instanceof TextSelection) || !state.selection.empty) return false;
     const $from = state.selection.$from;
     if ($from.parent.type !== schema.nodes.paragraph || $from.depth !== 1) return false;
-    const match = /^(```+|~~~+)([\w-]*)$/.exec($from.parent.textContent);
-    if (!match) return false;
+    const match = /^(```+|~~~+)([^\r\n]*)$/.exec($from.parent.textContent);
+    if (!match || (match[1][0] === '`' && match[2].includes('`'))) return false;
     if (!dispatch) return true;
     if (options.isLocked()) return true;
     const from = $from.before(1), to = $from.after(1);
-    const block = schema.nodes.code_block.create({ params: match[2] || '' });
+    const block = schema.nodes.code_block.create({ params: match[2].trim() });
     const paragraph = schema.nodes.paragraph.create();
     let tr;
     try {
@@ -2120,7 +2127,11 @@ export function createRichEditor(parent, options) {
       if (mark !== 'code' && (!match[1] || /^\s|\s$/.test(match[1]))) return null;
       return state.tr.insertText(match[1], start, end).addMark(start, start + match[1].length, schema.marks[mark].create()).removeStoredMark(schema.marks[mark]);
     })),
-    new InputRule(/\$([^$\n]+)\$$/, (state, match, start, end) => state.tr.replaceWith(start, end, schema.nodes.math_inline.create({ tex: match[1] }))),
+    new InputRule(/(?<![\\$])\$([^$\n]+)\$$/, (state, match, start, end) => {
+      const tex = match[1];
+      if (!tex || /^\s|\s$/.test(tex) || (/^\d/.test(tex) && /[-.,]$/.test(tex))) return null;
+      return state.tr.replaceWith(start, end, schema.nodes.math_inline.create({ tex }));
+    }, { inCodeMark: false }),
     // List and quote markers only wrap plain paragraphs. Inside a heading (or
     // any other block) they are literal text: wrapping a heading in a list
     // serializes the markers out of order (`## 1. Title` became `1. ## Title`)
@@ -2138,13 +2149,43 @@ export function createRichEditor(parent, options) {
       }, { inCodeMark: rule.inCodeMark });
     }),
     textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, match => ({ level: match[1].length })),
-    textblockTypeInputRule(/^```([\w-]*)\s$/, schema.nodes.code_block, match => ({ params: match[1] })),
+    textblockTypeInputRule(/^```([\w+#.-]*)\s$/, schema.nodes.code_block, match => ({ params: match[1] })),
     new InputRule(/^\[([ xX])\]\s$/, (state, match, start, end) => {
       const $from = state.doc.resolve(start);
-      for (let depth = $from.depth; depth > 0; depth--) if ($from.node(depth).type === schema.nodes.list_item) return state.tr.delete(start, end).setNodeMarkup($from.before(depth), null, { checked: match[1] !== ' ' });
-      return null;
-    })
+      if ($from.parent.type !== schema.nodes.paragraph || $from.depth < 2) return null;
+      const item = $from.node($from.depth - 1);
+      if (item.type !== schema.nodes.list_item || $from.index($from.depth - 1) !== 0 || item.attrs.checked !== null) return null;
+      return state.tr.delete(start, end).setNodeMarkup($from.before($from.depth - 1), null, { ...item.attrs, checked: match[1] !== ' ' });
+    }, { inCodeMark: false })
   ];
+  function splitTaskListItem(state, dispatch, view) {
+    const { $from } = state.selection;
+    let wasCheckedTask = false;
+    for (let depth = $from.depth; depth > 0; depth--) {
+      if ($from.node(depth).type === schema.nodes.list_item) {
+        wasCheckedTask = $from.node(depth).attrs.checked === true;
+        break;
+      }
+    }
+    if (!wasCheckedTask) return splitListItem(schema.nodes.list_item)(state, dispatch, view);
+    const atStart = $from.parentOffset === 0 && $from.depth >= 2 && $from.index($from.depth - 1) === 0;
+    return splitListItem(schema.nodes.list_item)(state, dispatch ? tr => {
+      const $next = tr.selection.$from;
+      for (let depth = $next.depth; depth > 0; depth--) {
+        const node = $next.node(depth);
+        if (node.type === schema.nodes.list_item) {
+          let targetPos = $next.before(depth), targetNode = node;
+          if (atStart && $next.index(depth - 1) > 0) {
+            const prev = $next.node(depth - 1).child($next.index(depth - 1) - 1);
+            if (prev.type === schema.nodes.list_item) { targetPos -= prev.nodeSize; targetNode = prev; }
+          }
+          if (targetNode.attrs.checked === true) tr.setNodeMarkup(targetPos, null, { ...targetNode.attrs, checked: false });
+          break;
+        }
+      }
+      dispatch(tr);
+    } : undefined, view);
+  }
   function stateFor(doc, selection) {
     return EditorState.create({ doc, selection: selection ? selectionAt(doc, sourceToRich(model, selection.anchor), sourceToRich(model, selection.head)) : undefined, plugins: [
       // A projection-only input gives the document a writable tail without
@@ -2213,7 +2254,7 @@ export function createRichEditor(parent, options) {
         'Mod-Backspace': guardBlockBoundary(true, true),
         'Mod-Delete': guardBlockBoundary(false, true),
         'Shift-Enter': insertSoftBreak,
-        Enter: chainCommands(enterFence, enterLogical, tableEnter, completeDivider, splitListItem(schema.nodes.list_item), baseKeymap.Enter),
+        Enter: chainCommands(enterFence, enterLogical, tableEnter, completeDivider, splitTaskListItem, baseKeymap.Enter),
         Tab: chainCommands(tabCell(1), sinkListItem(schema.nodes.list_item)), 'Shift-Tab': chainCommands(tabCell(-1), liftListItem(schema.nodes.list_item)),
         'Mod-Enter': chainCommands(exitTableForward, exitCode),
         'Shift-Mod-Enter': exitTableBackward
@@ -2894,6 +2935,7 @@ export function createRichEditor(parent, options) {
     view.domObserver.flush();
     __endComposition(view);
   }
+  const savedContentVisibility = new WeakMap();
   function coordsAtPosition(pos) {
     if (!view.dom.classList.contains('folio-many-blocks')) return view.coordsAtPos(pos);
     const $pos = view.state.doc.resolve(pos);
@@ -2911,10 +2953,21 @@ export function createRichEditor(parent, options) {
 
     // A skipped block has an intrinsic box, while the text rect may be zero
     // or estimated. Activate this paragraph through the scroll that follows.
-    const previous = block.style.contentVisibility;
+    let saved = savedContentVisibility.get(block);
+    if (!saved) {
+      saved = { previous: block.style.contentVisibility, frame: 0 };
+      savedContentVisibility.set(block, saved);
+    } else if (saved.frame) {
+      cancelAnimationFrame(saved.frame);
+    }
     block.style.contentVisibility = 'visible';
     try { return view.coordsAtPos(pos); }
-    finally { requestAnimationFrame(() => { block.style.contentVisibility = previous; }); }
+    finally {
+      saved.frame = requestAnimationFrame(() => {
+        savedContentVisibility.delete(block);
+        block.style.contentVisibility = saved.previous;
+      });
+    }
   }
   view = new EditorView(parent, {
     // Keep the view focusable during temporary transition protection; the
@@ -2932,6 +2985,8 @@ export function createRichEditor(parent, options) {
       const commit = tr.getMeta('folio-source-commit');
       const result = view.state.applyTransaction(tr), changed = !result.state.doc.eq(view.state.doc);
       if (changed || !result.state.selection.eq(view.state.selection)) tabSelection = null;
+      if (pendingTail && (changed || result.state.selection.from !== result.state.doc.content.size - 1)) pendingTail = false;
+      const composition = tr.getMeta('composition') || (view.composing ? view.input?.compositionID : null) || null;
       if (commit) {
         // Fail closed: an appendTransaction repair that changes the canonical
         // parse means the exact source splice cannot be represented. Keep the
@@ -2955,7 +3010,7 @@ export function createRichEditor(parent, options) {
         try { syncTableChrome(); } catch {}
         setBookmark(commit.selection.anchor, commit.selection.head, result.state);
         commitOutcome = true;
-        options.onChange(model.source, sourceSelection(result.state), beforeSelection, commit.typing);
+        options.onChange(model.source, sourceSelection(result.state), beforeSelection, commit.typing, composition);
         activePopup?.update?.();
         return;
       }
@@ -2970,7 +3025,7 @@ export function createRichEditor(parent, options) {
       if (tabMeta) tabSelection = { from: result.state.selection.from, to: result.state.selection.to, anchor: result.state.selection.anchor, head: result.state.selection.head };
       if (changed) {
         const typing = !tr.getMeta('folio-action') && tr.steps.every(step => { const json = step.toJSON(); return json.stepType === 'replace' && (!json.slice || json.slice.content?.every(node => node.type === 'text')); });
-        options.onChange(model.source, sourceSelection(result.state), beforeSelection, typing, tr.getMeta('composition'));
+        options.onChange(model.source, sourceSelection(result.state), beforeSelection, typing, composition);
       }
       activePopup?.update?.();
     },
@@ -3036,6 +3091,7 @@ export function createRichEditor(parent, options) {
         let from = Math.min(selection.anchor, selection.head), to = Math.max(selection.anchor, selection.head);
         if (event.key === 'Escape') {
           model = parseSource(model.source); bookmark = null;
+          headingMetadata.reset();
           editor.updateState(stateFor(model.doc, selection)); editor.focus(); event.preventDefault(); return true;
         }
         if (['Enter', 'Backspace', 'Delete'].includes(event.key)) {
@@ -3161,6 +3217,11 @@ export function createRichEditor(parent, options) {
           const slashes = match.length - 1;
           return '\\'.repeat(slashes + (slashes % 2 === 0 ? 1 : 0)) + '|';
         }).replace(/\r\n|\r|\n/g, '<br>');
+      }
+      if (pendingTail && editor.state.selection.empty && editor.state.selection.$from.parent.content.size === 0 && editor.state.selection.from === editor.state.doc.content.size - 1) {
+        pendingTail = false;
+        const prefix = model.source.length ? (model.source.endsWith('\n') ? '\n' : '\n\n') : '';
+        return replaceLogicalSelection(prefix + text, 'paste', { from: model.source.length, to: model.source.length, all: false }).handled;
       }
       const logical = logicalRange(editor.state);
       const caret = sourceSelection(editor.state);
@@ -4620,6 +4681,7 @@ export function createRichEditor(parent, options) {
     const caret = oldCaret >= segment.from && oldCaret < segment.to ? Math.min(oldCaret, segment.to - (segment.raw.endsWith('\n') ? 1 : 0)) : segment.from;
     const candidate = parseSource(model.source, { from: segment.from, to: segment.to });
     setSelectionGuarded(false);
+    pendingTail = false;
     model = candidate; bookmark = null;
     view.updateState(stateFor(candidate.doc, { anchor: caret, head: caret }));
     view.focus();
@@ -4667,9 +4729,10 @@ export function createRichEditor(parent, options) {
     if (control) return;
     const sourceTarget = event.type === 'keydown' ? target.closest('.math-formula') : null;
     if (sourceTarget && revealSourceBlock(sourceTarget)) { event.preventDefault(); event.stopImmediatePropagation(); }
-    else if (model.sourceEdit && event.type === 'click' && !target.closest('button,input,textarea')) {
+    else if (model.sourceEdit && event.type === 'click' && !target.closest('button,input,textarea,a[href]')) {
       const selection = sourceSelection(view.state);
       model = parseSource(model.source); bookmark = null;
+      headingMetadata.reset();
       view.updateState(stateFor(model.doc, selection)); view.focus();
     }
   };
@@ -4683,6 +4746,7 @@ export function createRichEditor(parent, options) {
       if (activePopup?.menu?.contains(document.activeElement)) return;
       const selection = sourceSelection(view.state);
       model = parseSource(model.source); bookmark = null;
+      headingMetadata.reset();
       view.updateState(stateFor(model.doc, selection));
     });
   });
@@ -4760,6 +4824,7 @@ export function createRichEditor(parent, options) {
     },
     setDocument(content, selection, meta = {}) {
       tabSelection = null;
+      pendingTail = false;
       if (content !== model.source) {
         closePopup();
         revision++; bookmark = null;
@@ -4767,7 +4832,25 @@ export function createRichEditor(parent, options) {
           model = fullReplacementUndoModel;
           fullReplacementUndoModel = null;
         } else {
-          model = parseSource(content, model.sourceEdit ? { from: model.sourceEdit.from, to: model.sourceEdit.to + content.length - model.source.length } : null);
+          let nextSourceEdit = null;
+          if (model.sourceEdit) {
+            const oldSource = model.source;
+            const delta = content.length - oldSource.length;
+            let prefix = 0;
+            const minLen = Math.min(oldSource.length, content.length);
+            while (prefix < minLen && oldSource.charCodeAt(prefix) === content.charCodeAt(prefix)) prefix++;
+            let suffix = 0;
+            while (suffix < minLen - prefix && oldSource.charCodeAt(oldSource.length - 1 - suffix) === content.charCodeAt(content.length - 1 - suffix)) suffix++;
+            const editFrom = prefix, editTo = oldSource.length - suffix, se = model.sourceEdit;
+            if (editTo <= se.from) nextSourceEdit = { from: se.from + delta, to: se.to + delta };
+            else if (editFrom >= se.to) nextSourceEdit = { from: se.from, to: se.to };
+            else {
+              const from = Math.min(se.from, editFrom);
+              const to = Math.min(content.length, Math.max(from, Math.max(se.to, editTo) + delta));
+              nextSourceEdit = { from, to };
+            }
+          }
+          model = parseSource(content, nextSourceEdit);
         }
         headingMetadata.reset();
         headingMetadata.read(model);
@@ -4862,7 +4945,7 @@ export function createRichEditor(parent, options) {
         options.message?.(inTable
           ? 'Block formatting is not available inside a table cell.'
           : 'Block formatting is not available inside a code block.');
-        return;
+        return false;
       }
       if (name === 'table') {
         const cell = header => schema.nodes[header ? 'table_header' : 'table_cell'].createAndFill();

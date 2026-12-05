@@ -185,7 +185,22 @@ function findMathClose(raw, open) {
     if (raw[to] === '\n' || raw[to] === '\r') return -1;
     if (raw[to] === '$') break;
   }
-  if (to >= raw.length || /\s/.test(raw[to - 1]) || /\d/.test(raw[to + 1] || '')) return -1;
+  const currency = /\d/.test(raw[open + 1] || '') && /[-.,]/.test(raw[to - 1] || '');
+  if (to >= raw.length || /\s/.test(raw[to - 1]) || /\d/.test(raw[to + 1] || '') || currency) return -1;
+  return to;
+}
+
+function findTexMathClose(raw, open, limit = raw.length) {
+  if (raw.slice(open, open + 2) !== '\\(') return -1;
+  let to = open + 2;
+  for (; to < limit; to++) {
+    if (raw[to] === '\n' || raw[to] === '\r') return -1;
+    if (raw[to] === '\\') {
+      if (raw[to + 1] === ')') break;
+      to++;
+    }
+  }
+  if (to >= limit || to === open + 2) return -1;
   return to;
 }
 
@@ -374,9 +389,21 @@ export function buildLedger(source, doc, options = {}) {
     let pos = Math.max(start, node.from);
     const children = node.children || [];
     for (const child of children) {
-      if (child.to <= start || child.from >= end) continue;
-      const from = Math.max(child.from, start), to = Math.min(child.to, end);
+      if (child.to <= pos || child.from >= end) continue;
+      const from = Math.max(child.from, pos), to = Math.min(child.to, end);
       if (from > pos) addPlain(source.slice(pos, from), pos, names, out);
+      if (child.name === 'Escape' && from === child.from && source.slice(from, from + 2) === '\\(') {
+        const close = findTexMathClose(source, from, end);
+        if (close >= 0) {
+          out.push({
+            kind: 'math', text: source.slice(from + 2, close), tex: source.slice(from + 2, close),
+            sourceFrom: from, sourceTo: close + 2,
+            marks: names, marksKey: marksKey(names)
+          });
+          pos = close + 2;
+          continue;
+        }
+      }
       const handledTo = handleInline(child, from, to, names, out);
       pos = Math.max(pos, handledTo ?? to);
     }
@@ -404,6 +431,19 @@ export function buildLedger(source, doc, options = {}) {
         });
         i = next; runStart = i;
         continue;
+      }
+      if (ch === '\\' && raw[i + 1] === '(') {
+        const close = findTexMathClose(raw, i, raw.length);
+        if (close >= 0) {
+          flush(i);
+          out.push({
+            kind: 'math', text: raw.slice(i + 2, close), tex: raw.slice(i + 2, close),
+            sourceFrom: from + i, sourceTo: from + close + 2,
+            marks: names, marksKey: marksKey(names)
+          });
+          i = close + 2; runStart = i;
+          continue;
+        }
       }
       if (ch === '$') {
         const close = findMathClose(raw, i);

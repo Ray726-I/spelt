@@ -1,7 +1,7 @@
 'use strict';
 // Keep history and selection with each open document when its viewport unmounts.
 const virtualDocuments = new WeakSet(), virtualSessions = new WeakMap();
-let virtualSource = null, virtualOwner = null;
+let virtualSource = null, virtualOwner = null, virtualFitsBudget = null, virtualOwnHistory = false;
 async function prepareSourceSurface(owner, reason) {
   if (owner.content.length < 1024 * 1024 && reason !== 'source-bytes' && reason !== 'block-count') return;
   try {
@@ -18,21 +18,27 @@ function syncVirtualSource(locked) {
   const parent = $('virtual-source');
   const active = current.active && documentMode === 'source' && virtualDocuments.has(current) && (editor || documentLimited);
   const refocus = virtualSource && virtualOwner === current && parent.contains(document.activeElement);
-  if (virtualSource && (!active || virtualOwner !== current || virtualSource.content !== current.content)) {
+  const ownHistory = !editor;
+  if (virtualSource && (!active || virtualOwner !== current || virtualOwnHistory !== ownHistory)) {
     virtualSessions.set(virtualOwner, virtualSource.destroy());
-    virtualSource = virtualOwner = null;
+    virtualSource = virtualOwner = virtualFitsBudget = null;
   }
   parent.hidden = !active;
   if (!active) return false;
+  if (virtualSource && virtualSource.content !== current.content) {
+    virtualSource.setContent(current.content, editor?.getSelection?.() || null);
+    virtualFitsBudget = FolioDocumentBudget.trackEdits(current.content);
+  }
   if (!virtualSource) {
     const owner = current;
-    const fitsBudget = FolioDocumentBudget.trackEdits(owner.content);
+    virtualFitsBudget = FolioDocumentBudget.trackEdits(owner.content);
     virtualOwner = owner;
+    virtualOwnHistory = ownHistory;
     virtualSource = FolioVirtualSource.mount(parent, {
-      content: owner.content, locked, wrap: !documentLimited, ownHistory: !editor,
+      content: owner.content, locked, wrap: !documentLimited, ownHistory,
       writable: () => current === owner && documentMode === 'source' && documentWritable(),
       accept(next, insertedUnits, splices) {
-        if (fitsBudget(next, insertedUnits, splices)) return true;
+        if (virtualFitsBudget(next, insertedUnits, splices)) return true;
         toast(FolioDocumentBudget.message); return false;
       },
       change(next, after, before, typing, composition) {

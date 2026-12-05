@@ -1,8 +1,9 @@
-import { Compartment, EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo, undo } from '@codemirror/commands';
 
 const lock = new Compartment();
+const externalSync = Annotation.define();
 const matchEffect = StateEffect.define();
 const matchField = StateField.define({
   create: () => Decoration.none,
@@ -39,10 +40,11 @@ export function mount(parent, options, previous) {
   const view = new EditorView({
     state, parent,
     dispatchTransactions(transactions, view) {
+      const external = transactions.length > 0 && transactions.every(tr => tr.annotation(externalSync));
       let next = content, insertedUnits = 0, splices = 0;
       for (const transaction of transactions) {
         if (!transaction.docChanged) continue;
-        if (!options.writable()) return;
+        if (!external && !options.writable()) return;
         const fragments = [];
         let end = 0;
         transaction.changes.iterChanges((from, to, _fromB, _toB, insert) => {
@@ -53,12 +55,16 @@ export function mount(parent, options, previous) {
         });
         next = fragments.join('') + next.slice(end);
       }
-      if (next !== content && !options.accept(next, insertedUnits, splices)) return;
+      if (!external && next !== content && !options.accept(next, insertedUnits, splices)) return;
       const before = view.state.selection.main;
       view.update(transactions);
       const after = view.state.selection.main;
       const changed = content !== next;
       content = next;
+      if (external) {
+        composition = null;
+        return;
+      }
       if (changed) {
         const composing = transactions.some(tr => tr.isUserEvent('input.type.compose'));
         if (!composing) composition = null;
@@ -73,6 +79,24 @@ export function mount(parent, options, previous) {
     get selection() { const { anchor, head } = view.state.selection.main; return { anchor, head }; },
     get scroller() { return view.scrollDOM; },
     focus() { view.focus(); },
+    setContent(next, selection = null) {
+      if (next === content) return;
+      let prefix = 0;
+      const minLen = Math.min(content.length, next.length);
+      while (prefix < minLen && content.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+      let suffix = 0;
+      while (suffix < minLen - prefix && content.charCodeAt(content.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
+      const spec = {
+        changes: { from: prefix, to: content.length - suffix, insert: next.slice(prefix, next.length - suffix) },
+        annotations: [externalSync.of(true), isolateHistory.of('full')]
+      };
+      if (selection && Number.isInteger(selection.anchor) && Number.isInteger(selection.head)) {
+        const a = Math.max(0, Math.min(next.length, selection.anchor));
+        const h = Math.max(0, Math.min(next.length, selection.head));
+        spec.selection = EditorSelection.single(a, h);
+      }
+      view.dispatch(spec);
+    },
     setLocked(value) { if (view.state.readOnly !== value) view.dispatch({ effects: lock.reconfigure(locked(value)) }); },
     setSelection(anchor, head, reveal = true) {
       const selection = EditorSelection.single(anchor, head);

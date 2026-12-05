@@ -97,7 +97,7 @@ function saveStatusFor(owner) {
 function syncSaveMachine(owner = typeof focusedDocument === 'function' ? focusedDocument() : current) {
   if (!owner) return;
   const status = saveStatusFor(owner);
-  const dirty = owner.content !== owner.saved;
+  const dirty = documentIsDirty(owner);
   const state = owner.autoSavePaused ? 'paused' : status === 'saving' ? 'saving' : status?.error ? 'error' : dirty ? 'dirty' : 'clean';
   saveMachine.sync(state, { documentId: owner.documentId || null, error: status?.error || null, dirty, automatic: false }, 'render');
 }

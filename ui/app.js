@@ -41,7 +41,7 @@ function setFilePicker(next) {
 }
 function toggleFilePicker() { setFilePicker(filePicker() === 'native' ? 'folio' : 'native'); }
 let nativePickActive = false;
-const dirty = () => current.content !== current.saved;
+const dirty = () => documentIsDirty(current);
 // Persistent save indicator state: null when it should mirror dirty/clean,
 // 'saving' while a save is in flight, or { error } after a rejected save
 // until the next save attempt. Rendered visibly by updateTitle().
@@ -85,9 +85,9 @@ function updateTitle() {
   // these values, so when none of them changed there is nothing to write: the
   // name, dirty flag and save state are stable for the whole typing burst.
   const state = saveState();
-  const protection = owner.documentId && owner.content !== owner.saved ? recoveryWriter.protection(owner) : '';
+  const protection = owner.documentId && documentIsDirty(owner) ? recoveryWriter.protection(owner) : '';
   const key = [name, owner.documentId || '', owner.path || activeFolder?.path || '', owner.active ? 1 : 0,
-    (owner.content !== owner.saved) ? 1 : 0, state.text, state.state, protection, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
+    (documentIsDirty(owner)) ? 1 : 0, state.text, state.state, protection, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
   if (key === renderedTitleKey) return;
   renderedTitleKey = key;
   syncDocumentMode();
@@ -98,8 +98,8 @@ function updateTitle() {
   emblem?.classList.toggle('file-kind-markdown', kind === 'markdown');
   $('document-location').textContent = owner.path ? owner.path : activeFolder?.path || (owner.active ? 'Unsaved document' : 'Markdown files and folders');
   $('document-location').title = owner.path || activeFolder?.path || '';
-  $('dirty-dot').hidden = !(owner.content !== owner.saved);
-  const saveButton = $('save'), isDirty = (owner.content !== owner.saved);
+  $('dirty-dot').hidden = !(documentIsDirty(owner));
+  const saveButton = $('save'), isDirty = (documentIsDirty(owner));
   saveButton.classList.toggle('is-dirty', isDirty);
   saveButton.dataset.state = state.state;
   const saveStateElement = $('save-state');
@@ -119,7 +119,7 @@ function updateTitle() {
   saveButton.setAttribute('aria-label', compactSaveLabel);
   saveStateElement.setAttribute('aria-label', state.state === 'error' && ownerStatus?.error ? `Save failed: ${ownerStatus.error}` : `Save state: ${accessibleText || 'no document'}`);
   clearTimeout(titleTimer);
-  titleTimer = setTimeout(() => sendTitle(name || 'Spelt', (owner.content !== owner.saved)), 120);
+  titleTimer = setTimeout(() => sendTitle(name || 'Spelt', (documentIsDirty(owner))), 120);
 }
 async function updateStats() {
   const owner = current, source = owner.content;
@@ -435,6 +435,7 @@ function applyReadingFont(font = readingFont, persist = true) {
 function toggleReadingFont() { applyReadingFont(readingFont === 'serif' ? 'sans' : 'serif'); }
 function toggleRemoteImages() {
   remoteImages = !remoteImages;
+  editorMediaRevision++;
   preferences.set('remoteImages', remoteImages);
   previewSnapshot = null; scheduleCompanionRender(0);
   status(remoteImages ? 'Remote images will load from the network' : 'Remote images are blocked');

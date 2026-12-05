@@ -27,7 +27,7 @@
       const bound = Math.min(next.length * 3, upper + insertedUnits * 3 + splices * 4);
       if (bound <= limit) { upper = bound; return true; }
       if (next.length > limit) return false;
-      const exact = encoder.encode(next).length;
+      const exact = encoder.encode(next.toString()).length;
       if (exact > limit) return false;
       upper = exact;
       return true;

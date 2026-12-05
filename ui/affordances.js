@@ -183,10 +183,14 @@ function initializeDocumentAffordances() {
     const above=first.top-gap-height;
     // If the first line is too close to the pane top, prefer below the whole
     // selection rather than covering the next selected line with the toolbar.
-    const allRects=[...range.getClientRects()].filter(rect=>rect.width>0&&rect.height>0);
     const belowFirst=first.bottom+gap;
-    const nextLine=allRects.find(rect=>rect!==first&&rect.top>first.top+2&&rect.top<belowFirst+height&&rect.bottom>belowFirst);
-    const below=nextLine?Math.max(...allRects.map(rect=>rect.bottom))+gap:belowFirst;
+    let below=belowFirst;
+    if (above<pane.top+margin) {
+      const allRects=Array.from(range.getClientRects()).filter(rect=>rect.width>0&&rect.height>0);
+      if (allRects.some(rect=>rect.top>first.top+2&&rect.top<belowFirst+height&&rect.bottom>belowFirst)) {
+        for (const rect of allRects) below=Math.max(below,rect.bottom+gap);
+      }
+    }
     const useBelow=above<pane.top+margin&&below+height<=pane.bottom-margin;
     const top=Math.max(pane.top+margin,Math.min(pane.bottom-margin-height,useBelow?below:above));
     bubble.style.left=`${Math.round(left)}px`;
@@ -204,7 +208,9 @@ function initializeDocumentAffordances() {
     }
     if(!bubbleFrame)bubbleFrame=requestAnimationFrame(updateBubble);
   };
-  document.addEventListener('selectionchange',schedule);window.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);
+  document.addEventListener('selectionchange',schedule);
+  $('reader-scroll').addEventListener('scroll',()=>{if(!bubble.hidden)schedule();},{passive:true,capture:true});
+  window.addEventListener('resize',schedule);
   // Clicking chrome, a menu or the companion must not leave the formatting
   // toolbar floating over unrelated UI; a new text selection re-shows it.
   document.addEventListener('pointerdown',event=>{ if(!bubble.contains(event.target)&&!event.target.closest?.('#preview'))hideFormatToolbar(); },true);
@@ -227,7 +233,15 @@ function initializeDocumentAffordances() {
     event.preventDefault();hideFormatToolbar();editor?.focus();
   },true);
   const progress=document.createElement('span');progress.id='reading-progress';progress.setAttribute('aria-label','Reading progress');$('statusbar').querySelector('.status-start').append(progress);
-  const updateProgress=()=>{const companion=focusedPane==='companion',scroller=$(companion?'companion-scroll':'reader-scroll'),range=scroller.scrollHeight-scroller.clientHeight,emptyDoc=!companion&&(!current.content?.trim()||/^0\b/.test($('word-count')?.textContent?.trim()||''));progress.hidden=!current.active||!companion&&documentMode==='source'||range<=0||emptyDoc;progress.textContent=` · ${Math.round(range>0?100*scroller.scrollTop/range:100)}%`;};
+  const updateProgress=()=>{
+    const companion=focusedPane==='companion';
+    if (!current.active || !companion && documentMode==='source') { progress.hidden=true; return; }
+    const scroller=$(companion?'companion-scroll':'reader-scroll'), range=scroller.scrollHeight-scroller.clientHeight;
+    progress.hidden=range<=0 || !companion && (!documentBuffer(current).length || /^0\b/.test($('word-count')?.textContent?.trim()||''));
+    const label=` · ${Math.round(range>0?100*scroller.scrollTop/range:0)}%`;
+    if (progress.textContent!==label) progress.textContent=label;
+  };
+
   // Scroll events can arrive several times per frame. Read layout and paint
   // the percentage at most once per frame instead of on every event.
   let progressFrame=0;
@@ -254,7 +268,7 @@ function initializeDocumentAffordances() {
   document.addEventListener('pointerdown',event=>{
     if(event.button!==0||event.target.closest?.('input,textarea,button,select'))return;
     const owner=event.target.closest?.('#preview,#companion-preview');
-    if(owner){selectionOwner=owner;selectionPoint={x:event.clientX,y:event.clientY};document.body.dataset.selectionPane=owner.closest('#reader-scroll,#companion-scroll').id;}
+    if(owner){selectionOwner=owner;selectionPoint={x:event.clientX,y:event.clientY};if (!$('reading-companion').hidden) document.body.dataset.selectionPane=owner.closest('#reader-scroll,#companion-scroll').id;}
   },true);
   document.addEventListener('pointermove',event=>{if(selectionOwner){selectionPoint={x:event.clientX,y:event.clientY};constrainSelection();}},{passive:true});
   document.addEventListener('selectionchange',constrainSelection);

@@ -5,10 +5,15 @@ const { openEditor } = require('./editor-browser.cjs');
  const s = await openEditor(source,{width:1000,height:650});
  try { const {page}=s;
   await page.evaluate(async source=>{const original=window.__TAURI__.core.invoke;let n=0;window.__TAURI__.core.invoke=async(cmd,args={})=>{if(cmd==='open_document')return {documentId:'doc-'+(++n),path:args.path,name:args.path.slice(1),content:source,writable:true};if(cmd==='new_document')return {documentId:'doc-'+(++n),revision:0};if(/^(activate_document|close_document|recovery_)/.test(cmd))return cmd==='recovery_list'?[]:null;return original(cmd,args)};await requestOpen('/a.md');},source);
+  await page.evaluate(() => { window.firstTabSurface = $('preview').querySelector('.ProseMirror'); });
   await page.evaluate(()=>{const el=$('reader-scroll');el.scrollTop=950}); await page.waitForTimeout(100);
   const saved=await page.evaluate(()=>$('reader-scroll').scrollTop); assert.ok(saved>500);
-  await page.evaluate(()=>requestOpen('/b.md')); await page.evaluate(()=>$('reader-scroll').scrollTop=500); await page.waitForTimeout(100);
+  await page.evaluate(()=>requestOpen('/b.md')); await page.evaluate(() => { window.firstTabButton = $('tab-doc-1'); }); await page.evaluate(()=>$('reader-scroll').scrollTop=500); await page.waitForTimeout(100);
   await page.locator('.document-tab').first().click(); await page.waitForFunction(()=>current.name==='a.md' && !busy); await page.waitForTimeout(350);
+  assert.equal(await page.evaluate(() => $('preview').querySelector('.ProseMirror') === window.firstTabSurface), true,
+    'a warm switch reuses the document editor');
+  assert.equal(await page.evaluate(() => $('tab-doc-1') === window.firstTabButton), true,
+    'a warm switch preserves the existing tab button');
   const actual=await page.evaluate(()=>$('reader-scroll').scrollTop);
   assert.ok(Math.abs(actual-saved)<3,`tab must restore scroll ${saved}, got ${actual}`);
   await page.keyboard.press('Control+h');

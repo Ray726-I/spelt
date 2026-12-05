@@ -1,9 +1,44 @@
 'use strict';
 // Keep history and selection with each open document when its viewport unmounts.
 const virtualDocuments = new WeakSet(), virtualSessions = new WeakMap();
+const documentBuffers = new WeakMap();
+function documentBuffer(doc) {
+  const state = documentBuffers.get(doc);
+  return state ? state.value : doc.content;
+}
+function setDocumentBuffer(doc, buffer) {
+  if (typeof buffer === 'string') { doc.content = buffer; return; }
+  let state = documentBuffers.get(doc);
+  if (!state) {
+    const field = Object.getOwnPropertyDescriptor(doc, 'content');
+    state = { value: doc.content, saved: null };
+    documentBuffers.set(doc, state);
+    Object.defineProperty(doc, 'content', {
+      configurable: true,
+      enumerable: true,
+      get() { return state.value.toString(); },
+      set(text) { state.value = text; field?.set?.call(doc, text); }
+    });
+  }
+  state.value = buffer;
+}
+function documentIsDirty(doc) {
+  const buffer = documentBuffer(doc);
+  if (typeof buffer === 'string') return buffer !== doc.saved;
+  if (buffer.length !== doc.saved?.length) return true;
+  const state = documentBuffers.get(doc);
+  if (state.saved?.text !== doc.saved) state.saved = FolioVirtualSource.snapshotOf(doc.saved);
+  if (state.compared !== buffer || state.comparedSaved !== state.saved) {
+    state.compared = buffer;
+    state.comparedSaved = state.saved;
+    state.dirty = !buffer.doc.eq(state.saved.doc);
+  }
+  return state.dirty;
+}
+const VIRTUAL_SOURCE_LENGTH = 64 * 1024;
 let virtualSource = null, virtualOwner = null, virtualFitsBudget = null, virtualOwnHistory = false;
 async function prepareSourceSurface(owner, reason) {
-  if (owner.content.length < 1024 * 1024 && reason !== 'source-bytes' && reason !== 'block-count') return;
+  if (documentBuffer(owner).length < VIRTUAL_SOURCE_LENGTH && reason !== 'source-bytes' && reason !== 'block-count') return;
   try {
     await loadAsset('vendor/source/source.js');
     virtualDocuments.add(owner);
@@ -25,17 +60,18 @@ function syncVirtualSource(locked) {
   }
   parent.hidden = !active;
   if (!active) return false;
-  if (virtualSource && virtualSource.content !== current.content) {
-    virtualSource.setContent(current.content, editor?.getSelection?.() || null);
-    virtualFitsBudget = FolioDocumentBudget.trackEdits(current.content);
+  const buffer = documentBuffer(current);
+  if (virtualSource && virtualSource.buffer !== buffer) {
+    virtualSource.setContent(buffer, editor?.getSelection?.() || null);
+    virtualFitsBudget = FolioDocumentBudget.trackEdits(buffer);
   }
   if (!virtualSource) {
     const owner = current;
-    virtualFitsBudget = FolioDocumentBudget.trackEdits(owner.content);
+    virtualFitsBudget = FolioDocumentBudget.trackEdits(buffer);
     virtualOwner = owner;
     virtualOwnHistory = ownHistory;
     virtualSource = FolioVirtualSource.mount(parent, {
-      content: owner.content, locked, wrap: !documentLimited, ownHistory,
+      content: buffer, locked, wrap: !documentLimited, ownHistory,
       writable: () => current === owner && documentMode === 'source' && documentWritable(),
       accept(next, insertedUnits, splices) {
         if (virtualFitsBudget(next, insertedUnits, splices)) return true;

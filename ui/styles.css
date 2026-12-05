@@ -4831,7 +4831,7 @@ main { display:flex; flex-direction:column; }
 .tab-drag-preview { position:fixed; z-index:100; display:flex; align-items:center; box-sizing:border-box; pointer-events:none; border:2px solid var(--accent); border-radius:4px; background:var(--panel); box-shadow:0 8px 24px #0004; opacity:.96; will-change:transform; overflow:hidden; }
 .tab-drag-preview .document-tab { pointer-events:none; }
 .tab-drag-preview .tab-close { display:none; }
-.tab-dragging,.tab-dragging * { cursor:grabbing!important; user-select:none!important; }
+.tab-dragging { cursor:grabbing!important; user-select:none!important; }
 @media(prefers-reduced-motion:reduce) { .tab-drag-preview { transition:none!important; } }
 
 /* Keep the document mode dropdown from crowding the icon cluster beside it. */
@@ -4847,7 +4847,8 @@ main { display:flex; flex-direction:column; }
 .markdown ul li::marker,.markdown ol li::marker { color:var(--muted); }
 .markdown th,.markdown td { border-left:0; border-right:0; }
 #outline,#file-browser,#folder-search,.navigation-rail,.top-rail,.document-tabs,.companion-head { user-select:none; -webkit-user-select:none; }
-.pane-resizing,.pane-resizing * { cursor:col-resize!important; user-select:none!important; -webkit-user-select:none!important; }
+.pane-resizing { cursor:col-resize!important; user-select:none!important; -webkit-user-select:none!important; }
+.markdown .folio-many-blocks p, .pane-resizing .markdown p { text-wrap: wrap; }
 #pane-divider { user-select:none; -webkit-user-select:none; }
 .tab-scroll { flex:none; width:26px; height:28px; }
 .tab-scroll .icon { width:14px; height:14px; }
@@ -4881,7 +4882,7 @@ main { display:flex; flex-direction:column; }
 @media(pointer:coarse) { .outline-disclosure,.tab-scroll,.find-option,.selection-format-button { min-width:44px; min-height:44px; } }
 @media print { .selection-format,#reading-progress,.tab-scroll { display:none!important; } }
 
-body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-pane="reader-scroll"] #companion-scroll *,body[data-selection-pane="companion-scroll"] #reader-scroll,body[data-selection-pane="companion-scroll"] #reader-scroll * { user-select:none!important; -webkit-user-select:none!important; }
+body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-pane="companion-scroll"] #reader-scroll { user-select:none!important; -webkit-user-select:none!important; }
 
 
 .folder-search-help { margin:2px 12px 6px; color:var(--muted); font:12px/1.5 var(--font-ui); }

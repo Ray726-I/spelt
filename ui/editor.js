@@ -38,10 +38,11 @@ function changeContent(content) {
   publishFallbackContent(content);
 }
 function publishFallbackContent(content) {
-  current.content = content;
+  setDocumentBuffer(current, content);
   documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
   if (documentLimited) {
-    syncPreviewRetry(content);
+    if (typeof content === 'string' || content.length <= MAX_RICH_LENGTH) syncPreviewRetry(content.toString());
+    else $('retry-preview').disabled = true;
     scheduleEditorOutline(); scheduleFindRefresh();
   }
 }
@@ -310,6 +311,60 @@ $('retry-preview').onclick = () => enqueue(async () => {
   setDocumentMode(current.writable === false ? 'reading' : 'edit');
   restoreDocumentViewportAnchor(anchor);
 });
+const parkedEditors = new Map(), previewChecks = new WeakMap(), codeHighlightCache = new Map();
+const MAX_PARKED_EDITORS = 3, MAX_PARKED_SOURCE_UNITS = 768 * 1024;
+let editorMediaRevision = 0;
+function pruneParkedEditors() {
+  let size = 0;
+  for (const item of parkedEditors.values()) size += item.editor.getBuffer().length;
+  for (const [owner, item] of parkedEditors) {
+    if (documents.get(owner.documentId) === owner && parkedEditors.size <= MAX_PARKED_EDITORS && size <= MAX_PARKED_SOURCE_UNITS) continue;
+    size -= item.editor.getBuffer().length;
+    item.editor.destroy();
+    parkedEditors.delete(owner);
+  }
+}
+function parkEditor() {
+  if (!editor) return;
+  const owner = editorDocument;
+  if (!owner?.documentId || documents.get(owner.documentId) !== owner || documentLimited) {
+    editor.destroy();
+  } else {
+    editor.suspend();
+    const fragment = document.createDocumentFragment(), host = $('preview');
+    while (host.firstChild) fragment.append(host.firstChild);
+    parkedEditors.set(owner, { editor, fragment, path: editorPath, theme: diagramThemeRevision, mediaRevision: editorMediaRevision });
+    pruneParkedEditors();
+  }
+  editor = null;
+}
+function takeParkedEditor(owner) {
+  const item = parkedEditors.get(owner);
+  if (!item) return false;
+  parkedEditors.delete(owner);
+  if (item.editor.getBuffer() !== documentBuffer(owner)) {
+    item.editor.destroy();
+    return false;
+  }
+  editor = item.editor; editorDocument = owner; editorPath = owner.path;
+  documentLimited = false;
+  $('editor-notice').hidden = true;
+  $('preview').replaceChildren(item.fragment);
+  editor.resume();
+  editor.setTransitionLocked(transitionLocked);
+  if (item.path !== owner.path || item.theme !== diagramThemeRevision || item.mediaRevision !== editorMediaRevision) {
+    editor.refreshMedia(item.mediaRevision !== editorMediaRevision && !remoteImages);
+  }
+  return true;
+}
+async function checkPreview(owner, content) {
+  const cached = previewChecks.get(owner);
+  if (cached?.content === content) return cached.result;
+  const result = await invoke('preview_check', { content });
+  if (owner.content === content) previewChecks.set(owner, { content, result });
+  return result;
+}
+
 async function mountUnifiedEditor({ allowDense = false } = {}) {
   if (!current.active) {
     editor?.destroy(); editor = null; editorDocument = null; documentLimited = false;
@@ -319,7 +374,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     return;
   }
   if (editorDocument === current && editor) {
-    if (editor.getText() !== current.content) editor.replaceContent(current.content);
+    if (editor.getBuffer() !== documentBuffer(current)) editor.replaceContent(documentBuffer(current));
     if (editorPath !== current.path) { editorPath = current.path; editor.refreshMedia(); }
     previewMachine.sync('ready', { documentId: current.documentId || null, reason: null }, 'editor');
     return;
@@ -330,7 +385,16 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   }
   const documentAtOpen = current, generation = ++renderGeneration;
   previewMachine.send('MOUNT', { documentId: documentAtOpen.documentId || null });
-  editor?.destroy(); editor = null; cancelMermaidPending();
+  parkEditor();
+  outlineRevision = documentAtOpen.outlineRevision || 0;
+  if (takeParkedEditor(documentAtOpen)) {
+    syncDocumentMode();
+    previewMachine.send('READY');
+    $('folder-empty').hidden = true;
+    await refreshEditorOutline();
+    renderNavigationDock();
+    return;
+  }
   $('preview').replaceChildren();
   $('preview').classList.add('is-mounting');
   const finishMounting = () => $('preview').classList.remove('is-mounting');
@@ -341,7 +405,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   let limited = overRichByteLimit(current.content) ? 'source-bytes' : false, failed = false;
   if (!limited) {
     try {
-      const result = await invoke('preview_check', { content: current.content });
+      const result = await checkPreview(documentAtOpen, documentAtOpen.content);
       limited = result?.limited ? String(result.limited) : false;
       if (!limited && result?.blocks > MAX_AUTOMATIC_RICH_BLOCKS && !documentAtOpen.allowDenseRich) {
         if (allowDense) documentAtOpen.allowDenseRich = true;
@@ -367,19 +431,17 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   documentLimited = false;
   $('editor-notice').hidden = true;
-  syncDocumentMode();
   let extensionCache = null, extensionContent = null, extensionRemote = null;
-  const codeHighlightCache = new Map();
   editorDocument = current; editorPath = current.path;
   const editorOptions = {
-    content: current.content, transitionLocked, richParent: $('preview'), scroller: $('reader-scroll'),
-    onChange(content) { if (current !== documentAtOpen) return; outlineRevision++; current.content = content; documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
+    content: documentBuffer(current), transitionLocked, sourceOnly: documentMode === 'source', richParent: $('preview'), scroller: $('reader-scroll'),
+    onChange(content) { if (current !== documentAtOpen) return; current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
     onPresentation: editorPresentation, message: toast, loadKatex, remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
     revealSource: (from, to) => revealSourceForEdit(from, to), editValue, editClipboard,
     openLink(href) { const anchor = document.createElement('a'); anchor.setAttribute('href', href); followPreviewLink(anchor); },
     async renderExtension(source, frame = null) {
-      const snapshot = current.content;
-      const revision = outlineRevision;
+      const snapshot = documentAtOpen.content;
+      const revision = documentAtOpen.outlineRevision || 0;
       const allowedRemote = remoteImages === true;
       if (extensionContent !== snapshot || extensionRemote !== allowedRemote) {
         extensionContent = snapshot;
@@ -395,8 +457,8 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
         });
       }
       const byLine = await extensionCache;
-      if (current !== documentAtOpen || (remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
-      if (current.content !== snapshot) return editorOptions.renderExtension(source);
+      if ((remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
+      if (documentAtOpen.content !== snapshot) return editorOptions.renderExtension(source, frame);
       const offset = Number.isInteger(frame?.from) && snapshot.slice(frame.from, frame.from + source.length) === source
         ? frame.from
         : snapshot.indexOf(source);
@@ -411,8 +473,8 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
         // explicit preference and stay blocked otherwise.
         try {
           const fallback = await invoke('render_markdown', { documentId: documentAtOpen.documentId, content: source, remoteImages: allowedRemote });
-          if (current !== documentAtOpen || (remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
-          if (current.content !== snapshot) return editorOptions.renderExtension(source);
+          if ((remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
+          if (documentAtOpen.content !== snapshot) return editorOptions.renderExtension(source, frame);
           const fallbackParsed = new DOMParser().parseFromString(typeof fallback === 'string' ? fallback : fallback.html || '', 'text/html');
           html = fallbackParsed.body.innerHTML;
         } catch { html = undefined; }
@@ -422,7 +484,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       // Raw projections mount asynchronously; refresh once the caller has
       // inserted the returned HTML so extension headings take their place in
       // the outline with the same source identity as the preview.
-      setTimeout(scheduleEditorOutline, 0);
+      if (current === documentAtOpen) setTimeout(scheduleEditorOutline, 0);
       return output;
     },
     async renderDiagram(source, signal) {
@@ -460,7 +522,6 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       // per-file budgets. Never introduce an arbitrary-file-read command.
       const escaped = String(destination).replace(/\\/g, '/').replace(/</g, '%3C').replace(/>/g, '%3E').replace(/\n|\r/g, '');
       const result = await invoke('render_markdown', { documentId: documentAtOpen.documentId, content: `![image](<${escaped}>)`, remoteImages: allowRemote });
-      if (current !== documentAtOpen) return { error: 'Image request expired' };
       const html = typeof result === 'string' ? result : result.html;
       const parsed = new DOMParser().parseFromString(html || '', 'text/html');
       const src = parsed.querySelector('img')?.getAttribute('src');
@@ -470,8 +531,11 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   };
   try {
     editor = window.FolioEditor.create(editorOptions);
-    editor.restoreSession?.(current.view?.editor);
-    syncDocumentMode();
+    const session = current.view?.editor;
+    const buffer = documentBuffer(current);
+    if (session && (session.content === buffer || session.content.toString() === buffer.toString())) {
+      editor.restoreSession({ ...session, content: buffer, sourceOnly: documentMode === 'source' });
+    }
   } catch {
     await showSourceFallback('editor', true);
     finishMounting();

@@ -64,14 +64,19 @@ function withSourceLayout(input, measure, start = 0, end = null) {
   if (full && !wrappedSourceProbe) wrappedSourceProbe = { element: document.createElement('div'), value: null };
   const probe = full ? wrappedSourceProbe.element : document.createElement('div');
   const width = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  Object.assign(probe.style, {
+  const layoutStyle = {
     position: 'fixed', top: '0', left: '0', contain: 'layout style paint', visibility: 'hidden', pointerEvents: 'none',
     width: `${Math.max(1, width)}px`, fontFamily: style.fontFamily, fontSize: style.fontSize,
     fontWeight: style.fontWeight, fontStyle: style.fontStyle, lineHeight: style.lineHeight,
     letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing,
     tabSize: style.tabSize, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
     wordBreak: style.wordBreak, direction: style.direction, textAlign: style.textAlign
-  });
+  };
+  const signature = Object.values(layoutStyle).join('\u0000');
+  if (!full || wrappedSourceProbe.signature !== signature) {
+    Object.assign(probe.style, layoutStyle);
+    if (full) wrappedSourceProbe.signature = signature;
+  }
   const value = input.value;
   if (!full || wrappedSourceProbe.value !== value) {
     probe.textContent = (full ? value : value.slice(start, end)) + '\u200b';
@@ -219,9 +224,10 @@ function syncDocumentMode() {
   root.dataset.documentMode = documentMode;
   if (previousDocumentMode !== documentMode && typeof syncDocumentChrome === 'function') syncDocumentChrome();
   const locked = documentMode === 'reading' || !documentWritable();
-  if (editor && documentMode === 'source' && !editor.isSource?.()) editor.setSourceOnly?.(true);
-  if (editor && documentMode !== 'source' && editor.isSource?.()) editor.setSourceOnly?.(false);
-  if (editor && editor.isLocked() !== locked && !transitionLocked) editor.setLocked(locked);
+  if (editor && editorDocument === current) {
+    if ((documentMode === 'source') !== editor.isSource()) editor.setSourceOnly(documentMode === 'source');
+    if (editor.isLocked() !== locked && !transitionLocked) editor.setLocked(locked);
+  }
   const source = $('document-source');
   source.readOnly = locked || (!editor && !documentLimited);
   const virtual = syncVirtualSource(source.readOnly);

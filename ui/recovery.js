@@ -28,11 +28,11 @@ class RecoveryWriter {
     if (state?.error || state?.cleanupError) return 'unavailable';
     return state?.persisted != null && state.persisted >= doc.revision ? 'recoverable' : 'pending';
   }
-  changed(doc) {
+  changed(doc, content = doc.content) {
     const id = doc.documentId;
     if (!id) return;
     const state = this.state(id); if (state.retired) return;
-    state.pending = { documentId: id, revision: doc.revision, content: doc.content, name: doc.name };
+    state.pending = { documentId: id, revision: doc.revision, content, name: doc.name };
     this.timers.clearTimeout(state.quiet);
     state.quiet = this.timers.setTimeout(() => {
       state.quiet = null;
@@ -52,7 +52,7 @@ class RecoveryWriter {
       const snapshot = state.pending;
       state.pending = null;
       state.running = Promise.resolve()
-        .then(() => this.invoke('recovery_write', snapshot))
+        .then(() => this.invoke('recovery_write', { ...snapshot, content: snapshot.content.toString() }))
         .then(() => {
           if (state.retired || (state.savedRevision !== null && snapshot.revision <= state.savedRevision)) return;
           state.error = null;

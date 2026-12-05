@@ -1,4 +1,4 @@
-import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Text } from '@codemirror/state';
 import { Decoration, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo, undo } from '@codemirror/commands';
 
@@ -23,8 +23,22 @@ function locked(value) {
   return [EditorState.readOnly.of(value), EditorView.editable.of(!value)];
 }
 
+// CodeMirror Text snapshots share unchanged lines. Keep their string form
+// lazy for consumers that require a native payload or a full-text scan.
+export class SourceSnapshot {
+  constructor(doc) { this.doc = doc; }
+  get length() { return this.doc.length; }
+  toString() { return this.text ??= this.doc.toString(); }
+  toJSON() { return this.toString(); }
+}
+export function snapshotOf(text) {
+  const snapshot = new SourceSnapshot(Text.of(text.split('\n')));
+  snapshot.text = text;
+  return snapshot;
+}
+
 export function mount(parent, options, previous) {
-  let content = options.content, composition = null;
+  let buffer = options.content, composition = null;
   const extensions = [
     EditorState.lineSeparator.of('\n'),
     EditorState.tabSize.of(4), lock.of(locked(options.locked)), matchField,
@@ -34,33 +48,29 @@ export function mount(parent, options, previous) {
     ...(options.ownHistory ? [history(), keymap.of(historyKeymap)] : []),
     keymap.of(defaultKeymap)
   ];
-  let state = previous?.content === content && previous.ownHistory === options.ownHistory
-    ? previous.state : EditorState.create({ doc: content, extensions });
+  let state = previous?.buffer === buffer && previous.ownHistory === options.ownHistory
+    ? previous.state : EditorState.create({ doc: buffer instanceof SourceSnapshot ? buffer.doc : buffer, extensions });
   state = state.update({ effects: [lock.reconfigure(locked(options.locked)), matchEffect.of(null)] }).state;
   const view = new EditorView({
     state, parent,
     dispatchTransactions(transactions, view) {
       const external = transactions.length > 0 && transactions.every(tr => tr.annotation(externalSync));
-      let next = content, insertedUnits = 0, splices = 0;
+      let insertedUnits = 0, splices = 0, next = buffer;
       for (const transaction of transactions) {
         if (!transaction.docChanged) continue;
         if (!external && !options.writable()) return;
-        const fragments = [];
-        let end = 0;
-        transaction.changes.iterChanges((from, to, _fromB, _toB, insert) => {
+        transaction.changes.iterChanges((_from, _to, _fromB, _toB, insert) => {
           insertedUnits += insert.length;
           splices++;
-          fragments.push(next.slice(end, from), insert.toString());
-          end = to;
         });
-        next = fragments.join('') + next.slice(end);
+        next = new SourceSnapshot(transaction.newDoc);
       }
-      if (!external && next !== content && !options.accept(next, insertedUnits, splices)) return;
+      if (!external && next !== buffer && !options.accept(next, insertedUnits, splices)) return;
       const before = view.state.selection.main;
       view.update(transactions);
       const after = view.state.selection.main;
-      const changed = content !== next;
-      content = next;
+      const changed = next !== buffer;
+      buffer = next;
       if (external) {
         composition = null;
         return;
@@ -75,27 +85,33 @@ export function mount(parent, options, previous) {
     }
   });
   return {
-    get content() { return content; },
+    get content() { return buffer.toString(); },
+    get buffer() { return buffer; },
     get selection() { const { anchor, head } = view.state.selection.main; return { anchor, head }; },
     get scroller() { return view.scrollDOM; },
     focus() { view.focus(); },
     setContent(next, selection = null) {
-      if (next === content) return;
-      let prefix = 0;
-      const minLen = Math.min(content.length, next.length);
-      while (prefix < minLen && content.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
-      let suffix = 0;
-      while (suffix < minLen - prefix && content.charCodeAt(content.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
-      const spec = {
-        changes: { from: prefix, to: content.length - suffix, insert: next.slice(prefix, next.length - suffix) },
-        annotations: [externalSync.of(true), isolateHistory.of('full')]
-      };
+      if (next === buffer) return;
+      const spec = { annotations: [externalSync.of(true), isolateHistory.of('full')] };
+      if (next instanceof SourceSnapshot) {
+        spec.changes = { from: 0, to: view.state.doc.length, insert: next.doc };
+      } else {
+        const content = buffer.toString();
+        if (next !== content) {
+          let prefix = 0, suffix = 0;
+          const minLen = Math.min(content.length, next.length);
+          while (prefix < minLen && content.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+          while (suffix < minLen - prefix && content.charCodeAt(content.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
+          spec.changes = { from: prefix, to: content.length - suffix, insert: next.slice(prefix, next.length - suffix) };
+        }
+      }
       if (selection && Number.isInteger(selection.anchor) && Number.isInteger(selection.head)) {
         const a = Math.max(0, Math.min(next.length, selection.anchor));
         const h = Math.max(0, Math.min(next.length, selection.head));
         spec.selection = EditorSelection.single(a, h);
       }
       view.dispatch(spec);
+      buffer = next;
     },
     setLocked(value) { if (view.state.readOnly !== value) view.dispatch({ effects: lock.reconfigure(locked(value)) }); },
     setSelection(anchor, head, reveal = true) {
@@ -119,7 +135,7 @@ export function mount(parent, options, previous) {
     },
     history(forward) { view.focus(); return forward ? redo(view) : undo(view); },
     destroy() {
-      const session = { state: view.state, content, ownHistory: options.ownHistory };
+      const session = { state: view.state, buffer, ownHistory: options.ownHistory };
       view.destroy();
       return session;
     }

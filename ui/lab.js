@@ -42,8 +42,9 @@ let guideParagraph = null, guideFrame = 0, guideFollowScroll = false, guideProgr
 function guideEnabled() {
   return document.body.classList.contains('lab-reading-guide') && root.dataset.documentMode === 'reading' && current.active && focusedPane !== 'companion';
 }
+let guideBlocks = null;
 function guideParagraphs() {
-  return [...$('preview').querySelectorAll('p')].filter(node => node.textContent.trim() && node.getClientRects().length);
+  return guideBlocks ??= [...$('preview').querySelectorAll('p')].filter(node => node.textContent.trim() && node.getClientRects().length);
 }
 function scheduleGuide(followScroll = false) {
   guideFollowScroll ||= followScroll;
@@ -57,7 +58,13 @@ function updateReadingGuide() {
   const reader = guideReader.getBoundingClientRect();
   if (!blocks.includes(guideParagraph) || followScroll) {
     const target = reader.top + 16;
-    guideParagraph = blocks.find(node => node.getBoundingClientRect().bottom >= target) || blocks[blocks.length - 1] || null;
+    let low = 0, high = blocks.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (blocks[middle].getBoundingClientRect().bottom < target) low = middle + 1;
+      else high = middle;
+    }
+    guideParagraph = blocks[Math.min(low, blocks.length - 1)] || null;
   }
   const index = blocks.indexOf(guideParagraph);
   $('reading-guide-position').textContent = index < 0 ? 'No paragraphs' : `${index + 1} of ${blocks.length}`;
@@ -67,7 +74,7 @@ function updateReadingGuide() {
   const box = guideParagraph.getBoundingClientRect();
   const top = Math.max(box.top, reader.top), bottom = Math.min(box.bottom, reader.bottom);
   guideMarker.hidden = bottom <= top;
-  Object.assign(guideMarker.style, { left: `${Math.max(reader.left, box.left - 12)}px`, top: `${top}px`, width: `${Math.min(reader.right, box.right + 12) - Math.max(reader.left, box.left - 12)}px`, height: `${Math.max(0, bottom - top)}px` });
+  Object.assign(guideMarker.style, { left: '0', top: '0', transform: `translate3d(${Math.max(reader.left, box.left - 12)}px, ${top}px, 0)`, width: `${Math.min(reader.right, box.right + 12) - Math.max(reader.left, box.left - 12)}px`, height: `${Math.max(0, bottom - top)}px` });
 }
 function moveReadingGuide(delta) {
   const blocks = guideParagraphs();
@@ -100,7 +107,9 @@ guideReader.addEventListener('scroll', () => scheduleGuide(!guideProgrammaticScr
 window.addEventListener('resize', () => scheduleGuide(), { signal });
 const resizeObserver = new ResizeObserver(() => scheduleGuide());
 resizeObserver.observe(guideReader);
-const previewObserver = new MutationObserver(() => scheduleGuide());
+const invalidateGuide = () => { guideBlocks = null; scheduleGuide(); };
+const previewObserver = new MutationObserver(invalidateGuide);
+$('preview').addEventListener('toggle', invalidateGuide, { capture: true, signal });
 previewObserver.observe($('preview'), { childList: true, subtree: true });
 const rootObserver = new MutationObserver(() => scheduleGuide());
 rootObserver.observe(root, { attributes: true, attributeFilter: ['data-document-mode', 'data-theme', 'data-reading-font', 'data-document-width'] });

@@ -37,18 +37,19 @@ function selectionBounds(editor) {
 export function create(options) {
   let content = options.content, locked = false, transitionLocked = Boolean(options.transitionLocked), richEditor = null;
   let history = [], future = [], groupTime = 0, groupSelection = null, groupComposition = null, sourceSelection = { anchor: 0, head: 0 };
-  let sourceOnly = false, richStale = false;
+  let sourceOnly = Boolean(options.sourceOnly), richStale = sourceOnly;
   let disposed = false, mediaEpoch = 0, imageCount = 0, imageBytes = 0, cachedImageBytes = 0;
   const consent = new Set(), imageCache = new Map();
   function selection() { return sourceOnly ? sourceSelection : (richEditor?.selection() || sourceSelection); }
   function notify() { options.onChange(content); }
+  function sourceText() { return content.toString(); }
   const isLocked = () => locked || transitionLocked;
   const isUserLocked = () => locked;
   function record(next, after, before, typing = true, composition = null) {
     if (isLocked() || next === content) return;
-    if (!budget.allows(next)) {
+    if (typeof next === 'string' && !budget.allows(next)) {
       options.message(budget.message);
-      if (!sourceOnly) richEditor?.setDocument(content, before || sourceSelection);
+      if (!sourceOnly) richEditor?.setDocument(sourceText(), before || sourceSelection);
       return;
     }
     const now = Date.now();
@@ -120,7 +121,7 @@ export function create(options) {
     return result;
   }
   function ensureRich() {
-    if (!richEditor) richEditor = createRichEditor(options.richParent, { ...shared, content, resolveImage,
+    if (!richEditor) richEditor = createRichEditor(options.richParent, { ...shared, content: sourceText(), resolveImage,
       onChange(next, after, before, typing, composition) { record(next, after, before, typing, composition); }
     });
   }
@@ -130,13 +131,13 @@ export function create(options) {
   function sync(next, target = sourceSelection, logical = false) {
     content = next; sourceSelection = target;
     richStale = false;
-    ensureRich(); richEditor.setDocument(content, target, { logical });
+    ensureRich(); richEditor.setDocument(sourceText(), target, { logical });
   }
   function syncRich() {
     if (!richStale) return;
     richStale = false;
     ensureRich();
-    richEditor.setDocument(content, sourceSelection, { logical: true });
+    richEditor.setDocument(sourceText(), sourceSelection, { logical: true });
   }
   function undo(redo = false) {
     if (isLocked()) return false;
@@ -150,10 +151,11 @@ export function create(options) {
     }
     sync(entry.content, entry.selection, true); notify(); return true;
   }
-  ensureRich();
+  if (!sourceOnly) ensureRich();
   options.onPresentation?.(false, locked, false);
   return {
-    getText: () => content,
+    getText: sourceText,
+    getBuffer: () => content,
     captureSession() {
       finishComposition();
       return { content, history: history.slice(), future: future.slice(), selection: { ...selection() }, sourceOnly, locked };
@@ -162,7 +164,12 @@ export function create(options) {
       if (!session) return;
       content = session.content; history = session.history.slice(); future = session.future.slice(); groupTime = 0;
       sourceSelection = { ...session.selection }; sourceOnly = Boolean(session.sourceOnly); locked = Boolean(session.locked);
-      richStale = sourceOnly; richEditor.setDocument(content, sourceSelection, { logical: true }); richEditor.setLocked(locked);
+      richStale = sourceOnly;
+      if (!sourceOnly) {
+        ensureRich();
+        richEditor.setDocument(sourceText(), sourceSelection, { logical: true });
+        richEditor.setLocked(locked);
+      }
     },
     getHeadings: () => richEditor?.headings() ?? null,
     sourceAtCoords: coords => sourceOnly ? null : richEditor?.sourceAtCoords(coords) ?? null,
@@ -184,7 +191,7 @@ export function create(options) {
     },
     checkpoint() { groupTime = 0; },
     getSelection: selection,
-    captureSelection() { finishComposition(); richEditor?.captureSelection?.(); },
+    captureSelection() { if (!sourceOnly) { finishComposition(); richEditor?.captureSelection?.(); } },
     isLocked: () => locked,
     // Source-only mode updates the canonical buffer without synchronizing the
     // hidden rich editor on every keystroke. The rich view catches up on exit.
@@ -201,7 +208,7 @@ export function create(options) {
       if (selection) sourceSelection = selection;
       sourceOnly = false;
       if (richStale) syncRich();
-      else richEditor?.setDocument(content, sourceSelection, { logical: true });
+      else richEditor?.setDocument(sourceText(), sourceSelection, { logical: true });
     },
     setSourceSelection(selection) { if (selection) sourceSelection = { anchor: selection.anchor, head: selection.head }; },
     replaceSource(next, selection, typing = true, before = null, composition = null) {
@@ -249,8 +256,8 @@ export function create(options) {
       if (!Number.isInteger(anchor) || !Number.isInteger(head)) return false;
       const from = Math.max(0, Math.min(anchor, head, content.length));
       const to = Math.max(0, Math.min(Math.max(anchor, head), content.length));
-      const next = content.slice(0, from) + markdown + content.slice(to);
-      if (next === content) return false;
+      const text = sourceText(), next = text.slice(0, from) + markdown + text.slice(to);
+      if (next === text) return false;
       const after = { anchor: from + markdown.length, head: from + markdown.length };
       record(next, after, { anchor: from, head: to }, false);
       richStale = true;
@@ -261,6 +268,8 @@ export function create(options) {
     clearHighlight() { richEditor?.clearSearchHighlight?.(); },
     focus() { richEditor?.focus(); },
     refreshMedia(revoke = false) { mediaEpoch++; imageCache.clear(); cachedImageBytes = 0; if (revoke) consent.clear(); richEditor?.refreshMedia(); },
-    destroy() { disposed = true; mediaEpoch++; richEditor?.destroy(); }
+    suspend() { richEditor?.suspend(); },
+    resume() { richEditor?.resume(); },
+    destroy() { disposed = true; mediaEpoch++; imageCache.clear(); richEditor?.destroy(); }
   };
 }

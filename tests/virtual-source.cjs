@@ -35,6 +35,11 @@ async function exercise(kib, fallback) {
     await page.evaluate(() => { toggleDocumentReadOnly(); focusSource(); });
     await page.keyboard.type('x');
     assert.equal(await page.evaluate(() => savedContent === current.content), true);
+    await page.evaluate(() => toggleDocumentReadOnly());
+    assert.equal(await page.evaluate(() => {
+      const end = documentBuffer(current).length;
+      return replaceSourceText(end, end, 'x') && virtualSource.buffer.text === undefined;
+    }), true, 'typing keeps the changed CodeMirror snapshot as a rope');
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 }

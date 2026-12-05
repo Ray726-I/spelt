@@ -51,8 +51,8 @@ function renderRecoveryNotice() {
 function documentEdited(doc = current) {
   if (!doc.documentId) return;
   doc.revision = (doc.revision || 0) + 1;
-  const dirty = doc.content !== doc.saved;
-  if (dirty) recoveryWriter.changed(doc);
+  const dirty = documentIsDirty(doc);
+  if (dirty) recoveryWriter.changed(doc, documentBuffer(doc));
   else recoveryWriter.saved(doc, doc.revision);
   // Keep the tab strip mounted when typing changes only the save indicator.
   if (tabDrag?.dragging) tabDrag.needsRender = true;
@@ -148,18 +148,19 @@ const clearReaderStartupFocus = () => $('reader-scroll').removeAttribute('data-s
 $('reader-scroll').addEventListener('keydown', clearReaderStartupFocus);
 $('reader-scroll').addEventListener('blur', clearReaderStartupFocus);
 
-function rememberWorkspacePosition() {
+function rememberWorkspacePosition(precise = true) {
   if (restoringWorkspace || !current.path || !current.documentId || transitionLocked || $('document-view').hidden) return;
   current.workspacePosition = {
     mode: documentMode, scroll: $('reader-scroll').scrollTop,
-    sourceScroll: sourceScroller().scrollTop, anchor: typeof documentViewportAnchor === 'function' ? documentViewportAnchor() : null
+    sourceScroll: sourceScroller().scrollTop,
+    anchor: (precise || documentMode !== 'source' || virtualSource) ? documentViewportAnchor() : null
   };
   persistWorkspace();
 }
 function scheduleWorkspacePosition() {
   if (restoringWorkspace || transitionLocked || !current.path || !current.documentId) return;
   clearTimeout(positionTimer);
-  positionTimer = setTimeout(rememberWorkspacePosition, 220);
+  positionTimer = setTimeout(() => rememberWorkspacePosition(false), 220);
 }
 for (const id of ['reader-scroll', 'document-source']) $(id).addEventListener('scroll', scheduleWorkspacePosition, { passive: true });
 // Async projections mount again below and above the restored viewport. Browser
@@ -168,7 +169,7 @@ for (const id of ['reader-scroll', 'document-source']) $(id).addEventListener('s
 for (const event of ['wheel', 'pointerdown', 'keydown']) {
   $('reader-scroll').addEventListener(event, () => $('reader-scroll').removeAttribute('data-restoring-scroll'), { passive: true });
 }
-window.addEventListener('pagehide', rememberWorkspacePosition);
+window.addEventListener('pagehide', () => rememberWorkspacePosition());
 function restoreWorkspacePosition(doc) {
   for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [sourceScroller(), doc.view?.sourceScroll]]) {
     const behavior = element.style.scrollBehavior;
@@ -180,7 +181,7 @@ function restoreWorkspacePosition(doc) {
 }
 function persistWorkspace() {
   if (restoringWorkspace) return;
-  const restorable = [...documents.values()].filter(doc => doc.path && doc.content === doc.saved);
+  const restorable = [...documents.values()].filter(doc => doc.path && !documentIsDirty(doc));
   restorableDocumentIds = new Set(restorable.map(doc => doc.documentId));
   const layout = {
     paths: restorable.map(doc => doc.path),
@@ -227,7 +228,7 @@ async function loadBackgroundTab(path, view) {
   if (documents.has(data.documentId)) return;
   registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view });
 }
-let renderedTabs = '', tabDrag = null, suppressTabClick = false;
+let renderedTabs = '', selectedTab = null, tabDrag = null, suppressTabClick = false;
 function updateTabDirtyState(doc, dirty, tab = $(`tab-${doc.documentId}`)) {
   if (!tab || (tab.hasAttribute('data-dirty') === dirty && tab.hasAttribute('aria-label'))) return;
   tab.toggleAttribute('data-dirty', dirty);
@@ -235,11 +236,13 @@ function updateTabDirtyState(doc, dirty, tab = $(`tab-${doc.documentId}`)) {
 }
 function renderTabs() {
   const strip = $('document-tabs'); if (!strip) return;
+  pruneParkedEditors();
   if (tabDrag?.dragging) { tabDrag.needsRender = true; return; }
   strip.hidden = !documents.size && !current.active && !activeFolder;
-  const signature = JSON.stringify([...documents.values()].map(d => [d.documentId, d.path, d.originalPath, d.name, d === current]));
+  const signature = JSON.stringify([...documents.values()].map(d => [d.documentId, d.path, d.originalPath, d.name]));
   if (signature === renderedTabs) {
-    for (const doc of documents.values()) updateTabDirtyState(doc, doc.content !== doc.saved);
+    for (const doc of documents.values()) updateTabDirtyState(doc, documentIsDirty(doc));
+    syncActiveTab();
     return;
   }
   renderedTabs = signature;
@@ -248,21 +251,15 @@ function renderTabs() {
   const focusedId = focusedTab?.querySelector('.document-tab')?.id;
   const closeFocused = document.activeElement?.classList.contains('tab-close');
   list.replaceChildren();
-  const view = $('document-view');
-  if (documents.has(current.documentId)) {
-    view.setAttribute('role', 'tabpanel');
-    view.setAttribute('aria-labelledby', `tab-${current.documentId}`);
-  } else {
-    view.removeAttribute('role');
-    view.removeAttribute('aria-labelledby');
-  }
+  const names = new Map();
+  for (const doc of documents.values()) names.set(doc.name, (names.get(doc.name) || 0) + 1);
   for (const doc of documents.values()) {
     const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
     tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
     tab.title = doc.path || doc.originalPath || doc.name;
-    updateTabDirtyState(doc, doc.content !== doc.saved, tab);
+    updateTabDirtyState(doc, documentIsDirty(doc), tab);
     tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
-    const duplicates = [...documents.values()].filter(d => d.name === doc.name).length > 1;
+    const duplicates = names.get(doc.name) > 1;
     label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
     tab.onclick = event => {
       if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
@@ -292,14 +289,32 @@ function renderTabs() {
     close.onclick = closeAndFocus;
     const item = document.createElement('div'); item.className = 'tab-item'; item.append(tab, close); item.onauxclick = event => { if(event.button===1){event.preventDefault();closeAndFocus();} }; item.onmousedown = event => {if(event.button===1)event.preventDefault();}; list.append(item);
   }
-  const activeTab = current.documentId && $(`tab-${current.documentId}`);
-  if (activeTab?.isConnected) {
-    const bounds = list.getBoundingClientRect(), selected = activeTab.getBoundingClientRect();
-    if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
-    else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
-  }
+  selectedTab = null;
+  syncActiveTab();
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
+}
+function syncActiveTab() {
+  const next = current.documentId && $(`tab-${current.documentId}`) || null;
+  const view = $('document-view');
+  if (next === selectedTab && (next || !view.hasAttribute('aria-labelledby'))) return;
+  if (selectedTab) {
+    selectedTab.setAttribute('aria-selected', 'false');
+    selectedTab.tabIndex = -1;
+  }
+  selectedTab = next;
+  if (next) {
+    next.setAttribute('aria-selected', 'true');
+    next.tabIndex = 0;
+    view.setAttribute('role', 'tabpanel');
+    view.setAttribute('aria-labelledby', next.id);
+    const list = $('tab-list'), bounds = list.getBoundingClientRect(), selected = next.getBoundingClientRect();
+    if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
+    else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
+  } else {
+    view.removeAttribute('role');
+    view.removeAttribute('aria-labelledby');
+  }
 }
 function animateTabPositions(before, list) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -395,7 +410,7 @@ async function closeWorkspaceDocument(doc = current) {
   if (doc === current) rememberDocument();
   documentSessions.cancelAutoSave(doc);
   await documentSessions.waitForSave(doc);
-  if (doc.content !== doc.saved) {
+  if (documentIsDirty(doc)) {
     const choice = await ask('Save your changes?', `“${doc.name}” has changes that haven't been saved.`, [{ label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }, { label: 'Save', value: 'save', style: 'suggested' }]);
     if (choice === 'cancel') { scheduleAutomaticSave(doc); return false; }
     if (choice === 'save') {
@@ -404,7 +419,7 @@ async function closeWorkspaceDocument(doc = current) {
       // live session rather than the stale snapshot, or the reloaded tab would
       // remain active but be removed from the document map.
       doc = documents.get(doc.documentId) || doc;
-      if (doc.content !== doc.saved) { scheduleAutomaticSave(doc); return false; }
+      if (documentIsDirty(doc)) { scheduleAutomaticSave(doc); return false; }
     }
   }
   doc.closing = true; const lockActive = doc === current;
@@ -442,7 +457,7 @@ async function closeWorkspaceDocument(doc = current) {
     });
   }
   renderTabs(); persistWorkspace(); return true;
-  } catch (error) { if (documents.has(doc.documentId) && doc.content !== doc.saved) { doc.revision = (doc.revision || 0) + 1; recoveryWriter.changed(doc); await recoveryWriter.flush(doc); } throw error; }
+  } catch (error) { if (documents.has(doc.documentId) && documentIsDirty(doc)) { doc.revision = (doc.revision || 0) + 1; recoveryWriter.changed(doc); await recoveryWriter.flush(doc); } throw error; }
   finally { doc.closing = false; if (lockActive) setTransitionLocked(false); }
 }
 async function reopenDocument() {
@@ -454,7 +469,7 @@ async function reopenDocument() {
     if (!native?.documentId) { closedDocuments.push(previous); return; }
     if (documents.has(native.documentId)) return activateDocument(documents.get(native.documentId));
     if (previous.path && typeof native.content !== 'string') { closedDocuments.push(previous); return; }
-    const discarded = previous.content !== previous.saved;
+    const discarded = documentIsDirty(previous);
     const content = previous.path ? native.content : discarded ? '' : previous.content;
     const doc = { ...previous, ...native, content, saved: content, view: !discarded && content === previous.content ? previous.view : null, revision: native.revision || 0, active: true };
     registerDocument(doc); await activateDocument(doc);
@@ -466,10 +481,10 @@ async function reopenDocument() {
   }
 }
 async function reviewWindowClose(registerCancel = null, isCancelled = () => false) {
-  rememberDocument(); documentSessions.cancelAllAutoSaves(); await documentSessions.waitForAllSaves(); const edited = [...documents.values()].filter(d => d.content !== d.saved);
-  if (current.active && !documents.has(current.documentId) && current.content !== current.saved) edited.push(current);
+  rememberDocument(); documentSessions.cancelAllAutoSaves(); await documentSessions.waitForAllSaves(); const edited = [...documents.values()].filter(d => documentIsDirty(d));
+  if (current.active && !documents.has(current.documentId) && documentIsDirty(current)) edited.push(current);
   const cleanDrafts = () => [...documents.values()].filter(doc =>
-    doc.content === doc.saved && recoveryWriter.states.get(doc.documentId)?.savedRevision != null)
+    !documentIsDirty(doc) && recoveryWriter.states.get(doc.documentId)?.savedRevision != null)
     .map(doc => ({ documentId: doc.documentId }));
   if (!edited.length) return { approved: !isCancelled(), discards: cleanDrafts() };
   const names = edited.map(doc => doc.name);
@@ -491,7 +506,7 @@ async function reviewWindowClose(registerCancel = null, isCancelled = () => fals
     if (isCancelled()) return { approved: false, discards: [] };
     if (!(await save(false, false, doc))) return { approved: false, discards: [] };
     const live = documents.get(doc.documentId) || doc;
-    if (live.content !== live.saved) return { approved: false, discards: [] };
+    if (documentIsDirty(live)) return { approved: false, discards: [] };
   }
   return { approved: !isCancelled(), discards: cleanDrafts() };
 }
@@ -575,8 +590,8 @@ function cancelQuitClose(token) {
 }
 
 async function ensureDirtyRecovery() {
-  const dirty = [...documents.values()].filter(doc => doc.content !== doc.saved);
-  if (current.active && !documents.has(current.documentId) && current.content !== current.saved) dirty.push(current);
+  const dirty = [...documents.values()].filter(doc => documentIsDirty(doc));
+  if (current.active && !documents.has(current.documentId) && documentIsDirty(current)) dirty.push(current);
   for (const doc of dirty) {
     doc.revision = (doc.revision || 0) + 1;
     recoveryWriter.changed(doc);

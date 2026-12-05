@@ -180,7 +180,7 @@ function scheduleAutomaticSave(doc) {
     canSchedule: target => Boolean(
       preferences.get('autoSaveFiles', false) &&
       target.path &&
-      target.content !== target.saved &&
+      documentIsDirty(target) &&
       !target.autoSavePaused
     ),
     canRun: target => {
@@ -242,7 +242,7 @@ async function mountTransferredDocument({ token, document: captured }) {
     if (findOpen) { updateFind(current.view?.findIndex, { reveal: false }); }
     syncDocumentChrome(); syncFindMachine(); syncCompanionMachine(); if (typeof syncFindControl === 'function') syncFindControl();
     await invoke('finish_window_transfer', { token, documentId: current.documentId });
-    if (current.content !== current.saved) {
+    if (documentIsDirty(current)) {
       documentEdited(current);
       void recoveryWriter.flush(current);
     } else if (current.revision) void recoveryWriter.saved(current, current.revision);
@@ -260,9 +260,33 @@ function initializePanes() {
   new ResizeObserver(entries => $('document-view').classList.toggle('pane-narrow', entries[0].contentRect.width < 720)).observe(split);
   let ratio=50; const resize = value => { ratio=Math.min(75,Math.max(25,value)); split.style.setProperty('--pane-ratio',ratio+'%'); divider.setAttribute('aria-valuenow',ratio); }; resize(50);
   divider.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();resize(e.key==='Home'?25:e.key==='End'?75:ratio+(e.key==='ArrowLeft'?-5:5));}};
-  divider.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();divider.setPointerCapture(e.pointerId);document.documentElement.classList.add('pane-resizing');};
-  const endResize=()=>document.documentElement.classList.remove('pane-resizing');
-  divider.addEventListener('lostpointercapture',endResize); divider.addEventListener('pointercancel',endResize); window.addEventListener('blur',endResize); divider.onpointermove=e=>{if(divider.hasPointerCapture(e.pointerId)){const b=split.getBoundingClientRect();resize((e.clientX-b.left)/b.width*100);}};
+  let dragBounds = null, dragFrame = 0, pendingX = null;
+  function applyDrag() {
+    dragFrame = 0;
+    if (dragBounds && pendingX !== null) resize((pendingX - dragBounds.left) / dragBounds.width * 100);
+    pendingX = null;
+  }
+  function endResize() {
+    if (dragFrame) cancelAnimationFrame(dragFrame);
+    applyDrag();
+    dragBounds = null;
+    document.documentElement.classList.remove('pane-resizing');
+  }
+  divider.onpointerdown = event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragBounds = split.getBoundingClientRect();
+    divider.setPointerCapture(event.pointerId);
+    document.documentElement.classList.add('pane-resizing');
+  };
+  divider.onpointermove = event => {
+    if (!dragBounds || !divider.hasPointerCapture(event.pointerId)) return;
+    pendingX = event.clientX;
+    if (!dragFrame) dragFrame = requestAnimationFrame(applyDrag);
+  };
+  divider.addEventListener('lostpointercapture',endResize);
+  divider.addEventListener('pointercancel',endResize);
+  window.addEventListener('blur',endResize);
   main.addEventListener('focusin',()=>{if(focusedPane!=='main')focusPane('main');}); main.addEventListener('pointerdown',()=>{if(focusedPane!=='main')focusPane('main');});
   reader.addEventListener('focusin', event => { if (!event.target.closest('#companion-sync-control') && focusedPane !== 'companion') focusPane('companion'); });
   reader.addEventListener('pointerdown', event => { if (!event.target.closest('#companion-sync-control') && focusedPane !== 'companion') focusPane('companion'); });

@@ -260,10 +260,12 @@ export function createRichEditor(parent, options) {
     : null;
   // The observer narrows gutter discovery to mounted, visible tables. A point
   // probe below covers the first frame before observer delivery after layout.
-  const nearbyTables = new Set();
+  const nearbyTables = new Set(), awaitingTableObservation = new Set();
+  let mountedTables = 0, tableGeometryUntil = 0;
   const tableObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     for (const entry of entries) {
-      if (entry.isIntersecting) nearbyTables.add(entry.target);
+      awaitingTableObservation.delete(entry.target);
+      if (entry.isIntersecting && entry.target.isConnected) nearbyTables.add(entry.target);
       else nearbyTables.delete(entry.target);
     }
   }, { root: parent.closest('.reader-scroll'), rootMargin: '60px' }) : null;
@@ -275,8 +277,17 @@ export function createRichEditor(parent, options) {
       if (mutation.target instanceof Element && mutation.target.closest('.diagram-expand')) return true;
       return ignoreMutation(mutation);
     };
-    tableObserver?.observe(table.dom);
-    table.destroy = () => { tableObserver?.unobserve(table.dom); nearbyTables.delete(table.dom); };
+    mountedTables++;
+    if (tableObserver) {
+      awaitingTableObservation.add(table.dom);
+      tableObserver.observe(table.dom);
+    }
+    table.destroy = () => {
+      mountedTables--;
+      tableObserver?.unobserve(table.dom);
+      awaitingTableObservation.delete(table.dom);
+      nearbyTables.delete(table.dom);
+    };
     return table;
   }
 
@@ -1298,7 +1309,7 @@ export function createRichEditor(parent, options) {
     } catch { return false; }
   }
   function syncFolioHighlight() {
-    if (!view) return;
+    if (!view?.dom.isConnected) return;
     options.onContext?.(currentContext(view.state));
     const native = window.getSelection();
     const nativeRange = native && native.rangeCount && !native.isCollapsed ? native.getRangeAt(0) : null;
@@ -3600,7 +3611,7 @@ export function createRichEditor(parent, options) {
     });
   }
   function onTablePointerOver(event) {
-    if (handleDrag) return;
+    if (!mountedTables || handleDrag) return;
     queueHover(event.clientX, event.clientY, event.target instanceof Element ? event.target : null);
   }
   function tableControlBounds(wrapper) {
@@ -3630,10 +3641,12 @@ export function createRichEditor(parent, options) {
       const candidates = new Set(nearbyTables);
       // Hit testing finds the table just beyond a gutter without requiring a
       // document-wide scan, including before the observer's first callback.
-      for (const [dx, dy] of [[0, 0], [-HOVER_EDGE, 0], [HOVER_EDGE, 0], [0, -HOVER_EDGE], [0, HOVER_EDGE]]) {
-        for (const hit of document.elementsFromPoint(clientX + dx, clientY + dy)) {
-          const table = hit.closest('.tableWrapper');
-          if (table && view.dom.contains(table)) candidates.add(table);
+      if (!tableObserver || awaitingTableObservation.size || performance.now() < tableGeometryUntil) {
+        for (const [dx, dy] of [[0, 0], [-HOVER_EDGE, 0], [HOVER_EDGE, 0], [0, -HOVER_EDGE], [0, HOVER_EDGE]]) {
+          for (const hit of document.elementsFromPoint(clientX + dx, clientY + dy)) {
+            const table = hit.closest('.tableWrapper');
+            if (table && view.dom.contains(table)) candidates.add(table);
+          }
         }
       }
       for (const candidate of candidates) {
@@ -3659,7 +3672,11 @@ export function createRichEditor(parent, options) {
     else if (y >= rect.bottom - HOVER_EDGE) zone = 'bottom';
     else if (x <= rect.left + HOVER_EDGE) zone = 'left';
     else if (x >= rect.right - HOVER_EDGE) zone = 'right';
-    let anchor = infoFromPoint(x, y, wrapper);
+    const cell = target.closest('th,td');
+    let anchor = cell && hoverAnchor?.cell === cell && hoverAnchor.doc === view.state.doc && hoverAnchor.wrapper === wrapper
+      ? { ...hoverAnchor }
+      : infoFromPoint(x, y, wrapper);
+    if (anchor && cell) { anchor.cell = cell; anchor.doc = view.state.doc; }
     if (anchor) anchor.zone = zone;
     if (!anchor) {
       // Coordinates missed the table (wrapper padding, scrollbar, or a snap
@@ -3678,7 +3695,6 @@ export function createRichEditor(parent, options) {
     hoverAnchor = anchor;
     try { syncTableChrome(rectangles); } catch {}
   }
-  document.addEventListener('pointermove', onTablePointerOver);
   function pinChromeOnHover(element) {
     element.addEventListener('pointerenter', cancelHoverClear);
     element.addEventListener('pointerleave', scheduleHoverClear);
@@ -3945,6 +3961,8 @@ export function createRichEditor(parent, options) {
   }
   function paintLiveReorder(drag, target) {
     if (!drag?.info?.wrapper?.isConnected) return;
+    if (drag.liveStyle && drag.paintedSlot === drag.slot && drag.paintedTarget === target) return;
+    drag.paintedSlot = drag.slot; drag.paintedTarget = target;
     if (!drag.liveStyle) {
       const table = drag.info.wrapper.querySelector('table');
       if (!table) return;
@@ -4095,10 +4113,6 @@ export function createRichEditor(parent, options) {
       event.preventDefault(); event.stopPropagation(); endHandleDrag(false);
     }
   }
-  document.addEventListener('pointermove', onHandlePointerMove);
-  document.addEventListener('pointerup', onHandlePointerUp);
-  document.addEventListener('pointercancel', onHandlePointerCancel);
-  document.addEventListener('keydown', onHandleDragKey, true);
   // Compact contextual menu: Row and Column fly out as submenus (insertion,
   // move, duplicate, deletion, plus alignment for columns); sort and table
   // deletion stay top-level. Leaf items keep the same
@@ -4563,8 +4577,6 @@ export function createRichEditor(parent, options) {
       const info = tableInfo();
       if (info && info.wrapper && info.wrapper.isConnected) anchor = { ...info, zone: 'selection' };
     }
-    addRowBtn.disabled = locked;
-    addColBtn.disabled = locked;
     if (!anchor || !anchor.wrapper || !anchor.wrapper.isConnected) {
       addRowBtn.hidden = true;
       addColBtn.hidden = true;
@@ -4579,11 +4591,8 @@ export function createRichEditor(parent, options) {
     const showColHandle = zone === 'top' || (zone === 'selection' && document.activeElement?.dataset?.handleCol !== undefined);
     const showAddRow = zone === 'bottom' || (zone === 'selection' && document.activeElement === addRowBtn);
     const showAddCol = zone === 'right' || (zone === 'selection' && document.activeElement === addColBtn);
-    addRowBtn.hidden = !showAddRow;
-    addColBtn.hidden = !showAddCol;
     if (!showRowHandle && !showColHandle && !showAddRow && !showAddCol) {
-      handlesLayer.hidden = true;
-      dropLine.hidden = true;
+      addRowBtn.hidden = addColBtn.hidden = handlesLayer.hidden = dropLine.hidden = true;
       return;
     }
     const wrapRect = rectangles?.get(anchor.wrapper) || tableControlBounds(anchor.wrapper);
@@ -4595,8 +4604,16 @@ export function createRichEditor(parent, options) {
       closeTableMenu();
       return;
     }
+    const r = showRowHandle ? Math.max(0, Math.min(anchor.height - 1, anchor.row)) : null;
+    const c = showColHandle ? Math.max(0, Math.min(anchor.width - 1, anchor.col)) : null;
+    const rowCell = r === null ? null : cellDomAt(anchor, r, 0)?.getBoundingClientRect();
+    const colCell = c === null ? null : cellDomAt(anchor, 0, c)?.getBoundingClientRect();
+    const addSize = window.matchMedia('(pointer: coarse)').matches ? 44 : 28;
+    addRowBtn.disabled = addColBtn.disabled = locked;
+    addRowBtn.hidden = !showAddRow;
+    addColBtn.hidden = !showAddCol;
     if (showAddRow) {
-      const rowW = addRowBtn.offsetWidth || 28, rowH = addRowBtn.offsetHeight || 28;
+      const rowW = addSize, rowH = addSize;
       const rowLeft = Math.max(8, Math.min(window.innerWidth - rowW - 8, wrapRect.left + wrapRect.width / 2 - rowW / 2));
       let rowTop = wrapRect.bottom + 6;
       if (rowTop + rowH > window.innerHeight - 8) rowTop = Math.max(8, wrapRect.bottom - rowH - 6);
@@ -4604,7 +4621,7 @@ export function createRichEditor(parent, options) {
       addRowBtn.style.top = `${Math.round(rowTop)}px`;
     }
     if (showAddCol) {
-      const colW = addColBtn.offsetWidth || 28, colH = addColBtn.offsetHeight || 28;
+      const colW = addSize, colH = addSize;
       let colLeft = wrapRect.right + 6;
       if (colLeft + colW > window.innerWidth - 8) colLeft = Math.max(8, wrapRect.right - colW - 6);
       const colTop = Math.max(8, Math.min(window.innerHeight - colH - 8, wrapRect.top + wrapRect.height / 2 - colH / 2));
@@ -4614,28 +4631,24 @@ export function createRichEditor(parent, options) {
     handlesLayer.hidden = !(showRowHandle || showColHandle);
     if (!showRowHandle && !showColHandle && handlesLayer.childElementCount) handlesLayer.replaceChildren();
     if (showRowHandle) {
-      const r = Math.max(0, Math.min(anchor.height - 1, anchor.row));
       const btn = stableHandle('row', r, anchor.wrapper);
       btn.disabled = locked;
-      const dom = cellDomAt(anchor, r, 0);
-      const b = dom ? dom.getBoundingClientRect() : null;
-      const y = b ? b.top + b.height / 2 : wrapRect.top + wrapRect.height * ((r + 0.5) / anchor.height);
+      const y = rowCell ? rowCell.top + rowCell.height / 2 : wrapRect.top + wrapRect.height * ((r + 0.5) / anchor.height);
       btn.style.left = `${Math.round(Math.max(8, wrapRect.left - 30))}px`;
       btn.style.top = `${Math.round(y - 12)}px`;
     }
     if (showColHandle) {
-      const c = Math.max(0, Math.min(anchor.width - 1, anchor.col));
       const btn = stableHandle('col', c, anchor.wrapper);
       btn.disabled = locked;
-      const dom = cellDomAt(anchor, 0, c);
-      const b = dom ? dom.getBoundingClientRect() : null;
-      const x = b ? b.left + b.width / 2 : wrapRect.left + wrapRect.width * ((c + 0.5) / anchor.width);
+      const x = colCell ? colCell.left + colCell.width / 2 : wrapRect.left + wrapRect.width * ((c + 0.5) / anchor.width);
       btn.style.left = `${Math.round(x - 12)}px`;
       btn.style.top = `${Math.round(Math.max(8, wrapRect.top - 30))}px`;
     }
   }
   let tableChromeFrame = 0;
   const syncTableChromeOnScroll = () => {
+    if (!mountedTables) return;
+    tableGeometryUntil = performance.now() + 100;
     const focused = handlesLayer.contains(document.activeElement) ||
       document.activeElement === addRowBtn || document.activeElement === addColBtn;
     if (tableChromeFrame || (!hoverAnchor && !focused && handlesLayer.hidden && addRowBtn.hidden && addColBtn.hidden && !handleDrag)) return;
@@ -4644,8 +4657,6 @@ export function createRichEditor(parent, options) {
       try { syncTableChrome(); } catch {}
     });
   };
-  window.addEventListener('scroll', syncTableChromeOnScroll, true);
-  window.addEventListener('resize', syncTableChromeOnScroll);
   const refreshTableChrome = () => { try { syncTableChrome(); } catch {} };
   function revealSourceBlock(target) {
     if (options.isLocked() || !target || target.closest('.folio-source-edit')) return false;
@@ -4765,12 +4776,8 @@ export function createRichEditor(parent, options) {
   options.onContext?.(currentContext(view.state));
   try { syncTableChrome(); } catch {}
   // A drag ending outside the editor (or cancelled) still settles the guard.
-  window.addEventListener('pointerup', releaseSelectionGuard);
-  window.addEventListener('pointercancel', releaseSelectionGuard);
-  window.addEventListener('blur', releaseSelectionGuard);
   // Mirror the live DOM range into the folio-selection custom highlight (see
   // above). Document-level so ranges leaving the reader clear the mirror.
-  document.addEventListener('selectionchange', syncFolioHighlight);
   const dismissPopup = event => {
     clearTimeout(linkClickTimer); linkClickTimer = 0;
     if (!event.target.closest?.('.math-block,.math-inline') && clearFormulaNodeSelection()) {
@@ -4783,9 +4790,51 @@ export function createRichEditor(parent, options) {
     const holdsTrigger = activePopup?.trigger && activePopup.trigger !== view.dom && activePopup.trigger.contains(event.target);
     if (activePopup && !activePopup.menu.contains(event.target) && !holdsTrigger) closePopup();
   };
-  document.addEventListener('pointerdown', dismissPopup, true);
+  let surfaceEvents;
+  function connectSurfaceEvents() {
+    surfaceEvents = new AbortController();
+    const { signal } = surfaceEvents;
+    document.addEventListener('pointermove', onTablePointerOver, { signal });
+    document.addEventListener('pointermove', onHandlePointerMove, { signal });
+    document.addEventListener('pointerup', onHandlePointerUp, { signal });
+    document.addEventListener('pointercancel', onHandlePointerCancel, { signal });
+    document.addEventListener('keydown', onHandleDragKey, { capture: true, signal });
+    window.addEventListener('scroll', syncTableChromeOnScroll, { capture: true, signal });
+    window.addEventListener('resize', syncTableChromeOnScroll, { signal });
+    window.addEventListener('pointerup', releaseSelectionGuard, { signal });
+    window.addEventListener('pointercancel', releaseSelectionGuard, { signal });
+    window.addEventListener('blur', releaseSelectionGuard, { signal });
+    document.addEventListener('selectionchange', syncFolioHighlight, { signal });
+    document.addEventListener('pointerdown', dismissPopup, { capture: true, signal });
+  }
+  const tableControls = [addRowBtn, addColBtn, handlesLayer, dropLine];
+  function suspend() {
+    if (!surfaceEvents) return;
+    finishComposition();
+    view.domObserver.stop();
+    surfaceEvents.abort(); surfaceEvents = null;
+    closePopup();
+    endHandleDrag(false);
+    cancelHoverClear();
+    clearTimeout(linkClickTimer); linkClickTimer = 0;
+    if (hoverRaf) cancelAnimationFrame(hoverRaf);
+    if (tableChromeFrame) cancelAnimationFrame(tableChromeFrame);
+    hoverRaf = tableChromeFrame = 0;
+    hoverPending = hoverAnchor = null;
+    releaseSelectionGuard();
+    applyFolioRanges([]);
+    for (const control of tableControls) { control.hidden = true; control.remove(); }
+  }
+  connectSurfaceEvents();
   return {
     view,
+    suspend,
+    resume() {
+      if (surfaceEvents) return;
+      view.domObserver.start();
+      document.body.append(...tableControls);
+      connectSurfaceEvents();
+    },
     headings: () => headingMetadata.read(model),
     context: () => currentContext(view.state),
     openBlockMenu(anchor, trigger, focusMenu = true) { openSlashMenu(trigger || view.dom, { attached: true, anchor, focusMenu }); },
@@ -4970,34 +5019,10 @@ export function createRichEditor(parent, options) {
       return true;
     },
     destroy() {
-      endHandleDrag(false);
-      if (hoverRaf) cancelAnimationFrame(hoverRaf);
-      if (tableChromeFrame) cancelAnimationFrame(tableChromeFrame);
-      hoverPending = null;
+      suspend();
       tableObserver?.disconnect();
       codeHighlightObserver?.disconnect();
-      nearbyTables.clear();
-      closePopup();
-      try { addRowBtn.remove(); } catch {}
-      try { addColBtn.remove(); } catch {}
-      try { handlesLayer.remove(); } catch {}
-      try { dropLine.remove(); } catch {}
-      refreshers.delete(refreshTableChrome);
-      window.removeEventListener('scroll', syncTableChromeOnScroll, true);
-      window.removeEventListener('resize', syncTableChromeOnScroll);
-      document.removeEventListener('pointermove', onHandlePointerMove);
-      document.removeEventListener('pointerup', onHandlePointerUp);
-      document.removeEventListener('pointercancel', onHandlePointerCancel);
-      document.removeEventListener('keydown', onHandleDragKey, true);
-      try { document.removeEventListener('pointermove', onTablePointerOver); } catch {}
-      cancelHoverClear();
-      hoverAnchor = null;
-      document.removeEventListener('pointerdown', dismissPopup, true);
-      document.removeEventListener('selectionchange', syncFolioHighlight);
-      try { window.CSS.highlights.delete('folio-selection'); } catch {}
-      window.removeEventListener('pointerup', releaseSelectionGuard);
-      window.removeEventListener('pointercancel', releaseSelectionGuard);
-      window.removeEventListener('blur', releaseSelectionGuard);
+      nearbyTables.clear(); awaitingTableObservation.clear();
       view.destroy();
     }
   };

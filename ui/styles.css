@@ -2019,10 +2019,16 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 .markdown .math-block {
   margin:1.3em 0;
   padding:10px 18px;
-  border:1px solid var(--line);
-  background:color-mix(in srgb,var(--surface) 55%,var(--bg));
-  border-radius:10px;
-  overflow-x:auto
+  border:0;
+  background:transparent;
+  border-radius:6px;
+  overflow-x:auto;
+  transition:background .15s ease
+}
+
+.markdown .math-block:hover,
+.markdown .math-block:focus-within {
+  background:var(--hover)
 }
 
 .markdown .math-block .katex-display {

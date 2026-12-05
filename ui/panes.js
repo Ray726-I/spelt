@@ -269,10 +269,13 @@ function initializePanes() {
   $('companion-close').onclick=closeReadingCompanion;
   $('companion-edit').onclick=()=>enqueue(async()=>{
     const doc=companionDocument, previous=current;
-    await activateDocument(doc);
-    companionFollows=false;
-    if (!previous.active) closeReadingCompanion();
-    else { companionDocument=previous; syncCompanionMachine(); updateCompanionSyncControl(); scheduleCompanionRender(0); }
+    if (!doc) return;
+    if (doc !== previous) {
+      await activateDocument(doc);
+      companionFollows=false;
+      if (!previous.active) closeReadingCompanion();
+      else { companionDocument=previous; syncCompanionMachine(); updateCompanionSyncControl(); scheduleCompanionRender(0); }
+    }
     focusPane('main'); editor?.focus();
   });
   $('companion-find-close').onclick=()=>closeCompanionFind(true);
@@ -295,7 +298,11 @@ function initializePanes() {
   main.addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('document-source').addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('companion-sync').addEventListener('change', scheduleCompanionSync);
-  document.addEventListener('compositionstart',()=>{paneComposing=true;},true); document.addEventListener('compositionend',()=>{paneComposing=false;scheduleAutomaticSave(current);},true);
+  const endComposition = () => { if (!paneComposing) return; paneComposing = false; scheduleAutomaticSave(current); };
+  document.addEventListener('compositionstart', () => { paneComposing = true; }, true);
+  document.addEventListener('compositionend', endComposition, true);
+  document.addEventListener('focusout', endComposition, true);
+  window.addEventListener('blur', endComposition);
   document.addEventListener('keydown',e=>{
     if (focusedPane !== 'companion') return;
     const escape = e.key === 'Escape' && !$('companion-find').hidden;
@@ -312,7 +319,7 @@ function initializePanes() {
       // Text fields keep their native editing chords; only app-level
       // navigation/save shortcuts are claimed while the caret is in them.
       if(!['f','h','w','s'].includes(key))return;
-    } else if(!['f','w','s','z','y','b','i','h','x','v'].includes(key))return;
+    } else if(!['f','w','s','z','y','i','h','x','v'].includes(key))return;
     e.preventDefault();e.stopImmediatePropagation();
     if(key==='f'||key==='h')openCompanionFind();
     if(key==='w')closeReadingCompanion();

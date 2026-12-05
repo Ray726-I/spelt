@@ -854,8 +854,11 @@ async function restoreStartupWorkspace(layout, launchPaths) {
     }
     for (const path of layout.paths || []) {
       if (unavailable.has(pathKey(path))) continue;
-      try { await loadBackgroundTab(path, layout.views?.get(pathKey(path))); }
-      catch { recordFailure(path); }
+      await enqueue(async () => {
+        if (unavailable.has(pathKey(path))) return;
+        try { await loadBackgroundTab(path, layout.views?.get(pathKey(path))); }
+        catch { recordFailure(path); }
+      });
     }
   } finally {
     restoringWorkspace = false;
@@ -956,7 +959,10 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
       return false;
     }
     if (choice === 'overwrite') return save(saveAs, true, owner);
-    if (choice === 'reload') return Boolean(await openPath(owner.path, true));
+    if (choice === 'reload') {
+      const reload = () => documentSessions.isLive(owner, sessionGeneration) ? openPath(owner.path, true) : false;
+      return Boolean(await (busy || quitCloseState || windowCloseOwned ? reload() : enqueue(reload)));
+    }
     return false;
   }
 }
@@ -1312,7 +1318,7 @@ function documentSearchPattern(query) {
   const enabled=id=>$(id)?.getAttribute('aria-pressed')==='true';
   let pattern=enabled('find-regex')?query:query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if(enabled('find-word'))pattern=`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
-  return new RegExp(pattern,enabled('find-case')?'gu':'giu');
+  return new RegExp(pattern,enabled('find-case')?'gmu':'gimu');
 }
 const regexSearch = new RegexSearch();
 const WORKER_FIND_THRESHOLD = 128 * 1024;
@@ -2036,11 +2042,11 @@ Your files stay yours. This sample is just a starting point.[^1]
 `;
 
 async function checkDiskChange() {
-  if (!current.path || busy || document.hidden) return;
+  if (!current.path || busy || transitionLocked || saveStatus === 'saving' || document.hidden) return;
   const path = current.path, documentId = current.documentId;
   try {
     const changed = await invoke('document_changed', { documentId });
-    if (path !== current.path || documentId !== current.documentId) return;
+    if (path !== current.path || documentId !== current.documentId || busy || transitionLocked || saveStatus === 'saving') return;
     if (!changed) diskBannerDismissedFor = null;
     const dismissed = diskBannerDismissedFor && diskBannerDismissedFor === (current.documentId || current.path);
     const hidden = !changed || Boolean(dismissed);

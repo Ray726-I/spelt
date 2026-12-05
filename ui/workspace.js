@@ -66,6 +66,7 @@ function documentEdited(doc = current) {
 function rememberDocument() {
   if (!current.documentId) return;
   finishEditorComposition();
+  if (typeof paneComposing !== 'undefined') paneComposing = false;
   editor?.checkpoint(); editor?.captureSelection?.();
   current.view = { editor: editor?.captureSession(), mode: documentMode, readOnly: documentReadOnly,
     scroll: $('reader-scroll').scrollTop, sourceScroll: sourceScroller().scrollTop,
@@ -653,46 +654,60 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
     card.append(row, previewButton, preview);
     rows.append(card);
   }
-  $('recovery-not-now').onclick = () => dialog.close();
   const selectedIds = () => [...rows.querySelectorAll('input:checked')].map(check => check.value);
   const forgetDraft = id => { availableRecoveryIds.delete(id); renderRecoveryNotice(); };
-  $('recovery-restore').onclick = async () => {
-    const ids = selectedIds();
-    dialog.close();
-    await enqueue(async () => {
-      for (const documentId of ids) {
-        try {
-          if (documents.has(documentId)) {
-            await activateDocument(documents.get(documentId));
-          } else {
-            const restored = await invoke('recovery_restore', { documentId });
-            if (!restored?.documentId || typeof restored.content !== 'string') continue;
-            const doc = { ...restored, saved: typeof restored.saved === 'string' ? restored.saved : null, active: true };
-            recoveryWriter.restored(doc);
-            registerDocument(doc);
-            await activateDocument(doc);
-          }
-          forgetDraft(documentId);
-        } catch (error) { toast(error); }
-      }
-    });
-  };
-  $('recovery-discard').onclick = async () => {
-    const ids = selectedIds();
-    dialog.close();
-    if (!ids.length) return;
-    const choice = await ask('Discard unfinished work?', 'The selected recovery copies will be permanently removed.', [
-      { label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }
-    ]);
-    if (choice !== 'discard') { await reviewRecovery(); return; }
-    for (const documentId of ids) {
-      try {
-        await recoveryWriter.discard({ documentId });
-        forgetDraft(documentId);
-      } catch (error) { toast(error); }
-    }
-  };
-  return new Promise(resolve => { dialog.addEventListener('close', resolve, { once: true }); dialog.showModal(); $('recovery-not-now').focus(); });
+  return new Promise(resolve => {
+    let settled = false;
+    const onClose = () => { if (!dialog.open) finish(); };
+    const finish = promise => {
+      if (settled) return;
+      settled = true;
+      dialog.removeEventListener('close', onClose);
+      Promise.resolve(promise).finally(resolve);
+    };
+    $('recovery-not-now').onclick = () => { dialog.close(); finish(); };
+    $('recovery-restore').onclick = () => {
+      const ids = selectedIds();
+      dialog.close();
+      finish(enqueue(async () => {
+        for (const documentId of ids) {
+          try {
+            if (documents.has(documentId)) {
+              await activateDocument(documents.get(documentId));
+            } else {
+              const restored = await invoke('recovery_restore', { documentId });
+              if (!restored?.documentId || typeof restored.content !== 'string') continue;
+              const doc = { ...restored, saved: typeof restored.saved === 'string' ? restored.saved : null, active: true };
+              recoveryWriter.restored(doc);
+              registerDocument(doc);
+              await activateDocument(doc);
+            }
+            forgetDraft(documentId);
+          } catch (error) { toast(error); }
+        }
+      }));
+    };
+    $('recovery-discard').onclick = () => {
+      const ids = selectedIds();
+      dialog.close();
+      if (!ids.length) { finish(); return; }
+      finish((async () => {
+        const choice = await ask('Discard unfinished work?', 'The selected recovery copies will be permanently removed.', [
+          { label: 'Cancel', value: 'cancel' }, { label: 'Discard', value: 'discard', style: 'destructive' }
+        ]);
+        if (choice !== 'discard') { await reviewRecovery(); return; }
+        for (const documentId of ids) {
+          try {
+            await recoveryWriter.discard({ documentId });
+            forgetDraft(documentId);
+          } catch (error) { toast(error); }
+        }
+      })());
+    };
+    dialog.addEventListener('close', onClose);
+    dialog.showModal();
+    $('recovery-not-now').focus();
+  });
 }
 
 function showTabMenu(doc, origin, point) {

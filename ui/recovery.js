@@ -94,6 +94,7 @@ class RecoveryWriter {
       state.error = null;
       state.retryDelay = 1000;
     }
+    if (state.cleanupError) state.cleanupError = null;
     if (state.running) await state.running;
     await this.runCleanup(id, state);
     if (state.pending && !state.error) await this.flush(doc);

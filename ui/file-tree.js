@@ -50,6 +50,7 @@ function bindTreeEntry(button, entry) {
   button.addEventListener('keydown', event => {
     if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); showTreeMenu({ ...entry }, button); }
     if (event.key === 'F2') { event.preventDefault(); editTreeName('rename', { ...entry }); }
+    if (event.key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); enqueue(() => trashTreeEntry({ ...entry })); }
   });
 }
 let treeRefreshVersion = 0, treeRefreshDeferred = false;

@@ -3009,8 +3009,7 @@ body.focus-mode .navigation-rail { display:none; }
 #file-browser .sidebar-meta,
 #folder-search .sidebar-meta {
   margin:2px 0 0;
-  font-size:11.5px;
-  color:color-mix(in srgb,var(--fg) 68%,var(--surface))
+  font-size:11.5px
 }
 
 .sidebar-actions {

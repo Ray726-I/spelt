@@ -1310,7 +1310,7 @@ footer {
   font-size:11px;
   color:var(--muted);
   border-top:1px solid var(--line);
-  background:var(--bg);
+  background:var(--surface);
   user-select:none
 }
 
@@ -2909,7 +2909,7 @@ body.focus-mode .navigation-rail { display:none; }
   width:var(--dock-sidebar-width,280px);
   padding:0;
   border:0;
-  background:color-mix(in srgb,var(--surface) 26%,var(--bg));
+  background:var(--surface);
   overflow:hidden
 }
 
@@ -2917,7 +2917,7 @@ body.focus-mode .navigation-rail { display:none; }
    semi-transparent layer path, and a single custom property keeps the wash in
    step with the panel background. */
 #outline {
-  --outline-surface:color-mix(in srgb,var(--surface) 26%,var(--bg));
+  --outline-surface:var(--surface);
   --outline-active-wash:color-mix(in srgb,var(--accent) 13%,var(--outline-surface));
   --outline-ancestor-wash:color-mix(in srgb,var(--accent) 5%,var(--outline-surface));
   --outline-hover-wash:color-mix(in srgb,var(--fg) 5%,var(--outline-surface))

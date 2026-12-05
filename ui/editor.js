@@ -498,33 +498,20 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       const key = `${language}\u0000${code}`;
       if (codeHighlightCache.has(key)) return codeHighlightCache.get(key);
       const lang = /^[a-z0-9_+#.-]*$/i.test(language) ? language : null;
-      const result = await invoke('highlight_code', { code, language: lang });
-      const html = typeof result === 'string' ? result : result?.html || '';
-      const parsed = new DOMParser().parseFromString(`<code>${html}</code>`, 'text/html');
-      const highlightedNode = parsed.querySelector('code');
-      // The native adapter terminates its code element with a newline. Remove
-      // exactly that terminator so the token layer mirrors the node text.
-      if (highlightedNode?.textContent.endsWith('\n')) {
-        const walker = document.createTreeWalker(highlightedNode, NodeFilter.SHOW_TEXT);
-        let last = null, current;
-        while ((current = walker.nextNode())) last = current;
-        if (last?.nodeValue.endsWith('\n')) last.nodeValue = last.nodeValue.slice(0, -1);
-      }
-      const highlighted = highlightedNode?.innerHTML || '';
+      const pending = invoke('highlight_code', { code, language: lang })
+        .then(result => typeof result === 'string' ? result : result?.html || '');
       if (key.length < 100000) {
-        codeHighlightCache.set(key, highlighted);
+        codeHighlightCache.set(key, pending);
         if (codeHighlightCache.size > 100) codeHighlightCache.delete(codeHighlightCache.keys().next().value);
+        pending.catch(() => { if (codeHighlightCache.get(key) === pending) codeHighlightCache.delete(key); });
       }
-      return highlighted;
+      return pending;
     },
     async renderImage(destination, allowRemote) {
-      // Reuse the native renderer's canonical, document-relative resolver and
-      // per-file budgets. Never introduce an arbitrary-file-read command.
-      const escaped = String(destination).replace(/\\/g, '/').replace(/</g, '%3C').replace(/>/g, '%3E').replace(/\n|\r/g, '');
-      const result = await invoke('render_markdown', { documentId: documentAtOpen.documentId, content: `![image](<${escaped}>)`, remoteImages: allowRemote });
-      const html = typeof result === 'string' ? result : result.html;
-      const parsed = new DOMParser().parseFromString(html || '', 'text/html');
-      const src = parsed.querySelector('img')?.getAttribute('src');
+      const result = await invoke('resolve_document_image', {
+        documentId: documentAtOpen.documentId, destination, remoteImages: allowRemote
+      });
+      const src = result?.src;
       if (!src || !/^(?:data:image\/(?:png|jpeg|gif|webp|svg\+xml|avif|bmp|x-icon);base64,|https:\/\/)/i.test(src)) return { error: 'Image unavailable or blocked. Source is preserved.' };
       return { src };
     }

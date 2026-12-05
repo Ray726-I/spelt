@@ -289,11 +289,7 @@ impl Transport {
     /// is removed whether the result is accepted or rejected so a malformed
     /// result cannot pin an ID forever. Unknown and duplicate results are
     /// rejected without producing an event.
-    pub fn accept(
-        &mut self,
-        id: &str,
-        result: RenderResult,
-    ) -> Result<AcceptOutcome, TransportError> {
+    pub fn take_dispatched(&mut self, id: &str) -> Result<(), TransportError> {
         if !valid_id(id) {
             return Err(TransportError::InvalidId);
         }
@@ -304,16 +300,17 @@ impl Transport {
             return Err(TransportError::NotDispatched);
         }
         self.requests.remove(id);
-        match validate_result(id, result) {
-            Ok(event) => Ok(AcceptOutcome::Accepted(event)),
-            Err(message) => Ok(AcceptOutcome::Rejected {
-                id: id.to_string(),
-                failure: RenderFailure {
-                    code: "invalid_result".into(),
-                    message,
-                },
-            }),
-        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accept(
+        &mut self,
+        id: &str,
+        result: RenderResult,
+    ) -> Result<AcceptOutcome, TransportError> {
+        self.take_dispatched(id)?;
+        Ok(validate_dispatched(id.to_owned(), result))
     }
 
     #[cfg(test)]
@@ -321,6 +318,19 @@ impl Transport {
         if let Some(outstanding) = self.requests.get_mut(id) {
             outstanding.submitted = Instant::now() - age;
         }
+    }
+}
+
+pub fn validate_dispatched(id: String, result: RenderResult) -> AcceptOutcome {
+    match validate_result(&id, result) {
+        Ok(event) => AcceptOutcome::Accepted(event),
+        Err(message) => AcceptOutcome::Rejected {
+            id,
+            failure: RenderFailure {
+                code: "invalid_result".into(),
+                message,
+            },
+        },
     }
 }
 
@@ -660,8 +670,8 @@ const SAFE_SVG_ATTRIBUTES: &[&str] = &[
     "patterncontentunits",
     "patterntransform",
     "patternunits",
-    "points",
     "pointer-events",
+    "points",
     "pointsatx",
     "pointsaty",
     "pointsatz",
@@ -849,7 +859,9 @@ fn write_svg_element(
             continue;
         } else if namespace == Some(XML_NS) {
             // xml:space / xml:lang are safe metadata.
-        } else if !SAFE_SVG_ATTRIBUTES.contains(&name_lower.as_str())
+        } else if SAFE_SVG_ATTRIBUTES
+            .binary_search(&name_lower.as_str())
+            .is_err()
             && !name_lower.starts_with("aria-")
         {
             continue;

@@ -8,7 +8,7 @@ function workspaceEntry(path) {
 let treeFocusPath = null;
 function treeRow(path) {
   if (!path) return null;
-  return [...$('folder-items').querySelectorAll('.folder-entry')].find(row => samePath(row.dataset.path, path));
+  return folderRows.get(pathKey(path)) || null;
 }
 function treeJoin(parent, name) { return parent.replace(/[\\/]$/, '') + (parent.includes('\\') ? '\\' : '/') + name; }
 function treeAffected(entry) { return [...documents.values()].filter(doc => samePath(doc.path, entry.path) || entry.directory && isWithin(doc.path, entry.path)); }
@@ -44,14 +44,6 @@ function showTreeMenu(entry, origin, point, newOnly = false) {
   menu.style.top = `${Math.max(8, Math.min(point?.y ?? box.bottom, innerHeight - menu.offsetHeight - 8))}px`;
   if (newOnly) $('folder-new').setAttribute('aria-expanded', 'true');
   menu.firstElementChild?.focus();
-}
-function bindTreeEntry(button, entry) {
-  button.addEventListener('contextmenu', event => { event.preventDefault(); button.focus({ preventScroll: true }); showTreeMenu({ ...entry }, button, { x: event.clientX, y: event.clientY }); });
-  button.addEventListener('keydown', event => {
-    if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); showTreeMenu({ ...entry }, button); }
-    if (event.key === 'F2') { event.preventDefault(); editTreeName('rename', { ...entry }); }
-    if (event.key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); enqueue(() => trashTreeEntry({ ...entry })); }
-  });
 }
 let treeRefreshVersion = 0, treeRefreshDeferred = false;
 function editTreeName(action, entry) {
@@ -221,6 +213,33 @@ function initializeFileTree() {
     else if (event.key === 'Tab') { closeTreeMenu(); treeMenuOrigin?.focus({ preventScroll: true }); }
     if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
   };
+  const tree = $('folder-items');
+  tree.addEventListener('click', event => {
+    const entry = folderRowEntries.get(event.target.closest('.folder-entry'));
+    if (!entry) return;
+    if (!entry.directory) { requestOpen(entry.path); return; }
+    const key = pathKey(entry.path);
+    if (!expandedFolders.delete(key)) expandedFolders.add(key);
+    renderFolderEntries(); persistWorkspace();
+  });
+  tree.addEventListener('contextmenu', event => {
+    const row = event.target.closest('.folder-entry'), entry = folderRowEntries.get(row);
+    if (!entry) return;
+    event.preventDefault();
+    row.focus({ preventScroll: true });
+    showTreeMenu({ ...entry }, row, { x: event.clientX, y: event.clientY });
+  });
+  tree.addEventListener('keydown', event => {
+    const row = event.target.closest('.folder-entry'), entry = folderRowEntries.get(row);
+    if (!entry) return;
+    if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+      event.preventDefault(); showTreeMenu({ ...entry }, row);
+    } else if (event.key === 'F2') {
+      event.preventDefault(); editTreeName('rename', { ...entry });
+    } else if (event.key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault(); enqueue(() => trashTreeEntry({ ...entry }));
+    }
+  });
   $('folder-items').addEventListener('focusin', event => {
     const row = event.target.closest('.folder-entry');
     if (!row) return;
@@ -240,7 +259,7 @@ function initializeFileTree() {
     if (event.key === 'End') { rows.at(-1)?.focus(); return; }
     if (event.key === 'ArrowDown') { rows[Math.min(index + 1, rows.length - 1)]?.focus(); return; }
     if (event.key === 'ArrowUp') { rows[Math.max(index - 1, 0)]?.focus(); return; }
-    const entry = folderEntries.find(item => samePath(item.path, row.dataset.path));
+    const entry = folderRowEntries.get(row);
     if (!entry) return;
     if (event.key === 'ArrowRight') {
       if (!entry.directory) return;

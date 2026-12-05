@@ -1072,7 +1072,6 @@ export function buildLedger(source, doc, options = {}) {
       else {
         const hint = hintAt(gapFrom, gapTo);
         if (hint) kind = hint.kind;
-        else if (unmapped.some(entry => entry.sourceFrom <= gapFrom && entry.sourceTo >= gapTo)) kind = 'unsupported';
       }
       gaps.push({ sourceFrom: gapFrom, sourceTo: gapTo, text, kind });
     }
@@ -1118,6 +1117,74 @@ export function buildLedger(source, doc, options = {}) {
     supported: metadata.complete,
     complete: metadata.complete
   };
+  indexLedger(ledger);
+  return ledger;
+}
+
+// Replace one independently verified window. Outside it, immutable rich
+// nodes and verbatim source slices keep their original ledger records.
+export function spliceVerifiedLedger(previous, local, doc, source, bounds) {
+  const { sourceFrom, oldSourceTo, newSourceTo, pmFrom, oldPmTo } = bounds;
+  const sourceDelta = newSourceTo - oldSourceTo;
+  const pmDelta = doc.content.size - previous.doc.content.size;
+  const owners = [], ownerById = new Map(), runs = [], gaps = [];
+  const append = (ledger, from, to, sourceShift, pmShift) => {
+    const ids = new Map();
+    for (const owner of ledger.owners) {
+      if (owner.pmFrom < from || owner.pmFrom >= to) continue;
+      const id = owners.length;
+      ids.set(owner.id, id);
+      const next = owner.id === id && !sourceShift && !pmShift ? owner : {
+        ...owner, id, childStart: id,
+        sourceFrom: owner.sourceFrom + sourceShift, sourceTo: owner.sourceTo + sourceShift,
+        pmFrom: owner.pmFrom + pmShift, pmTo: owner.pmTo + pmShift,
+        contentFrom: owner.contentFrom === null ? null : owner.contentFrom + sourceShift,
+        contentTo: owner.contentTo === null ? null : owner.contentTo + sourceShift,
+        pmContentFrom: owner.pmContentFrom === null ? null : owner.pmContentFrom + pmShift,
+        pmContentTo: owner.pmContentTo === null ? null : owner.pmContentTo + pmShift
+      };
+      owners.push(next);
+      ownerById.set(id, next);
+    }
+    for (const run of ledger.runs) {
+      const ownerId = ids.get(run.ownerId);
+      if (ownerId === undefined) continue;
+      runs.push(ownerId === run.ownerId && !sourceShift && !pmShift ? run : {
+        ...run, ownerId,
+        sourceFrom: run.sourceFrom + sourceShift, sourceTo: run.sourceTo + sourceShift,
+        pmFrom: run.pmFrom + pmShift, pmTo: run.pmTo + pmShift,
+        charMap: run.charMap?.map(char => ({ from: char.from + sourceShift, to: char.to + sourceShift })) ?? run.charMap
+      });
+    }
+  };
+  append(previous, 0, pmFrom, 0, 0);
+  append(local, 0, local.doc.content.size, sourceFrom, pmFrom);
+  append(previous, oldPmTo, previous.doc.content.size, sourceDelta, pmDelta);
+
+  const copyGaps = (ledger, from, to, shift) => {
+    for (const gap of ledger.gaps) {
+      const start = Math.max(from, gap.sourceFrom), end = Math.min(to, gap.sourceTo);
+      if (start >= end) continue;
+      const sourceFrom = start + shift, sourceTo = end + shift;
+      const prior = gaps.at(-1);
+      if (gap.kind === 'whitespace' && prior?.kind === gap.kind && prior.sourceTo === sourceFrom) {
+        gaps[gaps.length - 1] = { ...prior, sourceTo, text: source.slice(prior.sourceFrom, sourceTo) };
+      } else {
+        gaps.push({ sourceFrom, sourceTo, text: source.slice(sourceFrom, sourceTo), kind: gap.kind });
+      }
+    }
+  };
+  copyGaps(previous, 0, sourceFrom, 0);
+  copyGaps(local, 0, local.source.length, sourceFrom);
+  copyGaps(previous, oldSourceTo, previous.source.length, sourceDelta);
+
+  const covered = runs.reduce((length, run) => length + run.sourceTo - run.sourceFrom, 0);
+  const metadata = {
+    ...previous.metadata, sourceLength: source.length, docSize: doc.content.size,
+    owners: owners.length, runs: runs.length, gaps: gaps.length, exactOwners: owners.length,
+    coverage: source.length ? covered / source.length : 1
+  };
+  const ledger = { ...previous, doc, source, owners, ownerById, runs, gaps, metadata };
   indexLedger(ledger);
   return ledger;
 }

@@ -94,9 +94,12 @@ const { openEditor } = require('./editor-browser.cjs');
     // A drag can deliver several input events per frame; the expensive
     // document restyle must run once for all of them.
     const coalesced = await page.evaluate(async () => {
-      const count = { applies: 0, original: null };
-      count.original = window.applyDocumentPreferences;
-      window.applyDocumentPreferences = () => { count.applies++; count.original(); };
+      const style = document.documentElement.style, original = style.setProperty;
+      const rootWrites = [], stored = localStorage.getItem('folio.contentWidth');
+      style.setProperty = function (name, value) {
+        rootWrites.push([name, value]);
+        return original.call(this, name, value);
+      };
       const input = document.getElementById('preference-width');
       const before = input.value;
       for (const value of [640, 720, 800]) {
@@ -105,15 +108,18 @@ const { openEditor } = require('./editor-browser.cjs');
       }
       const immediate = document.getElementById('preference-width-value').value;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const applied = count.applies;
-      window.applyDocumentPreferences = count.original;
-      input.value = before;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const persistedWhileDragging = localStorage.getItem('folio.contentWidth') !== stored;
+      style.setProperty = original;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      return { applied, immediate };
+      const saved = localStorage.getItem('folio.contentWidth');
+      input.value = before;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return { rootWrites, immediate, persistedWhileDragging, saved };
     });
     assert.equal(coalesced.immediate, '800px', 'the readout follows the pointer immediately');
-    assert.equal(coalesced.applied, 1, 'three input events in one frame cost one restyle');
+    assert.deepEqual(coalesced.rootWrites, [['--preferred-reading-width', '800px']], 'three inputs write one CSS variable');
+    assert.equal(coalesced.persistedWhileDragging, false);
+    assert.equal(coalesced.saved, '800');
 
     // Theme selection is acknowledged before the window is recoloured: the
     // change handler must not synchronously restyle the whole document.

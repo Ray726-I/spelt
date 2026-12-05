@@ -43,43 +43,40 @@ function sourceOutline(text) {
   return headings;
 }
 
-// Each operation keeps one warm worker. Superseding an in-flight parse also
-// stops its CPU work, so newer edits never wait behind stale snapshots.
+// One running job and one replaceable queued job share the worker. A stale
+// response settles its own promise without overwriting the latest revision.
 function analysisWorker(create, fallback) {
-  let worker = null, pending = null;
-  function stop() { worker?.terminate(); worker = null; }
+  let worker = null, running = null, queued = null;
+  async function start() {
+    if (running || !queued) return;
+    const job = running = queued;
+    queued = null;
+    const finish = result => {
+      running = null;
+      job.resolve(job.stale ? null : result);
+      void start();
+    };
+    const failed = () => {
+      worker?.terminate(); worker = null;
+      finish(job.stale ? null : fallback(job.source));
+    };
+    try {
+      worker ??= await create();
+      if (job.stale) { finish(null); return; }
+      worker.onmessage = event => finish(event.data);
+      worker.onerror = event => { event.preventDefault(); failed(); };
+      worker.postMessage(job.source);
+    } catch { failed(); }
+  }
   return {
     run(source) {
-      if (pending?.source === source) return pending.promise;
-      if (pending) { stop(); pending.resolve(null); }
-      const job = { source };
-      pending = job;
+      if (queued?.source === source) return queued.promise;
+      if (!running?.stale && running?.source === source) return running.promise;
+      if (running && !running.stale) { running.stale = true; running.resolve(null); }
+      queued?.resolve(null);
+      const job = queued = { source };
       job.promise = new Promise(resolve => { job.resolve = resolve; });
-      async function start() {
-        try {
-          if (!worker) {
-            const created = await create();
-            if (pending !== job) { created.terminate(); return; }
-            worker = created;
-          }
-          const finish = result => {
-            if (pending !== job) return;
-            pending = null;
-            worker.onmessage = worker.onerror = null;
-            job.resolve(result);
-          };
-          worker.onmessage = event => finish(event.data);
-          worker.onerror = event => {
-            event.preventDefault();
-            if (pending !== job) return;
-            stop(); pending = null; job.resolve(fallback(source));
-          };
-          worker.postMessage(source);
-        } catch {
-          if (pending === job) { stop(); pending = null; job.resolve(fallback(source)); }
-        }
-      }
-      start();
+      void start();
       return job.promise;
     }
   };

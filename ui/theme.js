@@ -25,10 +25,10 @@ function normalizeColor(value) {
   if (channels) return '#' + channels.map(channel => Math.round(Math.max(0, Math.min(255, channel))).toString(16).padStart(2, '0')).join('');
   return value;
 }
-function cssVarColor(name) {
+function cssVarColor(name, style = getComputedStyle(root)) {
   // Read solid theme tokens directly. WebKit may report transparent for an
   // off-screen probe before first layout, even while root tokens are valid.
-  const declared = getComputedStyle(root).getPropertyValue(name).trim();
+  const declared = style.getPropertyValue(name).trim();
   if (!declared) return 'transparent';
   if (/^#[0-9a-f]{6}$/i.test(declared)) return declared.toLowerCase();
   if (/^#[0-9a-f]{3}$/i.test(declared)) return '#' + [...declared.slice(1)].map(value => value + value).join('').toLowerCase();
@@ -91,7 +91,8 @@ function readableColor(color, background, minimum = 4.6) {
 let paletteFrame = 0, paletteRetries = 0;
 function updatePreviewPalette() {
   const names = ['bg', 'fg', 'accent', 'blue', 'purple', 'green', 'yellow', 'red'];
-  const values = names.map(name => cssVarColor(`--${name}`));
+  const style = getComputedStyle(root);
+  const values = names.map(name => cssVarColor(`--${name}`, style));
   if (!values.every(value => /^#[0-9a-f]{6}$/i.test(value))) {
     // A native WebKit page can run deferred scripts before its first usable
     // layout. Keep CSS foreground fallbacks until actual theme colors exist.
@@ -107,7 +108,8 @@ function updatePreviewPalette() {
   paletteRetries = 0;
   if (paletteFrame) { cancelAnimationFrame(paletteFrame); paletteFrame = 0; }
   ++diagramThemeRevision;
-  const [background, foreground] = values;
+  const [background, foreground, accent] = values;
+  root.style.setProperty('--accent-ink', colorLuminance(accent) > .179 ? '#161616' : '#ffffff');
   const dark = colorLuminance(background) < .35;
   // Keep body text at full strength in both appearances.
   const body = readableColor(foreground, background, 7);
@@ -303,18 +305,12 @@ function applyTheme(id, persist = true) {
     // Built-in themes name their hover colour; Omarchy names only surfaces, so
     // derive it from the panel in the panel's own hue. A palette without
     // lighter_background falls back to the mixed panel token.
-    const panel = /^#[0-9a-f]{6}$/i.test(colors.lighter_background || '') ? colors.lighter_background : cssVarColor('--panel');
+    const panel = /^#[0-9a-f]{6}$/i.test(colors.lighter_background || '') ? colors.lighter_background : mixColors(colors.background, colors.foreground, .07);
     if (/^#[0-9a-f]{6}$/i.test(panel)) root.style.setProperty('--hover', shiftLightness(panel, omarchy.mode === 'light' ? -.055 : .055));
     root.style.colorScheme = omarchy.mode === 'light' ? 'light' : 'dark';
   }
   paletteRetries = 0;
   const paletteReady = updatePreviewPalette();
-  const accent = getComputedStyle(root).getPropertyValue('--accent').trim();
-  if (/^#[0-9a-f]{6}$/i.test(accent)) {
-    const channels = [1, 3, 5].map(index => parseInt(accent.slice(index, index + 2), 16) / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
-    const luminance = channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
-    root.style.setProperty('--accent-ink', luminance > .179 ? '#161616' : '#ffffff');
-  }
   $('theme-label').textContent = omarchyReady ? `Omarchy · ${omarchy.name}` : availableThemes().find(theme => theme.id === id)?.label || 'System';
   if (persist) preferences.set('theme', id);
   if ($('command-dialog').open) renderCommands();

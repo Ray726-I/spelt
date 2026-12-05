@@ -251,7 +251,7 @@ export function createRichEditor(parent, options) {
   let linkClickTimer = 0;
   const headingMetadata = createHeadingMetadata();
   headingMetadata.read(model);
-  const refreshers = new Set(), mediaRefreshers = new Set();
+  const refreshers = new Set(), mediaRefreshers = new Set(), mediaOnResume = new Set();
   const codeHighlights = new WeakMap();
   const codeHighlightObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(entries => {
@@ -849,9 +849,10 @@ export function createRichEditor(parent, options) {
       highlightTimer = setTimeout(async () => {
         try {
           const html = await options.highlightCode(sourceText, language);
-          if (current !== highlightGeneration || !dom.isConnected) return;
-          const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
-          const source = parsed.querySelector('pre code') || parsed.body;
+          if (current !== highlightGeneration) return;
+          const template = document.createElement('template');
+          template.innerHTML = String(html || '');
+          const source = template.content.querySelector('pre code') || template.content;
           const copy = document.createDocumentFragment();
           // Copy text and token spans only; never inject arbitrary markup.
           const copyTokens = (from, to) => {
@@ -864,12 +865,18 @@ export function createRichEditor(parent, options) {
               } else copyTokens(child, to);
             }
           };
-          if (source) copyTokens(source, copy);
+          copyTokens(source, copy);
+          if (copy.textContent === sourceText + '\n') {
+            const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+            let last, current;
+            while ((current = walker.nextNode())) last = current;
+            last.nodeValue = last.nodeValue.slice(0, -1);
+          }
           highlightCode.replaceChildren(copy);
           highlight.scrollLeft = pre.scrollLeft;
           dom.classList.toggle('code-highlighted', highlightCode.textContent === sourceText && highlightCode.childNodes.length > 0);
         } catch { if (current === highlightGeneration) { highlightCode.replaceChildren(); dom.classList.remove('code-highlighted'); } }
-      }, 60);
+      }, dom.classList.contains('code-editing') ? 250 : 60);
     };
     const render = async () => {
       syncFenceInfo();
@@ -883,7 +890,7 @@ export function createRichEditor(parent, options) {
         drawing.className = 'math-block math-formula'; drawing.textContent = tex;
         try {
           const katex = await options.loadKatex();
-          if (current !== generation || !dom.isConnected) return;
+          if (current !== generation) return;
           katex.render(tex, drawing, { displayMode: true, throwOnError: true, trust: false, strict: 'warn' });
         } catch {
           if (current !== generation) return;
@@ -920,11 +927,11 @@ export function createRichEditor(parent, options) {
       if (!hadDiagram) drawing.textContent = 'Rendering diagram…';
       renderTimer = setTimeout(async () => {
         renderTimer = 0;
-        if (current !== generation || !dom.isConnected) return;
+        if (current !== generation) return;
         abortController = new AbortController();
         try {
           const outcome = await options.renderDiagram(text, abortController.signal);
-          if (current !== generation || !dom.isConnected) return;
+          if (current !== generation) return;
           if (outcome?.ok && outcome.sanitized && outcome.svg) {
             drawing.className = ''; drawing.innerHTML = outcome.svg; code.className = '';
             dom.dataset.diagramState = 'rendered';
@@ -934,7 +941,7 @@ export function createRichEditor(parent, options) {
             dom.dataset.diagramState = 'error';
           }
         } catch {
-          if (current !== generation || !dom.isConnected) return;
+          if (current !== generation) return;
           drawing.textContent = 'Mermaid diagram could not be rendered.';
           drawing.className = 'mermaid-error'; code.className = 'mermaid-source';
           dom.dataset.diagramState = 'error';
@@ -1755,7 +1762,8 @@ export function createRichEditor(parent, options) {
       invalidateTasks();
       try {
         const html = await options.renderExtension(source, sourceFrame());
-        if (generation === current && source === node.textContent && dom.isConnected) {
+        if (generation === current && source === node.textContent) {
+          if (!dom.isConnected) { mediaOnResume.add(render); return; }
           const openStates = disclosureSource === source
             ? [...projection.querySelectorAll('details')].map(details => details.open)
             : null;
@@ -1787,7 +1795,7 @@ export function createRichEditor(parent, options) {
       syncEditability(); syncDisclosures(); syncTaskControls();
     };
     refreshers.add(refresh); mediaRefreshers.add(refreshMedia); refreshMedia();
-    const removeListeners = () => { refreshers.delete(refresh); mediaRefreshers.delete(refreshMedia); };
+    const removeListeners = () => { refreshers.delete(refresh); mediaRefreshers.delete(refreshMedia); mediaOnResume.delete(render); };
     // The context menu reveals literal Markdown in the shared editor. Task
     // checkboxes commit only their verified source marker.
     return {
@@ -2922,7 +2930,9 @@ export function createRichEditor(parent, options) {
     const update = next => {
       if (next.type !== schema.nodes.paragraph) return false;
       const length = next.content.size;
-      if (length <= MAX_DEFERRED_PARAGRAPH_LENGTH) {
+      const defer = length <= MAX_DEFERRED_PARAGRAPH_LENGTH &&
+        next.content.content.every(child => child.isText);
+      if (defer) {
         const lines = String(Math.max(1, Math.ceil(length / 80)));
         if (dom.dataset.folioLines !== lines) dom.dataset.folioLines = lines;
       } else dom.removeAttribute('data-folio-lines');
@@ -4834,6 +4844,8 @@ export function createRichEditor(parent, options) {
       view.domObserver.start();
       document.body.append(...tableControls);
       connectSurfaceEvents();
+      for (const render of mediaOnResume) render();
+      mediaOnResume.clear();
     },
     headings: () => headingMetadata.read(model),
     context: () => currentContext(view.state),

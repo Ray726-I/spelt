@@ -140,7 +140,8 @@ function replaceTable(state, dispatch, context, rows, selection) {
   try {
     const next = table.type.create(table.attrs, rows, table.marks);
     tr.replaceWith(tablePos, tablePos + table.nodeSize, next);
-    if (selection) {
+    if (selection?.resolve) tr.setSelection(selection.resolve(tr.doc));
+    else if (selection) {
       selectCells(tr, tablePos, next, selection.top, selection.bottom, selection.left, selection.right);
     }
   } catch {
@@ -158,8 +159,12 @@ function normalizeMovedRows(state, context, rows) {
   return rows.map((row, index) => {
     const type = state.schema.nodes[index === 0 ? 'table_header' : 'table_cell'];
     const cells = [];
-    row.forEach(cell => cells.push(type.create(cell.attrs, cell.content, cell.marks)));
-    return row.type.create(row.attrs, cells, row.marks);
+    let changed = false;
+    row.forEach(cell => {
+      if (cell.type === type) cells.push(cell);
+      else { changed = true; cells.push(type.create(cell.attrs, cell.content, cell.marks)); }
+    });
+    return changed ? row.type.create(row.attrs, cells, row.marks) : row;
   });
 }
 
@@ -291,27 +296,26 @@ function sortRows(state, dispatch, context, descending) {
 // selected column range, including the header, so the result survives the
 // Markdown round trip.
 function alignColumns(state, dispatch, context, align) {
-  const { rect, table, map, tablePos } = context;
+  const { rect, map } = context;
   if (rect.left < 0 || rect.right >= map.width) return false;
-  const changes = [];
-  for (let rowIndex = 0; rowIndex < map.height; rowIndex++) {
-    for (let column = rect.left; column <= rect.right; column++) {
-      const cellPos = map.map[rowIndex * map.width + column];
-      const cell = table.nodeAt(cellPos);
-      if (!cell || !isCellRole(cell.type.spec.tableRole)) continue;
-      if (cell.attrs.align === align) continue;
-      changes.push([tablePos + 1 + cellPos, cell]);
-    }
-  }
-  if (changes.length === 0) return false;
-  if (!dispatch) return true;
-  const tr = state.tr;
-  for (const [pos, cell] of changes) {
-    tr.setNodeMarkup(pos, null, { ...cell.attrs, align });
-  }
-  if (!tr.docChanged) return false;
-  dispatch(tr);
-  return true;
+  let changed = false;
+  const rows = context.rows.map(row => {
+    const cells = [];
+    let rowChanged = false;
+    row.forEach((cell, _, column) => {
+      if (column < rect.left || column > rect.right || cell.attrs.align === align) cells.push(cell);
+      else {
+        cells.push(cell.type.create({ ...cell.attrs, align }, cell.content, cell.marks));
+        rowChanged = true;
+      }
+    });
+    if (!rowChanged) return row;
+    changed = true;
+    return row.type.create(row.attrs, cells, row.marks);
+  });
+  // Cell sizes are unchanged, so the selection bookmark still describes
+  // the same text caret or cell range after the single replacement step.
+  return changed && replaceTable(state, dispatch, context, rows, state.selection.getBookmark());
 }
 
 const OPERATIONS = {

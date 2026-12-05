@@ -38,6 +38,7 @@
       "allow-save-pasted-image",
       "allow-import-document-image",
       "allow-render-markdown",
+      "allow-resolve-document-image",
       "allow-highlight-code",
       "allow-preview-check",
       "allow-ready",

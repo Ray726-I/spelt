@@ -152,10 +152,10 @@ pub fn load(path: &Path) -> Result<(OpenDocument, Document), String> {
         .canonicalize()
         .map_err(|e| format!("Could not find file: {e}"))?;
     let (bytes, metadata) = read_bytes(&path)?;
-    let text = String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())?;
+    let mut text = String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())?;
     let fingerprint = fingerprint(text.as_bytes());
     let bom = text.starts_with('\u{feff}');
-    let text = without_bom(&text);
+    if bom { text.drain(..'\u{feff}'.len_utf8()); }
     let mut has_crlf = false;
     let mut has_lf = false;
     for (offset, _) in text.match_indices('\n') {
@@ -183,7 +183,7 @@ pub fn load(path: &Path) -> Result<(OpenDocument, Document), String> {
             .to_string_lossy()
             .into(),
         path: path.to_string_lossy().into(),
-        content: text.replace("\r\n", "\n"),
+        content: if has_crlf { text.replace("\r\n", "\n") } else { text },
         line_ending,
         writable: writable(&path),
     };

@@ -677,58 +677,85 @@ function expandParentsOf(path) {
   // selection sync must rebuild instead of only moving the highlight.
   if (expanded) renderedFolder = { path: null, entries: null };
 }
-function entryIsVisible(entry) {
-  if (!activeFolder) return false;
-  let parent = dirname(entry.path);
-  while (parent && !samePath(parent, activeFolder.path) && isWithin(parent, activeFolder.path)) {
-    if (!expandedFolders.has(pathKey(parent))) return false;
-    const next = dirname(parent);
-    if (!next || samePath(next, parent)) break;
-    parent = next;
+let folderRows = new Map();
+const folderRowEntries = new WeakMap();
+function createFolderRow(entry) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.setAttribute('role', 'treeitem'); button.tabIndex = -1;
+  button.className = `folder-entry${entry.directory ? ' directory' : ''}`;
+  if (entry.directory) {
+    const chevron = icon('chevron'); chevron.classList.add('tree-chevron');
+    const folder = icon('folder'); folder.classList.add('tree-folder');
+    button.append(chevron, folder);
+  } else {
+    const spacer = document.createElement('span'); spacer.className = 'tree-spacer';
+    const glyph = fileIcon(entry.name || entry.path); glyph.classList.add('tree-file');
+    button.append(spacer, glyph);
   }
-  return true;
+  button.append(document.createElement('span'));
+  return button;
 }
 function renderFolderEntries() {
   renderNavigationDock();
-  const list = $('folder-items');
-  const scrollTop = $('folder-items').scrollTop;
+  const list = $('folder-items'), scrollTop = list.scrollTop;
   const previousFocus = document.activeElement?.closest?.('.folder-entry')?.dataset.path || null;
-  list.replaceChildren();
   if (!activeFolder) {
+    list.replaceChildren(); folderRows.clear();
     $('folder-scan-status').hidden = true;
     renderedFolder = { path: null, entries: folderEntries };
     return;
   }
   $('folder-name').textContent = activeFolder.name || activeFolder.path;
   $('folder-name').title = activeFolder.path;
+  const next = new Map();
+  let collapsedDepth = Infinity;
   for (const entry of folderEntries) {
-    if (!entryIsVisible(entry)) continue;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('role', 'treeitem');
-    button.setAttribute('aria-level', String((entry.depth || 0) + 1));
-    button.tabIndex = -1;
-    button.className = `folder-entry${entry.directory ? ' directory' : ''}${samePath(current.path, entry.path) ? ' selected' : ''}`;
-    button.style.setProperty('--depth', entry.depth);
-    button.title = entry.path;
-    button.dataset.path = entry.path;
-    if (entry.directory) {
-      const expanded = expandedFolders.has(pathKey(entry.path));
-      button.setAttribute('aria-expanded', String(expanded));
-      const chevron = icon('chevron'); chevron.classList.add('tree-chevron'); button.append(chevron);
-      const folderIcon = icon(expanded ? 'folder-open' : 'folder'); folderIcon.classList.add('tree-folder'); button.append(folderIcon);
-      button.onclick = () => { expanded ? expandedFolders.delete(pathKey(entry.path)) : expandedFolders.add(pathKey(entry.path)); renderFolderEntries(); persistWorkspace(); };
-    } else {
-      const spacer = document.createElement('span'); spacer.className = 'tree-spacer'; button.append(spacer);
-      const glyph = fileIcon(entry.name || entry.path); glyph.classList.add('tree-file'); button.append(glyph);
-      if (samePath(current.path, entry.path)) button.setAttribute('aria-current', 'page');
-      button.onclick = () => requestOpen(entry.path);
+    const depth = Number(entry.depth) || 0;
+    if (depth > collapsedDepth) continue;
+    const key = pathKey(entry.path), expanded = expandedFolders.has(key);
+    collapsedDepth = entry.directory && !expanded ? depth : Infinity;
+    let button = folderRows.get(key);
+    if (!button || folderRowEntries.get(button)?.directory !== entry.directory) button = createFolderRow(entry);
+    if (folderRowEntries.get(button) !== entry) {
+      button.dataset.depth = String(depth);
+      button.style.setProperty('--depth', depth);
+      button.setAttribute('aria-level', String(depth + 1));
+      button.dataset.path = button.title = entry.path;
+      button.lastElementChild.textContent = entry.name;
+      folderRowEntries.set(button, entry);
     }
-    const label = document.createElement('span'); label.textContent = entry.name; button.append(label);
-    bindTreeEntry(button, entry);
-    list.append(button);
+    if (entry.directory) {
+      if (button.getAttribute('aria-expanded') !== String(expanded)) {
+        button.setAttribute('aria-expanded', String(expanded));
+        button.querySelector('.tree-folder use').setAttribute('href', expanded ? '#i-folder-open' : '#i-folder');
+      }
+    } else {
+      const selected = samePath(current.path, entry.path);
+      button.classList.toggle('selected', selected);
+      if (selected) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    next.set(key, button);
   }
+  for (const [key, button] of folderRows) if (next.get(key) !== button) button.remove();
+  folderRows = next;
+  list.querySelector('.sidebar-empty')?.remove();
+  // Leave mounted rows in place on disclosure changes. Insert new runs as
+  // fragments so the focused directory and its chevron keep their identity.
+  const pending = document.createDocumentFragment();
+  let reference = list.firstElementChild;
+  for (const row of next.values()) {
+    if (reference === treeNameForm) reference = reference?.nextElementSibling;
+    if (row === reference) {
+      if (pending.firstChild) list.insertBefore(pending, row);
+      reference = row.nextElementSibling;
+    } else pending.append(row);
+  }
+  if (pending.firstChild) list.append(pending);
   const tabStop = treeRow(previousFocus || treeFocusPath) || treeRow(current.path) || list.querySelector('.folder-entry');
+  for (const row of list.querySelectorAll('.folder-entry[tabindex="0"]')) {
+    if (row !== tabStop) row.tabIndex = -1;
+  }
   if (tabStop) tabStop.tabIndex = 0;
   if (!folderEntries.length) {
     const empty = document.createElement('div'); empty.className = 'sidebar-empty';
@@ -736,12 +763,10 @@ function renderFolderEntries() {
     const hint = document.createElement('span'); hint.textContent = 'Open another folder to browse it.';
     empty.append(title, hint); list.append(empty);
   }
-  $('folder-items').scrollTop = scrollTop;
-  // Expansion re-renders the tree from scratch. Restore focus to the same
-  // entry so keyboard users are not dropped back onto <body> after Enter.
-  if (previousFocus) {
-    const target = [...list.querySelectorAll('.folder-entry')].find(button => button.dataset.path === previousFocus);
-    if (target) { target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest' }); }
+  list.scrollTop = scrollTop;
+  const target = treeRow(previousFocus);
+  if (target && document.activeElement !== target) {
+    target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest' });
   }
   const hasFiles = folderEntries.some(entry => !entry.directory);
   $('folder-empty').querySelector('h1').textContent = hasFiles ? 'Folder opened' : 'No Markdown files';
@@ -1151,7 +1176,7 @@ function buildCommandRows() {
     : commandScope === 'files' ? quickOpenCommands()
     : commandScope === 'documents' ? [...documents.values()].map(doc => ({ label: doc.name, detail: doc.path || 'Unsaved document', icon: 'file', action: () => enqueue(() => activateDocument(doc)) }))
     : allCommands();
-  commandRows = list.map((command, index) => commandScope === 'files' ? { command, index, element: null } : { ...commandRow(command, index), index });
+  commandRows = list.map((command, index) => commandScope === 'files' ? { command, index, element: null, searchText: `${command.label} ${command.detail || ''}`.toLocaleLowerCase() } : { ...commandRow(command, index), index });
 }
 const COMMAND_WINDOW_SIZE = 60;
 let visibleCommandRows = [];
@@ -1205,7 +1230,7 @@ function filterCommands() {
   const query = $('command-search').value.trim().toLocaleLowerCase();
   if (!query) filteredRows = commandRows.slice();
   else if (commandScope === 'files') {
-    filteredRows = commandRows.map(row => ({row, score: fuzzyFileScore(query, `${row.command.label} ${row.command.detail || ''}`)}))
+    filteredRows = commandRows.map(row => ({row, score: fuzzyFileScore(query, row.searchText)}))
       .filter(item => item.score >= 0).sort((a,b)=>b.score-a.score).map(item=>item.row);
   } else {
     const scoreField = (value, priority) => {
@@ -1453,6 +1478,10 @@ $('find-show-source').onclick = () => {
   });
 };
 function nextFind(direction) {
+  if (findQueryTimer) {
+    clearTimeout(findQueryTimer); findQueryTimer = 0;
+    return updateFind(direction > 0 ? 0 : matches.length - 1);
+  }
   const query = $('find-input').value;
   if (!query) { cancelFindSearch(); matches = []; findIndex = -1; $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
   if (findPending) {
@@ -1510,6 +1539,7 @@ function scheduleFindRefresh() {
 }
 function closeFind() {
   cancelFindSearch();
+  clearTimeout(findQueryTimer); findQueryTimer = 0;
   findMachine.send('CLOSE');
   $('find-bar').hidden = true; $('replace-bar').hidden = true; syncDocumentChrome(); clearHighlights();
   if (documentMode === 'source') focusSource();
@@ -1667,7 +1697,22 @@ $('reload').onclick = () => {
     return openPath(owner.path, true);
   });
 }; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); if (documentMode === 'source') focusSource(); else $('reader-scroll').focus({ preventScroll: true }); };
-$('find-input').oninput = updateFind; $('find-next').onclick = () => nextFind(1); $('find-previous').onclick = () => nextFind(-1); $('find-close').onclick = closeFind;
+let findQueryTimer = 0;
+$('find-input').oninput = () => {
+  clearTimeout(findQueryTimer);
+  if (documentBuffer(current).length < 64 * 1024 || !$('find-input').value) {
+    findQueryTimer = 0;
+    updateFind();
+    return;
+  }
+  cancelFindSearch();
+  const owner = current;
+  findQueryTimer = setTimeout(() => {
+    findQueryTimer = 0;
+    if (current === owner && !$('find-bar').hidden) updateFind();
+  }, 85);
+};
+$('find-next').onclick = () => nextFind(1); $('find-previous').onclick = () => nextFind(-1); $('find-close').onclick = closeFind;
 $('find-input').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); nextFind(event.shiftKey ? -1 : 1); } };
 function followHeadingLink(fragment) {
   // Explicit navigation needs current heading IDs even while the outline is
@@ -2059,8 +2104,8 @@ async function start() {
   $('all-documents').onclick = () => { closeAllMenus(); $('document-more-button').focus(); openCommands('documents'); };
   zoomText(0); zoomWindow(0); renderRecent(); setDocumentWidth(wideLayout, false);
   syncOpenAffordance();
-  applyTheme(selectedTheme, false); applyReadingFont(readingFont, false);
-  if (!window.__TAURI__) { toast('Open Spelt from your app menu to enable file access.'); return; }
+  applyReadingFont(readingFont, false);
+  if (!window.__TAURI__) { applyTheme(selectedTheme, false); toast('Open Spelt from your app menu to enable file access.'); return; }
   await Promise.all([
     listen('request-close', requestClose),
     listen('quit-sequence-cancelled', event => cancelQuitClose(event.payload?.quitToken)),

@@ -3,7 +3,7 @@ export { tokenizer, INLINE_HTML_SPAN_TAGS, HTML_CONTAINER_TAGS } from './tokeniz
 import { Schema, Fragment } from 'prosemirror-model';
 import { schema as commonSchema, MarkdownParser, MarkdownSerializer, MarkdownSerializerState, defaultMarkdownParser, defaultMarkdownSerializer } from 'prosemirror-markdown';
 import { tableNodes } from 'prosemirror-tables';
-import { buildLedger, mapSource as mapLedgerSource, mapRich as mapLedgerRich } from './source-ledger.js';
+import { buildLedger, spliceVerifiedLedger, mapSource as mapLedgerSource, mapRich as mapLedgerRich } from './source-ledger.js';
 
 export function safeDestination(value) {
   const destination = String(value || '');
@@ -286,6 +286,46 @@ export function parseSource(source, sourceEdit = null) {
     ledger: buildLedger(source, doc, { tokens, segments }) };
 }
 
+const previousLedgers = new WeakMap();
+const independentBlock = segment => ['paragraph', 'heading'].includes(segment.node.type.name) &&
+  !/[<>`$\[\]]|\\[\[\]]/.test(segment.raw);
+const blankLine = /\r?\n[ \t]*\r?\n$/;
+
+function updateLedger(model, previous) {
+  const { segments, source, doc } = model;
+  const old = previous.segments;
+  if (doc === previous.doc && source === previous.source) return previous.ledger;
+  const same = (a, b) => a.node === b.node && a.raw === b.raw;
+  let first = 0, pmFrom = 0;
+  let oldEnd = old.length, newEnd = segments.length;
+  while (first < oldEnd && first < newEnd && same(old[first], segments[first])) {
+    pmFrom += old[first++].node.nodeSize;
+  }
+  while (oldEnd > first && newEnd > first && same(old[oldEnd - 1], segments[newEnd - 1]) &&
+      previous.gaps[oldEnd] === model.gaps[newEnd]) { oldEnd--; newEnd--; }
+  if (oldEnd <= first || newEnd <= first || oldEnd - first > 8 || newEnd - first > 8) return null;
+  const from = segments[first].from;
+  const oldTo = old[oldEnd]?.from ?? previous.source.length;
+  const newTo = segments[newEnd]?.from ?? source.length;
+  if (from !== old[first].from || newTo - from > 8192 || oldTo - from > 8192 ||
+      model.gaps[first] !== previous.gaps[first]) return null;
+  // Markdown's block grammar and references can cross a hunk boundary.
+  // Reuse the rest only for isolated paragraphs/headings with blank edges.
+  const earlier = first ? segments[first - 1].raw.slice(-2) + model.gaps[first] : '';
+  if (first && !blankLine.test(earlier)) return null;
+  const oldChunks = old.slice(first, oldEnd), chunks = segments.slice(first, newEnd);
+  if (!oldChunks.every(independentBlock) || !chunks.every(independentBlock)) return null;
+  const window = source.slice(from, newTo), oldWindow = previous.source.slice(from, oldTo);
+  if (newEnd < segments.length && !blankLine.test(window)) return null;
+  if (oldEnd < old.length && !blankLine.test(oldWindow)) return null;
+  const localDoc = doc.copy(Fragment.fromArray(chunks.map(segment => segment.node)));
+  const localSegments = chunks.map(segment => ({ ...segment, from: segment.from - from, to: segment.to - from }));
+  const local = buildLedger(window, localDoc, { segments: localSegments });
+  if (!local.complete) return null;
+  const oldPmTo = pmFrom + oldChunks.reduce((size, segment) => size + segment.node.nodeSize, 0);
+  return spliceVerifiedLedger(previous.ledger, local, doc, source, { sourceFrom: from, oldSourceTo: oldTo, newSourceTo: newTo, pmFrom, oldPmTo });
+}
+
 export function updateSource(doc, previous) {
   const oldSegments = previous.segments || [];
   const oldGaps = sourceGaps(previous);
@@ -407,15 +447,27 @@ export function updateSource(doc, previous) {
   appendGapText(oldGaps[oldCount] ?? '');
   gaps.push(pendingGap);
 
-  return {
+  const model = {
     doc, source: parts.join(''),
     prefix: gaps[0] ?? previous.prefix ?? '',
     segments, gaps, ledger: null
   };
+  if (previous.ledger?.complete && previous.syntaxFacts?.hasReferences === false && !previous.sourceEdit) {
+    previousLedgers.set(model, previous);
+  }
+  return model;
 }
 
 function ledgerFor(model) {
-  if (!model.ledger) model.ledger = buildLedger(model.source, model.doc, { segments: model.segments });
+  if (!model.ledger) {
+    const previous = previousLedgers.get(model);
+    previousLedgers.delete(model);
+    if (previous) {
+      model.ledger = updateLedger(model, previous);
+      if (model.ledger) model.syntaxFacts = previous.syntaxFacts;
+    }
+    model.ledger ??= buildLedger(model.source, model.doc, { segments: model.segments });
+  }
   return model.ledger;
 }
 

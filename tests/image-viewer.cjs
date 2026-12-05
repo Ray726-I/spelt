@@ -35,8 +35,8 @@ const { openEditor } = require('./editor-browser.cjs');
     const { page } = session;
     await page.evaluate(() => {
       const invoke = window.__TAURI__.core.invoke;
-      window.__TAURI__.core.invoke = (command, args) => command === 'render_markdown' && args.content.startsWith('![image](')
-        ? Promise.resolve({html: '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aao8AAAAASUVORK5CYII=" alt="image">'})
+      window.__TAURI__.core.invoke = (command, args) => command === 'resolve_document_image'
+        ? Promise.resolve({src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aao8AAAAASUVORK5CYII='})
         : invoke(command, args);
       editor.replaceContent('![Landscape](local.png)\n');
     });

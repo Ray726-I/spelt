@@ -1,6 +1,11 @@
 'use strict';
 // Folder contents search owns its sidebar; Ctrl+F keeps its document-only scope.
-let grepEpoch = 0, grepTimer, grepResultsFolder = null;
+let grepEpoch = 0, grepTimer, grepResultsFolder = null, grepPending = null;
+function cancelPendingFolderSearch() {
+  if (grepPending === null) return;
+  grepPending = null;
+  invoke('search_folder', { query: '' }).catch(() => {});
+}
 function focusFolderMatch(matches, index) {
   const match = matches[index];
   if (!match) return;
@@ -9,6 +14,7 @@ function focusFolderMatch(matches, index) {
 }
 function clearFolderSearch() {
   ++grepEpoch; clearTimeout(grepTimer); grepResultsFolder = null;
+  cancelPendingFolderSearch();
   $('folder-search-input').value = ''; $('folder-search-results').replaceChildren();
   $('folder-search-status').textContent = 'Type to search folder contents.';
   $('folder-search-root').textContent = activeFolder?.name || '';
@@ -58,7 +64,10 @@ async function searchFolderContents(restoreMatch = null) {
   if (!folder || !query) { status.textContent = 'Type to search folder contents.'; return; }
   grepResultsFolder = folder; status.textContent = 'Searching…';
   try {
-    const response = await invoke('search_folder', { query, include, exclude });
+    grepPending = epoch;
+    const response = await invoke('search_folder', { query, include, exclude }).finally(() => {
+      if (grepPending === epoch) grepPending = null;
+    });
     if (epoch !== grepEpoch || activeFolder?.path !== folder) return;
     let hits = Array.isArray(response?.results) ? response.results : [], limited = Boolean(response?.truncated);
     hits = hits.filter(hit => hit && typeof hit === 'object' && typeof hit.path === 'string' && hit.path);
@@ -68,10 +77,11 @@ async function searchFolderContents(restoreMatch = null) {
     for (const doc of [...documents.values(), current]) {
       if (doc.active && isWithin(doc.path || '', folder)) buffers.set(pathKey(doc.path), doc);
     }
-    hits = hits.filter(hit => !buffers.has(pathKey(hit.path)) && folderPathAllowed(hit.path, folder, options));
+    const pathAllowed = folderPathFilter(folder, options);
+    hits = hits.filter(hit => !buffers.has(pathKey(hit.path)) && pathAllowed(hit.path));
     const liveHits = [];
     for (const doc of buffers.values()) {
-      if (!folderPathAllowed(doc.path, folder, options)) continue;
+      if (!pathAllowed(doc.path)) continue;
       liveHits.push(...folderBufferHits(query, doc).slice(0, 101 - liveHits.length));
       if (liveHits.length > 100) break;
     }
@@ -143,7 +153,7 @@ function initializeFolderSearch() {
   const input = $('folder-search-input'), results = $('folder-search-results');
   const resultButtons = () => [...results.querySelectorAll('button.grep-match')];
   $('folder-search-input').addEventListener('input', () => {
-    ++grepEpoch; clearTimeout(grepTimer);
+    ++grepEpoch; clearTimeout(grepTimer); cancelPendingFolderSearch();
     // Remove stale clickable results immediately while the next query is pending.
     $('folder-search-results').replaceChildren();
     $('folder-search-status').textContent = $('folder-search-input').value ? 'Searching…' : 'Type to search folder contents.';

@@ -1,4 +1,6 @@
-use crate::document::{self, Document, OpenDocument};
+#[cfg(test)]
+use crate::document;
+use crate::document::{Document, OpenDocument};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -365,15 +367,23 @@ impl Registry {
     /// publishes its new baseline afterwards, so the destination can briefly
     /// disagree with the in-memory document while this document holds a write
     /// reservation. That difference is our own save, not an external edit.
-    pub fn changed_for(&self, window: &str, id: Option<&str>) -> Result<bool, String> {
+    pub fn change_probe(
+        &self,
+        window: &str,
+        id: Option<&str>,
+    ) -> Result<Option<(String, OpenDocument)>, String> {
         let Some(open) = self.get_for(window, id)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let id = self.id_for(window, id, false)?;
-        if self.pending_writes.contains_key(&id) {
-            return Ok(false);
-        }
-        Ok(document::changed(&open))
+        Ok((!self.pending_writes.contains_key(&id)).then_some((id, open)))
+    }
+
+    #[cfg(test)]
+    fn changed_for(&self, window: &str, id: Option<&str>) -> Result<bool, String> {
+        Ok(self
+            .change_probe(window, id)?
+            .is_some_and(|(_, document)| document::changed(&document)))
     }
     pub fn activate_for(&mut self, window: &str, id: &str) -> Result<(), String> {
         self.id_for(window, Some(id), true)?;

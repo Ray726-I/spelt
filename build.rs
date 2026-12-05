@@ -37,6 +37,7 @@ fn main() {
             "save_pasted_image",
             "import_document_image",
             "render_markdown",
+            "resolve_document_image",
             "highlight_code",
             "preview_check",
             "ready",

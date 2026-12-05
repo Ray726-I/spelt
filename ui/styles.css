@@ -3239,8 +3239,7 @@ body.focus-mode .navigation-rail { display:none; }
   flex:none
 }
 
-.folder-entry[style*="--depth: 0"] > .tree-spacer,
-.folder-entry[style*="--depth:0"] > .tree-spacer {
+.folder-entry[data-depth="0"] > .tree-spacer {
   display:none
 }
 
@@ -4568,7 +4567,7 @@ html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-rea
 /* Use estimated rows only for bounded prose; reuse the measured height after first layout. */
 @media screen and (min-width: 840px) {
   @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
-    .ProseMirror.folio-many-blocks > p[data-folio-lines]:not(:has(.image-widget, .math-inline, .html-inline, br, .soft-break)) {
+    .ProseMirror.folio-many-blocks > p[data-folio-lines] {
       content-visibility: auto;
       contain-intrinsic-block-size: auto var(--estimated-prose-height, 1lh);
     }
@@ -4893,14 +4892,14 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 
 /* Faint vertical column hairlines at rest, slightly clearer while editing a table. */
 .markdown table tr > :is(th,td):not(:first-child) {
-  box-shadow:inset 1px 0 color-mix(in srgb,var(--fg) 8%,transparent);
+  border-left:1px solid color-mix(in srgb,var(--fg) 8%,transparent);
 }
 .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) {
-  box-shadow:inset 1px 0 color-mix(in srgb,var(--fg) 16%,transparent);
+  border-left-color:color-mix(in srgb,var(--fg) 16%,transparent);
 }
 @media(forced-colors:active) {
   .markdown table tr > :is(th,td):not(:first-child),
-  .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) { box-shadow:inset 1px 0 CanvasText; }
+  .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) { border-left-color:CanvasText; }
 }
 
 /* Folio Lab uses the same surfaces, type and controls as the workspace. */
@@ -4983,3 +4982,16 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 .folio-link-actions button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; background:var(--hover); }
 .folio-link-actions button:disabled { opacity:.4; cursor:default; }
 @media(pointer:coarse) { .folio-link-actions button { min-height:44px; } }
+
+/* Sidebar row dimensions remain available while Chromium skips painting
+   offscreen contents of long file and outline lists. */
+@media screen {
+  .outline-row, .folder-entry {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 28px;
+  }
+  #companion-preview > :is(p, pre, blockquote, ul, ol, table) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 3lh;
+  }
+}

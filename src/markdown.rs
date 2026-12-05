@@ -291,6 +291,11 @@ pub fn set_task_checked_with_limits(
 
 static SYNTAXES: LazyLock<SyntectAdapter> = LazyLock::new(|| SyntectAdapter::new(None));
 
+#[allow(dead_code)] // the desktop warms the adapter, the test fixture loads it on demand
+pub fn warm_highlighter() {
+    LazyLock::force(&SYNTAXES);
+}
+
 /// Fences larger than this are highlighted on every render instead of being
 /// cached. The cap keeps one huge fence from evicting the whole cache and from
 /// pinning an unbounded amount of highlighted HTML in memory.
@@ -449,6 +454,36 @@ fn remote_image_url(destination: &str) -> bool {
         || normalized.starts_with('\\')
 }
 
+/// Resolve a single rich-editor image without building an HTML document.
+pub fn resolve_editor_image(
+    destination: &str,
+    base: Option<&Path>,
+    allow_remote: bool,
+) -> Option<String> {
+    if destination.is_empty() || destination.len() > DEFAULT_RENDER_LIMITS.max_source_bytes {
+        return None;
+    }
+    if allow_remote && remote_image_url(destination) {
+        let normalized = destination.replace('\\', "/");
+        let url = if normalized.trim_start().starts_with("//") {
+            tauri::Url::parse(&format!("https:{}", normalized.trim_start())).ok()?
+        } else {
+            tauri::Url::parse(&normalized).ok()?
+        };
+        return (url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then(|| url.to_string());
+    }
+    Some(images::resolve_image(
+        destination,
+        base,
+        false,
+        &DEFAULT_RENDER_LIMITS,
+    ))
+}
+
 /// URL parsing ignores ASCII tab/newline/carriage-return characters inside a
 /// scheme. Attribute values can acquire those through entities such as
 /// `data&#10;:`, so scheme checks normalize them before inspecting the prefix.
@@ -518,7 +553,10 @@ fn patch_task_items(html: &str, task_indices: &HashMap<String, usize>) -> String
 /// only accessible name and copy output is unchanged. Decorating happens
 /// after sanitizing, so author HTML can never smuggle `svg`/`use` through the
 /// sanitizer: only these five exact generated title paragraphs gain an icon.
-fn decorate_alert_titles(html: &str) -> String {
+fn decorate_alert_titles(html: String) -> String {
+    if !html.contains("markdown-alert-title") {
+        return html;
+    }
     const ALERT_TITLES: [(&str, &str); 5] = [
         ("Note", "note"),
         ("Tip", "tip"),
@@ -526,7 +564,7 @@ fn decorate_alert_titles(html: &str) -> String {
         ("Warning", "warning"),
         ("Caution", "caution"),
     ];
-    let mut decorated = html.to_owned();
+    let mut decorated = html;
     for (title, kind) in ALERT_TITLES {
         let plain = format!("<p class=\"markdown-alert-title\">{title}</p>");
         let iconic = format!(
@@ -619,7 +657,7 @@ pub fn render_with_blocks_checked(
     }
     let sanitized = sanitize(&writer.output, allow_remote_images, fragment_ids);
     images::account_images(&sanitized, limits)?;
-    let html = decorate_alert_titles(&patch_task_items(&sanitized, &task_indices));
+    let html = decorate_alert_titles(patch_task_items(&sanitized, &task_indices));
     if html.len() > limits.max_html_bytes {
         return Err(html_limit_error(limits));
     }
@@ -674,7 +712,7 @@ pub fn render_for_export(
     }
     let sanitized = sanitize(&writer.output, false, fragment_ids);
     images::account_images(&sanitized, limits)?;
-    let html = decorate_alert_titles(&patch_task_items(&sanitized, &task_indices));
+    let html = decorate_alert_titles(patch_task_items(&sanitized, &task_indices));
     if html.len() > limits.max_html_bytes {
         return Err(html_limit_error(limits));
     }
@@ -1101,7 +1139,10 @@ fn sanitizer_builder(
                 }
                 "open" if element == "details" => Some(Cow::Borrowed("")),
                 "align"
-                    if matches!(element, "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
+                    if matches!(
+                        element,
+                        "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    ) =>
                 {
                     let trimmed = value.trim();
                     if trimmed.eq_ignore_ascii_case("left") {
@@ -1399,14 +1440,18 @@ mod tests {
             None,
         );
         assert!(
-            rendered.contains("title=\"<img src=x>\"") || rendered.contains("title=\"&lt;img src=x&gt;\""),
+            rendered.contains("title=\"<img src=x>\"")
+                || rendered.contains("title=\"&lt;img src=x&gt;\""),
             "attribute text must not be rewritten: {rendered}"
         );
         assert!(
             !rendered.contains("title=\"<img referrerpolicy="),
             "referrerpolicy must not leak into attribute values: {rendered}"
         );
-        assert!(rendered.contains("referrerpolicy=\"no-referrer\""), "{rendered}");
+        assert!(
+            rendered.contains("referrerpolicy=\"no-referrer\""),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -2690,7 +2735,10 @@ mod tests {
         assert!(rendered.contains(">First item</li>"), "{rendered}");
         assert!(rendered.contains("</details>"), "{rendered}");
         assert!(rendered.contains("<kbd>Ctrl</kbd>"), "{rendered}");
-        assert!(rendered.contains("<mark>Highlighted text</mark>"), "{rendered}");
+        assert!(
+            rendered.contains("<mark>Highlighted text</mark>"),
+            "{rendered}"
+        );
         assert!(rendered.contains("<blockquote>"), "{rendered}");
         assert!(rendered.contains("<div align=\"center\">"), "{rendered}");
     }

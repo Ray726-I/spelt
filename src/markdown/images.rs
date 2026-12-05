@@ -8,7 +8,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::SystemTime,
 };
 
@@ -23,13 +23,12 @@ const MAX_IMAGE_CACHE_ENTRIES: usize = 128;
 const MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Process-wide local-image cache keyed by canonical path, mtime, and length.
-/// The value is the base64 payload (not the `data:` prefix), or `None` when the
-/// file is present but unreadable or over the per-file budget. Budget
+/// The value is the base64 payload without the `data:` prefix. Budget
 /// accounting is still done over the final sanitized HTML on every render, so
 /// cache hits are charged once per document occurrence.
 #[derive(Default)]
 pub(crate) struct ImageCache {
-    cache: HashMap<ImageKey, Option<String>>,
+    cache: HashMap<ImageKey, Arc<str>>,
     /// Insertion order, so the oldest entry is evicted first.
     order: VecDeque<ImageKey>,
     /// Total bytes of encoded payloads currently cached.
@@ -41,18 +40,15 @@ impl ImageCache {
         Self::default()
     }
 
-    fn insert(&mut self, key: ImageKey, encoded: Option<String>) {
-        let bytes = encoded.as_ref().map_or(0, String::len);
+    fn insert(&mut self, key: ImageKey, encoded: Arc<str>) {
+        let bytes = encoded.len();
         if bytes > MAX_IMAGE_CACHE_BYTES {
             return;
         }
-        if let Some(previous) = self.cache.insert(key.clone(), encoded) {
-            self.bytes = self
-                .bytes
-                .saturating_sub(previous.map_or(0, |value| value.len()))
-                + bytes;
+        if self.cache.contains_key(&key) {
             return;
         }
+        self.cache.insert(key.clone(), encoded);
         self.bytes += bytes;
         self.order.push_back(key);
         while self.cache.len() > MAX_IMAGE_CACHE_ENTRIES || self.bytes > MAX_IMAGE_CACHE_BYTES {
@@ -60,83 +56,69 @@ impl ImageCache {
                 break;
             };
             if let Some(evicted) = self.cache.remove(&oldest) {
-                self.bytes = self
-                    .bytes
-                    .saturating_sub(evicted.map_or(0, |value| value.len()));
+                self.bytes = self.bytes.saturating_sub(evicted.len());
             }
         }
-    }
-
-    pub(crate) fn resolve(
-        &mut self,
-        destination: &str,
-        base: Option<&Path>,
-        allow_remote_images: bool,
-        limits: &RenderLimits,
-    ) -> String {
-        if remote_image_url(destination) {
-            return if allow_remote_images {
-                destination.into()
-            } else {
-                super::BLOCKED_REMOTE_IMAGE.into()
-            };
-        }
-        let Some((path, mime)) = resolve_local_path(destination, base) else {
-            return super::LOCAL_IMAGE_PLACEHOLDER.into();
-        };
-        let encoded = match file_stamp(&path) {
-            Some((modified, length)) => {
-                let key = (path, modified, length);
-                // The per-file budget is a property of the call, not of the
-                // file, so it must be applied to cached entries too and never
-                // cached itself.
-                if length > limits.max_image_file_bytes as u64 {
-                    return super::LOCAL_IMAGE_PLACEHOLDER.into();
-                }
-                match self.cache.get(&key) {
-                    Some(Some(encoded)) => encoded.clone(),
-                    Some(None) => return super::LOCAL_IMAGE_PLACEHOLDER.into(),
-                    None => {
-                        let Some(bytes) = read_bounded(&key.0, limits.max_image_file_bytes) else {
-                            self.insert(key, None);
-                            return super::LOCAL_IMAGE_PLACEHOLDER.into();
-                        };
-                        let encoded = STANDARD.encode(bytes);
-                        self.insert(key, Some(encoded.clone()));
-                        encoded
-                    }
-                }
-            }
-            None => {
-                // No stable identity to invalidate (missing file, or a
-                // filesystem without a modification time): read directly.
-                let Some(bytes) = read_bounded(&path, limits.max_image_file_bytes) else {
-                    return super::LOCAL_IMAGE_PLACEHOLDER.into();
-                };
-                STANDARD.encode(bytes)
-            }
-        };
-
-        format!("data:{mime};base64,{encoded}")
     }
 }
 
 static IMAGE_CACHE: LazyLock<Mutex<ImageCache>> = LazyLock::new(|| Mutex::new(ImageCache::new()));
 
-/// Resolve a Markdown image destination through the process-wide encoded-image
-/// cache. Behaviour matches the old per-render cache: remote images follow the
-/// privacy preference, missing files use the placeholder, and the per-file
-/// budget is enforced before encoding.
+/// Reads and encoding stay outside the cache lock. Cloning the cached Arc
+/// also keeps copying a large image payload out of the critical section.
 pub(crate) fn resolve_image(
     destination: &str,
     base: Option<&Path>,
     allow_remote_images: bool,
     limits: &RenderLimits,
 ) -> String {
-    let mut cache = IMAGE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.resolve(destination, base, allow_remote_images, limits)
+    if remote_image_url(destination) {
+        return if allow_remote_images {
+            destination.into()
+        } else {
+            super::BLOCKED_REMOTE_IMAGE.into()
+        };
+    }
+    let Some((path, mime)) = resolve_local_path(destination, base) else {
+        return super::LOCAL_IMAGE_PLACEHOLDER.into();
+    };
+    let encoded: Option<Arc<str>> = if let Some((modified, length)) = file_stamp(&path) {
+        if length > limits.max_image_file_bytes as u64 {
+            return super::LOCAL_IMAGE_PLACEHOLDER.into();
+        }
+        let key = (path, modified, length);
+        let cached = IMAGE_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cache
+            .get(&key)
+            .cloned();
+        match cached {
+            Some(value) => Some(value),
+            None => {
+                let encoded = read_bounded(&key.0, limits.max_image_file_bytes)
+                    .map(|bytes| Arc::from(STANDARD.encode(bytes)));
+                // A smaller per-call limit must not poison the process cache.
+                // Cache only contents verified against the stamped version.
+                if let Some(value) = &encoded {
+                    if file_stamp(&key.0) == Some((modified, length)) {
+                        IMAGE_CACHE
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .insert(key, Arc::clone(value));
+                    }
+                }
+                encoded
+            }
+        }
+    } else {
+        read_bounded(&path, limits.max_image_file_bytes)
+            .map(|bytes| Arc::from(STANDARD.encode(bytes)))
+    };
+    match encoded {
+        Some(encoded) => format!("data:{mime};base64,{encoded}"),
+        None => super::LOCAL_IMAGE_PLACEHOLDER.into(),
+    }
 }
 
 /// Modification time and length of a canonical local image. Missing paths,

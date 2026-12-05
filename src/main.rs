@@ -22,7 +22,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -46,12 +46,21 @@ enum RendererRecycle {
     Retry,
 }
 
+type FolderScan = (Vec<FolderEntry>, bool, usize);
+
+#[derive(Default)]
+struct FolderSearch {
+    epoch: Arc<AtomicU64>,
+    scan: Option<(PathBuf, Instant, Arc<FolderScan>)>,
+}
+
 #[derive(Default)]
 struct AppState {
     documents: Mutex<workspace::Registry>,
     recovery: Mutex<Option<recovery::Store>>,
     window_folders:
         Mutex<std::collections::HashMap<String, (PathBuf, Arc<file_operations::Scope>)>>,
+    folder_searches: Mutex<std::collections::HashMap<String, FolderSearch>>,
     window_pending: Mutex<std::collections::HashMap<String, Vec<String>>>,
     window_transfers: Mutex<std::collections::HashMap<String, WindowTransfer>>,
     pending: Mutex<Vec<String>>,
@@ -251,6 +260,9 @@ fn register_created_window(state: &AppState, label: &str) {
 fn cleanup_workspace(state: &AppState, label: &str) {
     workspace::unregister_window(label);
     state.window_folders.lock_or_recover().remove(label);
+    if let Some(search) = state.folder_searches.lock_or_recover().remove(label) {
+        search.epoch.fetch_add(1, Ordering::Relaxed);
+    }
     state.window_pending.lock_or_recover().remove(label);
     state.window_shown.lock_or_recover().remove(label);
     state.window_ready.lock_or_recover().remove(label);
@@ -276,135 +288,141 @@ fn cleanup_workspace(state: &AppState, label: &str) {
     registry.window_active.remove(label);
     registry.end_close(label);
 }
-#[tauri::command(async)]
-fn new_window(
+#[tauri::command]
+async fn new_window(
     document_id: Option<String>,
     session: Option<serde_json::Value>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
-    renderer::ensure_main(webview.label())?;
-    let label = format!("workspace-{}", workspace::fresh_id());
-    // Creation and quit are serialized: quit cannot start while this window is
-    // between creation and registration, and this command cannot start once a
-    // quit sequence owns the app.
-    let _creation = WindowCreationGuard::begin(state.inner())?;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    if let Some(id) = &document_id {
-        let session = session.ok_or("Capture the document before moving it.")?;
-        if session
-            .get("documentId")
-            .and_then(serde_json::Value::as_str)
-            != Some(id.as_str())
-        {
-            return Err("The transfer snapshot does not match its document.".into());
-        }
-        if serde_json::to_vec(&session)
-            .map_err(|e| e.to_string())?
-            .len()
-            > 32 * 1024 * 1024
-        {
-            return Err("This document snapshot is too large to move to another window.".into());
-        }
-        let token = workspace::fresh_id();
-        state
-            .document_registry()
-            .begin_transfer(webview.label(), &label, id, &token)?;
-        state.window_transfers.lock_or_recover().insert(
-            label.clone(),
-            WindowTransfer {
-                token,
-                document_id: id.clone(),
-                source: webview.label().into(),
-                session: Some(session),
-                completion: sender,
-            },
-        );
-    } else if session.is_some() {
-        return Err("A transfer snapshot requires a document ID.".into());
-    }
-    register_created_window(&state, &label);
-    let built =
-        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
-            .title("Spelt")
-            .inner_size(1120.0, 800.0)
-            .min_inner_size(600.0, 440.0)
-            .decorations(true)
-            .visible(false)
-            .on_navigation(is_app_navigation)
-            .build();
-    let window = match built {
-        Ok(window) => window,
-        Err(error) => {
-            cleanup_workspace(&state, &label);
-            return Err(format!("Could not create a window: {error}"));
-        }
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let pinch_app = app.clone();
-        let pinch_label = label.clone();
-        if let Err(error) = window.with_webview(move |webview| {
-            webview.inner().connect_event(move |_, event| {
-                route_touchpad_pinch(&pinch_app, &pinch_label, event)
-            });
-        }) {
-            cleanup_workspace(&state, &label);
-            let _ = window.destroy();
-            return Err(error.to_string());
-        }
-    }
-    if document_id.is_none() {
-        let fallback = app.clone();
-        let fallback_label = label.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2));
-            if workspace::ensure_window(&fallback_label).is_err() {
-                return;
-            }
-            let state = fallback.state::<Arc<AppState>>();
-            if state
-                .window_shown
-                .lock_or_recover()
-                .insert(fallback_label.clone())
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label())?;
+        let label = format!("workspace-{}", workspace::fresh_id());
+        // Creation and quit are serialized: quit cannot start while this window is
+        // between creation and registration, and this command cannot start once a
+        // quit sequence owns the app.
+        let _creation = WindowCreationGuard::begin(&state)?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if let Some(id) = &document_id {
+            let session = session.ok_or("Capture the document before moving it.")?;
+            if session
+                .get("documentId")
+                .and_then(serde_json::Value::as_str)
+                != Some(id.as_str())
             {
-                if let Some(window) = fallback.get_webview_window(&fallback_label) {
-                    let _ = window.show();
+                return Err("The transfer snapshot does not match its document.".into());
+            }
+            if serde_json::to_vec(&session)
+                .map_err(|e| e.to_string())?
+                .len()
+                > 32 * 1024 * 1024
+            {
+                return Err("This document snapshot is too large to move to another window.".into());
+            }
+            let token = workspace::fresh_id();
+            state
+                .document_registry()
+                .begin_transfer(webview.label(), &label, id, &token)?;
+            state.window_transfers.lock_or_recover().insert(
+                label.clone(),
+                WindowTransfer {
+                    token,
+                    document_id: id.clone(),
+                    source: webview.label().into(),
+                    session: Some(session),
+                    completion: sender,
+                },
+            );
+        } else if session.is_some() {
+            return Err("A transfer snapshot requires a document ID.".into());
+        }
+        register_created_window(&state, &label);
+        let built =
+            tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+                .title("Spelt")
+                .inner_size(1120.0, 800.0)
+                .min_inner_size(600.0, 440.0)
+                .decorations(true)
+                .visible(false)
+                .on_navigation(is_app_navigation)
+                .build();
+        let window = match built {
+            Ok(window) => window,
+            Err(error) => {
+                cleanup_workspace(&state, &label);
+                return Err(format!("Could not create a window: {error}"));
+            }
+        };
+        #[cfg(target_os = "linux")]
+        {
+            let pinch_app = app.clone();
+            let pinch_label = label.clone();
+            if let Err(error) = window.with_webview(move |webview| {
+                webview.inner().connect_event(move |_, event| {
+                    route_touchpad_pinch(&pinch_app, &pinch_label, event)
+                });
+            }) {
+                cleanup_workspace(&state, &label);
+                let _ = window.destroy();
+                return Err(error.to_string());
+            }
+        }
+        if document_id.is_none() {
+            let fallback = app.clone();
+            let fallback_label = label.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                if workspace::ensure_window(&fallback_label).is_err() {
+                    return;
+                }
+                let state = fallback.state::<Arc<AppState>>();
+                if state
+                    .window_shown
+                    .lock_or_recover()
+                    .insert(fallback_label.clone())
+                {
+                    if let Some(window) = fallback.get_webview_window(&fallback_label) {
+                        let _ = window.show();
+                    }
+                }
+            });
+        }
+        if let Some(document_id) = &document_id {
+            if receiver.recv_timeout(Duration::from_secs(30)).is_err() {
+                // Hold the transfer map while deciding rollback, so an acknowledgement
+                // and timeout cannot both commit opposite ownership outcomes.
+                let mut transfers = state.window_transfers.lock_or_recover();
+                if let Some(transfer) = transfers.remove(&label) {
+                    state
+                        .document_registry()
+                        .rollback_transfer(&transfer.document_id);
+                    drop(transfers);
+                    cleanup_workspace(&state, &label);
+                    let _ = window.destroy();
+                    return Err(
+                        "The new window did not accept the document. Your original tab is still open."
+                            .into(),
+                    );
+                }
+                // An acknowledgement committed just before the timeout fired.
+                if state.document_registry().owner(document_id) != label {
+                    drop(transfers);
+                    cleanup_workspace(&state, &label);
+                    let _ = window.destroy();
+                    return Err(
+                        "The window transfer was cancelled. Your original tab is still open.".into(),
+                    );
                 }
             }
-        });
-    }
-    if let Some(document_id) = &document_id {
-        if receiver.recv_timeout(Duration::from_secs(30)).is_err() {
-            // Hold the transfer map while deciding rollback, so an acknowledgement
-            // and timeout cannot both commit opposite ownership outcomes.
-            let mut transfers = state.window_transfers.lock_or_recover();
-            if let Some(transfer) = transfers.remove(&label) {
-                state
-                    .document_registry()
-                    .rollback_transfer(&transfer.document_id);
-                drop(transfers);
-                cleanup_workspace(&state, &label);
-                let _ = window.destroy();
-                return Err(
-                    "The new window did not accept the document. Your original tab is still open."
-                        .into(),
-                );
-            }
-            // An acknowledgement committed just before the timeout fired.
-            if state.document_registry().owner(document_id) != label {
-                drop(transfers);
-                cleanup_workspace(&state, &label);
-                let _ = window.destroy();
-                return Err(
-                    "The window transfer was cancelled. Your original tab is still open.".into(),
-                );
-            }
         }
-    }
-    Ok(label)
+        Ok(label)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
+
 #[tauri::command(async)]
 fn finish_window_transfer(
     token: String,
@@ -446,7 +464,7 @@ impl Default for EnumerationLimits {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FolderEntry {
     path: String,
@@ -558,10 +576,15 @@ fn scan_folder(root: &Path) -> Result<(Vec<FolderEntry>, bool, usize), String> {
     scan_folder_with_limits(root, EnumerationLimits::default())
 }
 
-fn scan_folder_with_limits(
+fn scan_folder_with_limits(root: &Path, limits: EnumerationLimits) -> Result<FolderScan, String> {
+    scan_folder_while(root, limits, &|| false)
+}
+
+fn scan_folder_while(
     root: &Path,
     limits: EnumerationLimits,
-) -> Result<(Vec<FolderEntry>, bool, usize), String> {
+    cancelled: &dyn Fn() -> bool,
+) -> Result<FolderScan, String> {
     fn visit(
         root: &Path,
         directory: &Path,
@@ -570,7 +593,11 @@ fn scan_folder_with_limits(
         truncated: &mut bool,
         skipped: &mut usize,
         limits: EnumerationLimits,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
+        if cancelled() {
+            return Ok(());
+        }
         if entries.len() >= limits.output {
             *truncated = true;
             return Ok(());
@@ -587,6 +614,9 @@ fn scan_folder_with_limits(
             }
         };
         for (inspected, child) in read_dir.enumerate() {
+            if cancelled() {
+                return Ok(());
+            }
             if inspected >= limits.inspected {
                 *truncated = true;
                 break;
@@ -598,6 +628,9 @@ fn scan_folder_with_limits(
         }
         children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
         for child in children {
+            if cancelled() {
+                return Ok(());
+            }
             if entries.len() >= limits.output {
                 *truncated = true;
                 break;
@@ -625,7 +658,16 @@ fn scan_folder_with_limits(
                     directory: true,
                 });
                 if depth < limits.depth {
-                    visit(root, &path, depth + 1, entries, truncated, skipped, limits)?;
+                    visit(
+                        root,
+                        &path,
+                        depth + 1,
+                        entries,
+                        truncated,
+                        skipped,
+                        limits,
+                        cancelled,
+                    )?;
                 } else {
                     *truncated = true;
                 }
@@ -651,6 +693,7 @@ fn scan_folder_with_limits(
         &mut truncated,
         &mut skipped,
         limits,
+        cancelled,
     )?;
     Ok((entries, truncated, skipped))
 }
@@ -723,8 +766,8 @@ fn foreign_open_error(
     .into())
 }
 
-#[tauri::command(async)]
-fn open_document(
+#[tauri::command]
+async fn open_document(
     path: String,
     reuse_existing: Option<bool>,
     background: Option<bool>,
@@ -732,76 +775,92 @@ fn open_document(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Document, String> {
-    renderer::ensure_main(webview.label())?;
-    if *state.picker_active.lock_or_recover() {
-        return Err("Finish choosing a file or folder first.".into());
-    }
-    let reuse = reuse_existing.unwrap_or(true);
-    let background = background.unwrap_or_default();
-    if let Ok(canonical) = Path::new(&path).canonicalize() {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label())?;
+        if *state.picker_active.lock_or_recover() {
+            return Err("Finish choosing a file or folder first.".into());
+        }
+        let reuse = reuse_existing.unwrap_or(true);
+        let background = background.unwrap_or_default();
+        if let Ok(canonical) = Path::new(&path).canonicalize() {
+            let foreign_owner = {
+                let registry = state.document_registry();
+                let foreign = registry
+                    .owner_for_path(&canonical)
+                    .filter(|owner| *owner != webview.label())
+                    .map(str::to_owned);
+                if foreign.is_none() {
+                    registry.check_open_for(webview.label(), &canonical, reuse)?;
+                }
+                foreign
+            };
+            foreign_open_error(foreign_owner, webview.label(), background, &app)?;
+        }
+        let (loaded, data) = document::load(Path::new(&path))?;
         let foreign_owner = {
-            let registry = state.document_registry();
+            let mut registry = state.document_registry();
             let foreign = registry
-                .owner_for_path(&canonical)
+                .owner_for_path(&loaded.path)
                 .filter(|owner| *owner != webview.label())
                 .map(str::to_owned);
             if foreign.is_none() {
-                registry.check_open_for(webview.label(), &canonical, reuse)?;
+                let (_, published) =
+                    registry.publish_open_for(webview.label(), loaded, data, reuse, !background)?;
+                return Ok(published);
             }
             foreign
         };
         foreign_open_error(foreign_owner, webview.label(), background, &app)?;
-    }
-    let (loaded, data) = document::load(Path::new(&path))?;
-    let foreign_owner = {
-        let mut registry = state.document_registry();
-        let foreign = registry
-            .owner_for_path(&loaded.path)
-            .filter(|owner| *owner != webview.label())
-            .map(str::to_owned);
-        if foreign.is_none() {
-            let (_, published) =
-                registry.publish_open_for(webview.label(), loaded, data, reuse, !background)?;
-            return Ok(published);
-        }
-        foreign
-    };
-    foreign_open_error(foreign_owner, webview.label(), background, &app)?;
-    unreachable!()
+        unreachable!()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-#[tauri::command(async)]
-fn open_folder(
+#[tauri::command]
+async fn open_folder(
     path: String,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<FolderListing, String> {
-    renderer::ensure_main(webview.label())?;
-    if *state.picker_active.lock_or_recover() {
-        return Err("Finish choosing a file or folder first.".into());
-    }
-    let path = Path::new(&path)
-        .canonicalize()
-        .map_err(|error| format!("Could not open folder: {error}"))?;
-    if !path.is_dir() {
-        return Err("Choose a folder to open.".into());
-    }
-    let (entries, truncated, skipped) = scan_folder(&path)?;
-    state.window_folders.lock_or_recover().insert(
-        webview.label().into(),
-        (path.clone(), Arc::new(file_operations::Scope::new(&path)?)),
-    );
-    Ok(FolderListing {
-        name: path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
-        path: path.to_string_lossy().into(),
-        entries,
-        truncated,
-        skipped,
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label())?;
+        if *state.picker_active.lock_or_recover() {
+            return Err("Finish choosing a file or folder first.".into());
+        }
+        let path = Path::new(&path)
+            .canonicalize()
+            .map_err(|error| format!("Could not open folder: {error}"))?;
+        if !path.is_dir() {
+            return Err("Choose a folder to open.".into());
+        }
+        let scan = Arc::new(scan_folder(&path)?);
+        let (entries, truncated, skipped) = scan.as_ref();
+        state.window_folders.lock_or_recover().insert(
+            webview.label().into(),
+            (path.clone(), Arc::new(file_operations::Scope::new(&path)?)),
+        );
+        let mut searches = state.folder_searches.lock_or_recover();
+        let search = searches.entry(webview.label().into()).or_default();
+        search.epoch.fetch_add(1, Ordering::Relaxed);
+        search.scan = Some((path.clone(), Instant::now(), Arc::clone(&scan)));
+        drop(searches);
+        Ok(FolderListing {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into(),
+            path: path.to_string_lossy().into(),
+            entries: entries.clone(),
+            truncated: *truncated,
+            skipped: *skipped,
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]
@@ -1316,8 +1375,8 @@ impl From<document::SaveError> for CommandError {
     }
 }
 
-#[tauri::command(async)]
-fn save_document(
+#[tauri::command]
+async fn save_document(
     document_id: Option<String>,
     content: String,
     save_as: bool,
@@ -1326,71 +1385,77 @@ fn save_document(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<Saved>, CommandError> {
-    renderer::ensure_main(webview.label()).map_err(CommandError::from)?;
-    let id = state
-        .document_registry()
-        .id_for(webview.label(), document_id.as_deref(), true)?;
-    let original = state
-        .document_registry()
-        .get_for(webview.label(), Some(&id))?;
-    let current_path = original.as_ref().map(|document| document.path.clone());
-    let path = match (save_as, current_path.as_ref()) {
-        (false, Some(path)) => path.clone(),
-        (_, current_path) => {
-            let mut dialog = app
-                .dialog()
-                .file()
-                .add_filter("Markdown", &["md", "markdown"]);
-            if let Some(path) = current_path {
-                dialog = dialog
-                    .set_directory(path.parent().unwrap_or(Path::new(".")))
-                    .set_file_name(path.file_name().unwrap_or_default().to_string_lossy());
-            } else {
-                dialog = dialog.set_file_name("Untitled.md");
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label()).map_err(CommandError::from)?;
+        let id = state
+            .document_registry()
+            .id_for(webview.label(), document_id.as_deref(), true)?;
+        let original = state
+            .document_registry()
+            .get_for(webview.label(), Some(&id))?;
+        let current_path = original.as_ref().map(|document| document.path.clone());
+        let path = match (save_as, current_path.as_ref()) {
+            (false, Some(path)) => path.clone(),
+            (_, current_path) => {
+                let mut dialog = app
+                    .dialog()
+                    .file()
+                    .add_filter("Markdown", &["md", "markdown"]);
+                if let Some(path) = current_path {
+                    dialog = dialog
+                        .set_directory(path.parent().unwrap_or(Path::new(".")))
+                        .set_file_name(path.file_name().unwrap_or_default().to_string_lossy());
+                } else {
+                    dialog = dialog.set_file_name("Untitled.md");
+                }
+                match dialog.blocking_save_file() {
+                    Some(file) => file.into_path().map_err(|e| e.to_string())?,
+                    None => return Ok(None),
+                }
             }
-            match dialog.blocking_save_file() {
-                Some(file) => file.into_path().map_err(|e| e.to_string())?,
-                None => return Ok(None),
+        };
+        let path = document::save_destination(&path, original.as_ref())?;
+        let encoding = {
+            let mut registry = state.document_registry();
+            registry.id_for(webview.label(), Some(&id), true)?;
+            let current = registry.get(Some(&id))?;
+            if current.as_ref().map(|d| (&d.path, &d.fingerprint))
+                != original.as_ref().map(|d| (&d.path, &d.fingerprint))
+            {
+                return Err("The document changed while saving. Try again.".into());
             }
-        }
-    };
-    let path = document::save_destination(&path, original.as_ref())?;
-    let encoding = {
-        let mut registry = state.document_registry();
-        registry.id_for(webview.label(), Some(&id), true)?;
-        let current = registry.get(Some(&id))?;
-        if current.as_ref().map(|d| (&d.path, &d.fingerprint))
-            != original.as_ref().map(|d| (&d.path, &d.fingerprint))
+            registry.reserve_write(&id, &path, true)?;
+            registry.encoding.get(&id).copied()
+        };
+        let reservation = DocumentWrite {
+            state: &state,
+            id: &id,
+        };
+        let saved =
+            document::save_to_destination(path, &content, original.as_ref(), force, encoding)
+                .map_err(CommandError::from)?;
+        let payload = Saved {
+            document_id: id.clone(),
+            line_ending: saved.line_ending,
+            path: saved.path.to_string_lossy().into(),
+            name: saved
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into(),
+        };
         {
-            return Err("The document changed while saving. Try again.".into());
+            let mut registry = state.document_registry();
+            registry.id_for(webview.label(), Some(&id), true)?;
+            registry.sessions.insert(id.clone(), Some(saved));
         }
-        registry.reserve_write(&id, &path, true)?;
-        registry.encoding.get(&id).copied()
-    };
-    let reservation = DocumentWrite {
-        state: state.inner(),
-        id: &id,
-    };
-    let saved = document::save_to_destination(path, &content, original.as_ref(), force, encoding)
-        .map_err(CommandError::from)?;
-    let payload = Saved {
-        document_id: id.clone(),
-        line_ending: saved.line_ending,
-        path: saved.path.to_string_lossy().into(),
-        name: saved
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
-    };
-    {
-        let mut registry = state.document_registry();
-        registry.id_for(webview.label(), Some(&id), true)?;
-        registry.sessions.insert(id.clone(), Some(saved));
-    }
-    drop(reservation);
-    Ok(Some(payload))
+        drop(reservation);
+        Ok(Some(payload))
+    })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 /// Release the destination after publishing the new baseline, including
@@ -1500,6 +1565,36 @@ async fn render_markdown(
 }
 
 #[derive(Serialize)]
+struct ResolvedDocumentImage {
+    src: Option<String>,
+}
+
+#[tauri::command]
+async fn resolve_document_image(
+    document_id: Option<String>,
+    destination: String,
+    remote_images: bool,
+    webview: tauri::Webview,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ResolvedDocumentImage, String> {
+    renderer::ensure_main(webview.label())?;
+    let path = state
+        .document_registry()
+        .get_for(webview.label(), document_id.as_deref())?
+        .map(|document| document.path);
+    let src = tauri::async_runtime::spawn_blocking(move || {
+        markdown::resolve_editor_image(
+            &destination,
+            path.as_deref().and_then(Path::parent),
+            remote_images,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(ResolvedDocumentImage { src })
+}
+
+#[derive(Serialize)]
 struct HighlightedCode {
     html: String,
 }
@@ -1508,22 +1603,26 @@ const MAX_HIGHLIGHT_CODE_BYTES: usize = 1024 * 1024;
 
 /// Highlight one fenced code block directly, without rendering Markdown, so a
 /// keystroke inside a fence does not cost a whole document render.
-#[tauri::command(async)]
-fn highlight_code(
+#[tauri::command]
+async fn highlight_code(
     code: String,
     language: Option<String>,
     webview: tauri::Webview,
 ) -> Result<HighlightedCode, String> {
-    renderer::ensure_main(webview.label())?;
-    if code.len() > MAX_HIGHLIGHT_CODE_BYTES {
-        return Err(format!(
-            "This code block is larger than the {} MiB highlighting limit.",
-            MAX_HIGHLIGHT_CODE_BYTES / (1024 * 1024)
-        ));
-    }
-    Ok(HighlightedCode {
-        html: markdown::highlight_code(&code, language.as_deref()),
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label())?;
+        if code.len() > MAX_HIGHLIGHT_CODE_BYTES {
+            return Err(format!(
+                "This code block is larger than the {} MiB highlighting limit.",
+                MAX_HIGHLIGHT_CODE_BYTES / (1024 * 1024)
+            ));
+        }
+        Ok(HighlightedCode {
+            html: markdown::highlight_code(&code, language.as_deref()),
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]
@@ -1532,21 +1631,25 @@ struct PreviewCheck {
     blocks: usize,
 }
 
-#[tauri::command(async)]
-fn preview_check(content: String, webview: tauri::Webview) -> Result<PreviewCheck, String> {
-    renderer::ensure_main(webview.label())?;
-    Ok(
-        match markdown::preview_check(&content, &markdown::DEFAULT_RENDER_LIMITS) {
-            Ok(blocks) => PreviewCheck {
-                limited: None,
-                blocks,
+#[tauri::command]
+async fn preview_check(content: String, webview: tauri::Webview) -> Result<PreviewCheck, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        renderer::ensure_main(webview.label())?;
+        Ok(
+            match markdown::preview_check(&content, &markdown::DEFAULT_RENDER_LIMITS) {
+                Ok(blocks) => PreviewCheck {
+                    limited: None,
+                    blocks,
+                },
+                Err(error) => PreviewCheck {
+                    limited: Some(error.kind.as_str().to_owned()),
+                    blocks: 0,
+                },
             },
-            Err(error) => PreviewCheck {
-                limited: Some(error.kind.as_str().to_owned()),
-                blocks: 0,
-            },
-        },
-    )
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Show the main window once the frontend says it is ready. Idempotent: later
@@ -1601,16 +1704,34 @@ fn set_touchpad_zoom(enabled: bool, webview: tauri::Webview) -> Result<(), Strin
     Ok(())
 }
 
-#[tauri::command(async)]
-fn document_changed(
+#[tauri::command]
+async fn document_changed(
     document_id: Option<String>,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<bool, String> {
     renderer::ensure_main(webview.label())?;
-    state
+    let window = webview.label().to_owned();
+    let Some((id, baseline)) = state
         .document_registry()
-        .changed_for(webview.label(), document_id.as_deref())
+        .change_probe(&window, document_id.as_deref())?
+    else {
+        return Ok(false);
+    };
+    let fingerprint = baseline.fingerprint.clone();
+    let path = baseline.path.clone();
+    let changed = tauri::async_runtime::spawn_blocking(move || document::changed(&baseline))
+        .await
+        .map_err(|error| error.to_string())?;
+    // A save, reload or close can complete while the disk check is running.
+    // Only report a change against the baseline that is still live.
+    let live = state
+        .document_registry()
+        .change_probe(&window, document_id.as_deref());
+    Ok(changed
+        && live.ok().flatten().is_some_and(|(live_id, document)| {
+            live_id == id && document.path == path && document.fingerprint == fingerprint
+        }))
 }
 
 #[tauri::command]
@@ -2074,7 +2195,7 @@ struct SearchHit {
     length: usize,
     fingerprint: String,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct SearchResults {
     results: Vec<SearchHit>,
     truncated: bool,
@@ -2106,32 +2227,56 @@ fn search_path_matches(path: &str, patterns: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 fn search_folder_filtered(
     path: &Path,
     query: &str,
     include: &str,
     exclude: &str,
 ) -> Result<SearchResults, String> {
-    use std::io::Read;
     let path = path.canonicalize().map_err(|e| e.to_string())?;
-    let (entries, truncated, skipped) = scan_folder(&path)?;
+    let scan = scan_folder(&path)?;
+    Ok(search_folder_entries(
+        &path,
+        &scan,
+        query,
+        include,
+        exclude,
+        &|| false,
+    ))
+}
+
+fn search_folder_entries(
+    path: &Path,
+    scan: &FolderScan,
+    query: &str,
+    include: &str,
+    exclude: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> SearchResults {
+    use std::{borrow::Cow, io::Read};
+    let (entries, truncated, skipped) = scan;
     let query = query.to_lowercase();
     let mut result = SearchResults {
         results: Vec::new(),
-        truncated: truncated || skipped > 0,
+        truncated: *truncated || *skipped > 0,
     };
     if query.is_empty() {
-        return Ok(result);
+        return result;
     }
     let mut budget = 16 * 1024 * 1024_u64;
-    for entry in entries.into_iter().filter(|entry| !entry.directory) {
+    let mut ascii_folded = String::new();
+    let filter_includes = include.split(',').any(|pattern| !pattern.trim().is_empty());
+    for entry in entries.iter().filter(|entry| !entry.directory) {
+        if cancelled() {
+            return SearchResults::default();
+        }
         let relative = Path::new(&entry.path)
             .strip_prefix(&path)
             .unwrap_or(Path::new(&entry.path))
             .to_string_lossy()
             .replace('\\', "/");
-        if (include.split(',').any(|pattern| !pattern.trim().is_empty())
-            && !search_path_matches(&relative, include))
+        if (filter_includes && !search_path_matches(&relative, include))
             || search_path_matches(&relative, exclude)
         {
             continue;
@@ -2165,16 +2310,40 @@ fn search_folder_filtered(
         }
         // Match the document loader's BOM/CRLF normalization and JavaScript's
         // UTF-16 offsets so clicking a line opens the right source location.
-        let content = content
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&content)
-            .replace("\r\n", "\n");
+        let without_bom = content.strip_prefix('\u{feff}').unwrap_or(&content);
+        let content = if without_bom.contains("\r\n") {
+            Cow::Owned(without_bom.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(without_bom)
+        };
         let mut offset = 0;
         let mut fingerprint = None;
         for (index, raw) in content.split_inclusive('\n').enumerate() {
+            if index % 128 == 0 && cancelled() {
+                return SearchResults::default();
+            }
             let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let folded = line.to_lowercase();
-            if let Some(found) = folded.find(&query) {
+            let ascii = line.is_ascii();
+            let found = if ascii {
+                if line.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                    ascii_folded.clear();
+                    ascii_folded.extend(
+                        line.bytes()
+                            .map(|byte| char::from(byte.to_ascii_lowercase())),
+                    );
+                    ascii_folded.find(&query)
+                } else {
+                    line.find(&query)
+                }
+            } else {
+                line.to_lowercase().find(&query)
+            };
+            let utf16_length = if ascii {
+                line.len()
+            } else {
+                line.encode_utf16().count()
+            };
+            if let Some(found) = found {
                 if result.results.len() >= 100 {
                     result.truncated = true;
                     break;
@@ -2182,13 +2351,17 @@ fn search_folder_filtered(
                 // Lowercase expansion (e.g. İ -> i + combining dot) changes
                 // folded lengths. Map back before slicing the original line.
                 let mut folded_bytes = 0;
-                let original_index = line
-                    .chars()
-                    .position(|character| {
-                        folded_bytes += character.to_lowercase().map(char::len_utf8).sum::<usize>();
-                        folded_bytes > found
-                    })
-                    .unwrap_or(0);
+                let original_index = if ascii {
+                    found
+                } else {
+                    line.chars()
+                        .position(|character| {
+                            folded_bytes +=
+                                character.to_lowercase().map(char::len_utf8).sum::<usize>();
+                            folded_bytes > found
+                        })
+                        .unwrap_or(0)
+                };
                 let start = original_index.saturating_sub(40);
                 let snippet = line.chars().skip(start).take(180).collect();
                 result.results.push(SearchHit {
@@ -2197,16 +2370,16 @@ fn search_folder_filtered(
                     snippet,
                     line: index + 1,
                     offset,
-                    length: line.encode_utf16().count(),
+                    length: utf16_length,
                     fingerprint: fingerprint
                         .get_or_insert_with(|| document::fingerprint(content.as_bytes()))
                         .clone(),
                 });
             }
-            offset += raw.encode_utf16().count();
+            offset += utf16_length + usize::from(raw.len() != line.len());
         }
     }
-    Ok(result)
+    result
 }
 
 #[tauri::command(async)]
@@ -2221,19 +2394,64 @@ async fn search_folder(
     if query.len() > 1024 {
         return Err("Use a shorter search query.".into());
     }
+    let window = webview.label().to_owned();
+    let (counter, epoch) = {
+        let mut searches = state.folder_searches.lock_or_recover();
+        let entry = searches.entry(window.clone()).or_default();
+        (
+            Arc::clone(&entry.epoch),
+            entry.epoch.fetch_add(1, Ordering::Relaxed) + 1,
+        )
+    };
+    if query.trim().is_empty() {
+        return Ok(SearchResults::default());
+    }
     let path = state
         .window_folders
         .lock_or_recover()
-        .get(webview.label())
+        .get(&window)
         .map(|(path, _)| path.clone())
         .ok_or("Open a folder to search files.")?;
+    let cached = state
+        .folder_searches
+        .lock_or_recover()
+        .get(&window)
+        .and_then(|entry| entry.scan.as_ref())
+        .filter(|(root, time, _)| root == &path && time.elapsed() < Duration::from_secs(2))
+        .map(|(_, _, scan)| Arc::clone(scan));
+    let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        search_folder_filtered(
+        let cancelled = || counter.load(Ordering::Relaxed) != epoch;
+        if cancelled() {
+            return Ok(SearchResults::default());
+        }
+        let scan = match cached {
+            Some(scan) => scan,
+            None => {
+                let scan = Arc::new(scan_folder_while(
+                    &path,
+                    EnumerationLimits::default(),
+                    &cancelled,
+                )?);
+                if cancelled() {
+                    return Ok(SearchResults::default());
+                }
+                if let Some(entry) = state.folder_searches.lock_or_recover().get_mut(&window) {
+                    if !cancelled() {
+                        entry.scan = Some((path.clone(), Instant::now(), Arc::clone(&scan)));
+                    }
+                }
+                scan
+            }
+        };
+        Ok(search_folder_entries(
             &path,
+            &scan,
             &query,
             include.as_deref().unwrap_or(""),
             exclude.as_deref().unwrap_or(""),
-        )
+            &cancelled,
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2281,15 +2499,14 @@ fn resolve_document_link(
 }
 
 fn has_uri_scheme(link: &str) -> bool {
-    let first_segment = link
-        .split(['/', '\\', '?', '#'])
-        .next()
-        .unwrap_or_default();
+    let first_segment = link.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let Some((prefix, _)) = first_segment.split_once(':') else {
         return false;
     };
     let mut bytes = prefix.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_alphabetic())
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
@@ -2753,8 +2970,8 @@ fn mermaid_renderer_ready(
     }
 }
 
-#[tauri::command(async)]
-fn mermaid_render_result(
+#[tauri::command]
+async fn mermaid_render_result(
     id: String,
     result: RenderResult,
     webview: tauri::Webview,
@@ -2762,11 +2979,15 @@ fn mermaid_render_result(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_renderer(webview.label())?;
-    let outcome = state
+    state
         .renderer
         .lock_or_recover()
-        .accept(&id, result)
+        .take_dispatched(&id)
         .map_err(|error| error.to_string())?;
+    let outcome =
+        tauri::async_runtime::spawn_blocking(move || renderer::validate_dispatched(id, result))
+            .await
+            .map_err(|error| error.to_string())?;
     match outcome {
         AcceptOutcome::Accepted(event) => emit_render_result(&app, event),
         AcceptOutcome::Rejected { id, failure } => emit_render_result(
@@ -3186,7 +3407,10 @@ fn queue_paths(app: &tauri::AppHandle, paths: Vec<String>) {
         return;
     };
     if label == "main" {
-        state.pending.lock_or_recover().extend(paths.iter().cloned());
+        state
+            .pending
+            .lock_or_recover()
+            .extend(paths.iter().cloned());
     } else {
         state
             .window_pending
@@ -3482,6 +3706,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         .setup(|app| {
+            std::thread::spawn(markdown::warm_highlighter);
             #[cfg(target_os = "macos")]
             {
                 // A menu setup error must not abort startup. If installing the
@@ -3659,6 +3884,7 @@ fn main() {
             save_pasted_image,
             import_document_image,
             render_markdown,
+            resolve_document_image,
             highlight_code,
             preview_check,
             ready,

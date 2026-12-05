@@ -1,8 +1,8 @@
 'use strict';
 // Shell affordances stay outside the editor's source ledger and copied content.
-function fuzzyFileScore(query, value) {
+function fuzzyFileScore(query, text) {
   if (!query) return 0;
-  const text=value.toLocaleLowerCase(); let cursor=0, score=0, previous=-2;
+  let cursor=0, score=0, previous=-2;
   for(const character of query) {
     const at=text.indexOf(character,cursor); if(at<0)return -1;
     score+=at===previous+1?8:1; if(at===0||/[\s/\\._-]/.test(text[at-1]))score+=5;
@@ -293,11 +293,15 @@ function parseFolderSearch(input) {
   });
   return {query:hasFilters?text.trim():text,include:include.join(','),exclude:exclude.join(',')};
 }
-function folderPathAllowed(path, folder, options=parseFolderSearch($('folder-search-input').value)) {
-  const relative=path.slice(folder.length).replace(/^[/\\]/,'').replaceAll('\\','/');
-  const match=pattern=>{const escaped=pattern.replace(/[.+?^${}()|[\]\\]/g,'\\$&').replaceAll('*','.*');return new RegExp(escaped,'i').test(relative);};
-  const includes=options.include.split(',').map(s=>s.trim()).filter(Boolean),excludes=options.exclude.split(',').map(s=>s.trim()).filter(Boolean);
-  return (!includes.length||includes.some(match))&&!excludes.some(match);
+function folderPathFilter(folder, options) {
+  const patterns = text => text.split(',').map(pattern => pattern.trim()).filter(Boolean).map(pattern =>
+    new RegExp(pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*'), 'i'));
+  const includes = patterns(options.include), excludes = patterns(options.exclude);
+  return path => {
+    const relative = path.slice(folder.length).replace(/^[/\\]/, '').replaceAll('\\', '/');
+    return (!includes.length || includes.some(pattern => pattern.test(relative))) &&
+      !excludes.some(pattern => pattern.test(relative));
+  };
 }
 
 initializeSearchOptions();

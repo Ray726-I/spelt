@@ -452,6 +452,7 @@ const preferenceRanges = {
   'preference-spacing': { key: 'paragraphSpacing', fallback: 1.15, min: .4, max: 2.4, read: value => `${Math.round(value * 100) / 100}em` }
 };
 let preferenceFrame = 0, preferenceThemeFrame = 0;
+const pendingPreferenceRanges = new Map();
 
 function preferenceNumber(key, fallback, min, max) {
   const stored = preferences.get(key, null), value = Number(stored);
@@ -481,11 +482,24 @@ function setCodeWrapEnabled(on) {
   if (!on) clearWrappedSourceProbe();
   scheduleSourceFindLayout();
 }
-function scheduleDocumentPreferences() {
-  if (!preferenceFrame) preferenceFrame = requestAnimationFrame(applyDocumentPreferences);
+function applyPreferenceRange(id, value) {
+  if (id === 'preference-font-size') setTextSize(value, { persist: false, anchor: false, announce: false });
+  else if (id === 'preference-line-height') root.style.setProperty('--document-line-height', value);
+  else if (id === 'preference-spacing') root.style.setProperty('--document-paragraph-spacing', `${value}em`);
+  else if (id === 'preference-width') root.style.setProperty('--preferred-reading-width', `${value}px`);
+}
+function schedulePreferenceRange(id, value) {
+  pendingPreferenceRanges.set(id, value);
+  if (preferenceFrame) return;
+  preferenceFrame = requestAnimationFrame(() => {
+    preferenceFrame = 0;
+    for (const [id, value] of pendingPreferenceRanges) applyPreferenceRange(id, value);
+    pendingPreferenceRanges.clear();
+  });
 }
 function applyDocumentPreferences() {
   if (preferenceFrame) { cancelAnimationFrame(preferenceFrame); preferenceFrame = 0; }
+  pendingPreferenceRanges.clear();
   $('preference-auto-save').checked = preferences.get('autoSaveFiles', false) === true;
   $('preference-restore-session').checked = preferences.get('restoreSession', true) !== false;
   $('preference-open-edit').checked = preferences.get('openInEditMode', true) !== false;
@@ -613,17 +627,15 @@ function initializePreferencesPanel() {
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
     input.addEventListener('input', () => {
-      const value = Number(input.value);
       paintPreferenceRange(id);
-      preferences.set(spec.key, value);
-      // Font size owns the document-wide text-size variable and skips the
-      // restyle frame; it must not also queue a second document-wide pass.
-      if (id === 'preference-font-size') setTextSize(value, { persist: false, anchor: false, announce: false });
-      else scheduleDocumentPreferences();
+      schedulePreferenceRange(id, Number(input.value));
     });
     input.addEventListener('change', () => {
-      if (id === 'preference-font-size') { preferences.set('fontSize', fontSize); status(`Document text: ${fontSize} px`); }
-      applyDocumentPreferences();
+      const value = Number(input.value);
+      pendingPreferenceRanges.delete(id);
+      applyPreferenceRange(id, value);
+      preferences.set(spec.key, value);
+      if (id === 'preference-font-size') status(`Document text: ${fontSize} px`);
     });
   }
   $('preference-auto-save').onchange = event => { preferences.set('autoSaveFiles', event.target.checked); for (const doc of documents.values()) scheduleAutomaticSave(doc); };

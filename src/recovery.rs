@@ -176,7 +176,7 @@ impl Store {
             })
             .ok_or("No valid recovery generation".into())
     }
-    pub fn list(&mut self) -> Result<Vec<Record>, String> {
+    pub fn list(&self) -> Result<Vec<Record>, String> {
         self.initialize()?;
         let mut ids = std::collections::BTreeSet::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
@@ -311,13 +311,33 @@ impl Store {
         if original.exists() && self.generation(id, kind).is_err() {
             let size = fs::metadata(&original).map_err(|e| e.to_string())?.len();
             self.check_budget(size)?;
+            static QUARANTINE_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
             let nonce = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let quarantine = self.root.join(format!("{id}.damaged-{kind}-{nonce}"));
-            fs::hard_link(&original, &quarantine)
-                .map_err(|e| format!("Could not preserve damaged recovery data: {e}"))?;
+            let mut linked = false;
+            for _ in 0..16 {
+                let seq = QUARANTINE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let quarantine = self
+                    .root
+                    .join(format!("{id}.damaged-{kind}-{nonce}-{seq}"));
+                match fs::hard_link(&original, &quarantine) {
+                    Ok(()) => {
+                        linked = true;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(format!("Could not preserve damaged recovery data: {e}")),
+                }
+            }
+            if !linked {
+                return Err(
+                    "Could not preserve damaged recovery data: quarantine filename collision"
+                        .into(),
+                );
+            }
             #[cfg(unix)]
             fs::File::open(&self.root)
                 .and_then(|file| file.sync_all())
@@ -363,6 +383,21 @@ impl Store {
                     Ok(()) => (),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                     Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        if floor.retired {
+            let damaged_prefix = format!("{id}.damaged-");
+            if let Ok(entries) = fs::read_dir(&self.root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(&damaged_prefix) {
+                        match fs::remove_file(entry.path()) {
+                            Ok(()) => (),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
                 }
             }
         }
@@ -447,6 +482,34 @@ mod tests {
         assert!(store.write(record(2)).unwrap_err().contains("budget"));
         assert_eq!(store.restore("doc-1").unwrap().content, "draft 1");
     }
+    #[test]
+    fn discard_clears_quarantined_damaged_files_and_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::new(dir.path().into());
+        store.write(record(1)).unwrap();
+        std::fs::write(dir.path().join("doc-1.current"), "corrupt-1").unwrap();
+        store.write(record(2)).unwrap();
+        std::fs::write(dir.path().join("doc-1.current"), "corrupt-2").unwrap();
+        store.write(record(3)).unwrap();
+        let quarantined: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".damaged-"))
+            .collect();
+        assert_eq!(quarantined.len(), 2);
+        assert_eq!(store.warnings().unwrap().len(), 1);
+
+        store.discard("doc-1").unwrap();
+        assert!(store.warnings().unwrap().is_empty());
+        let remaining_damaged: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".damaged-"))
+            .collect();
+        assert!(remaining_damaged.is_empty());
+        assert!(store.write(record(4)).is_err());
+    }
+
     #[test]
     fn damaged_records_are_exposed_without_content() {
         let dir = tempfile::tempdir().unwrap();

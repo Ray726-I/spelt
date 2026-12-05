@@ -31,6 +31,8 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use workspace::MutexExt;
+
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mdtxt"];
 const DEFAULT_INSPECTED_LIMIT: usize = 10_000;
 const DEFAULT_OUTPUT_LIMIT: usize = 5_000;
@@ -48,12 +50,10 @@ enum RendererRecycle {
 struct AppState {
     documents: Mutex<workspace::Registry>,
     recovery: Mutex<Option<recovery::Store>>,
-    folder: Mutex<Option<PathBuf>>,
     window_folders:
         Mutex<std::collections::HashMap<String, (PathBuf, Arc<file_operations::Scope>)>>,
     window_pending: Mutex<std::collections::HashMap<String, Vec<String>>>,
     window_transfers: Mutex<std::collections::HashMap<String, WindowTransfer>>,
-    folder_scope: Mutex<Option<Arc<file_operations::Scope>>>,
     pending: Mutex<Vec<String>>,
     picker_active: Mutex<bool>,
     renderer: Mutex<Transport>,
@@ -227,7 +227,7 @@ struct WindowCreationGuard {
 
 impl WindowCreationGuard {
     fn begin(state: &Arc<AppState>) -> Result<Self, String> {
-        let mut quit = state.quit.lock().unwrap();
+        let mut quit = state.quit.lock_or_recover();
         if !quit.begin_window_creation() {
             return Err("Finish quitting before creating another window.".into());
         }
@@ -240,21 +240,21 @@ impl WindowCreationGuard {
 
 impl Drop for WindowCreationGuard {
     fn drop(&mut self) {
-        self.state.quit.lock().unwrap().finish_window_creation();
+        self.state.quit.lock_or_recover().finish_window_creation();
     }
 }
 
 fn register_created_window(state: &AppState, label: &str) {
-    let _quit = state.quit.lock().unwrap();
+    let _quit = state.quit.lock_or_recover();
     workspace::register_window(label);
 }
 fn cleanup_workspace(state: &AppState, label: &str) {
     workspace::unregister_window(label);
-    state.window_folders.lock().unwrap().remove(label);
-    state.window_pending.lock().unwrap().remove(label);
-    state.window_shown.lock().unwrap().remove(label);
-    state.window_ready.lock().unwrap().remove(label);
-    let mut transfers = state.window_transfers.lock().unwrap();
+    state.window_folders.lock_or_recover().remove(label);
+    state.window_pending.lock_or_recover().remove(label);
+    state.window_shown.lock_or_recover().remove(label);
+    state.window_ready.lock_or_recover().remove(label);
+    let mut transfers = state.window_transfers.lock_or_recover();
     let mut registry = state.document_registry();
     transfers.retain(|destination, transfer| {
         if destination == label || transfer.source == label {
@@ -311,7 +311,7 @@ fn new_window(
         state
             .document_registry()
             .begin_transfer(webview.label(), &label, id, &token)?;
-        state.window_transfers.lock().unwrap().insert(
+        state.window_transfers.lock_or_recover().insert(
             label.clone(),
             WindowTransfer {
                 token,
@@ -366,8 +366,7 @@ fn new_window(
             let state = fallback.state::<Arc<AppState>>();
             if state
                 .window_shown
-                .lock()
-                .unwrap()
+                .lock_or_recover()
                 .insert(fallback_label.clone())
             {
                 if let Some(window) = fallback.get_webview_window(&fallback_label) {
@@ -380,7 +379,7 @@ fn new_window(
         if receiver.recv_timeout(Duration::from_secs(30)).is_err() {
             // Hold the transfer map while deciding rollback, so an acknowledgement
             // and timeout cannot both commit opposite ownership outcomes.
-            let mut transfers = state.window_transfers.lock().unwrap();
+            let mut transfers = state.window_transfers.lock_or_recover();
             if let Some(transfer) = transfers.remove(&label) {
                 state
                     .document_registry()
@@ -414,7 +413,7 @@ fn finish_window_transfer(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let mut transfers = state.window_transfers.lock().unwrap();
+    let mut transfers = state.window_transfers.lock_or_recover();
     let transfer = transfers
         .get(webview.label())
         .ok_or("No pending window transfer")?;
@@ -674,20 +673,18 @@ fn bootstrap(
     renderer::ensure_main(webview.label())?;
     Ok(Bootstrap {
         paths: if webview.label() == "main" {
-            std::mem::take(&mut *state.pending.lock().unwrap())
+            std::mem::take(&mut *state.pending.lock_or_recover())
         } else {
             state
                 .window_pending
-                .lock()
-                .unwrap()
+                .lock_or_recover()
                 .remove(webview.label())
                 .unwrap_or_default()
         },
         window_label: webview.label().into(),
         pending_transfer: state
             .window_transfers
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .get_mut(webview.label())
             .and_then(|transfer| {
                 transfer
@@ -736,7 +733,7 @@ fn open_document(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Document, String> {
     renderer::ensure_main(webview.label())?;
-    if *state.picker_active.lock().unwrap() {
+    if *state.picker_active.lock_or_recover() {
         return Err("Finish choosing a file or folder first.".into());
     }
     let reuse = reuse_existing.unwrap_or(true);
@@ -780,7 +777,7 @@ fn open_folder(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<FolderListing, String> {
     renderer::ensure_main(webview.label())?;
-    if *state.picker_active.lock().unwrap() {
+    if *state.picker_active.lock_or_recover() {
         return Err("Finish choosing a file or folder first.".into());
     }
     let path = Path::new(&path)
@@ -790,11 +787,7 @@ fn open_folder(
         return Err("Choose a folder to open.".into());
     }
     let (entries, truncated, skipped) = scan_folder(&path)?;
-    if webview.label() == "main" {
-        *state.folder_scope.lock().unwrap() = Some(Arc::new(file_operations::Scope::new(&path)?));
-        *state.folder.lock().unwrap() = Some(path.clone());
-    }
-    state.window_folders.lock().unwrap().insert(
+    state.window_folders.lock_or_recover().insert(
         webview.label().into(),
         (path.clone(), Arc::new(file_operations::Scope::new(&path)?)),
     );
@@ -836,8 +829,7 @@ fn file_operation(
     renderer::ensure_main(webview.label())?;
     let folder = state
         .window_folders
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .get(webview.label())
         .map(|(_, scope)| scope.clone())
         .ok_or("Open a workspace folder first.")?;
@@ -1041,7 +1033,7 @@ fn recovery_store<'a>(
     state: &'a AppState,
     app: &tauri::AppHandle,
 ) -> Result<std::sync::MutexGuard<'a, Option<recovery::Store>>, String> {
-    let mut store = state.recovery.lock().unwrap();
+    let mut store = state.recovery.lock_or_recover();
     if store.is_none() {
         let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let current = recovery::Store::new(app_data.join("recovery-v1"));
@@ -1570,16 +1562,14 @@ fn ready(
     // exist yet.
     state
         .window_ready
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .insert(window.label().into());
     let first = if window.label() == "main" {
         !state.shown.swap(true, Ordering::SeqCst)
     } else {
         state
             .window_shown
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .insert(window.label().into())
     };
     if first {
@@ -1640,10 +1630,9 @@ fn set_title(
 }
 
 #[tauri::command]
-fn request_quit(webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
+fn request_quit(webview: tauri::Webview, app: tauri::AppHandle) -> Result<bool, String> {
     renderer::ensure_main(webview.label())?;
-    let _ = begin_guarded_quit(&app);
-    Ok(())
+    Ok(begin_guarded_quit(&app))
 }
 
 #[tauri::command]
@@ -1655,8 +1644,7 @@ fn quit_window_cancel(
     renderer::ensure_main(webview.label())?;
     app.state::<Arc<AppState>>()
         .quit
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .cancel_window(token, webview.label());
     Ok(())
 }
@@ -1673,8 +1661,7 @@ fn close_window(
     renderer::ensure_main(webview.label())?;
     if state
         .window_transfers
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .values()
         .any(|transfer| transfer.source == webview.label())
     {
@@ -1696,7 +1683,7 @@ fn close_window(
         }
     }
     let admission = {
-        let mut quit = state.quit.lock().unwrap();
+        let mut quit = state.quit.lock_or_recover();
         if quit.is_current(webview.label()) {
             match quit_token {
                 Some(token) if quit.admit_close(token, webview.label()) => Ok(()),
@@ -1716,33 +1703,28 @@ fn close_window(
     if let Some(items) = discard_recovery {
         state
             .window_recovery_cleanup
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .insert(webview.label().into(), items);
     }
     // Keep document ownership usable if the platform rejects destruction.
     state
         .quit
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .normal_close_approved(webview.label());
     if let Err(error) = window.destroy() {
         state
             .window_recovery_cleanup
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .remove(webview.label());
         state.document_registry().end_close(webview.label());
         state
             .quit
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .normal_close_cancelled(webview.label());
         if let Some(token) = quit_token {
             state
                 .quit
-                .lock()
-                .unwrap()
+                .lock_or_recover()
                 .close_failed(token, webview.label());
         }
         return Err(error.to_string());
@@ -1775,8 +1757,7 @@ fn reveal_path(
     renderer::ensure_main(webview.label())?;
     let scope = state
         .window_folders
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .get(webview.label())
         .map(|(_, scope)| scope.clone())
         .ok_or("Open a workspace folder first.")?;
@@ -1978,6 +1959,8 @@ async fn export_html(
         return Ok(None);
     };
     let path = file.into_path().map_err(|error| error.to_string())?;
+    let path =
+        document::save_destination(&path, None).map_err(|error| error.message().to_string())?;
     check_export_destination(&state.document_registry(), &id, &path)?;
     let base = original
         .as_ref()
@@ -1999,24 +1982,54 @@ async fn export_html(
     .await
     .map_err(|error| error.to_string())??;
     // Rendering can take long enough for another window to open, save, or
-    // rename onto this destination. Revalidate and keep the registry lock
-    // through the atomic persist so the check cannot race the commit.
-    let registry = state.document_registry();
-    registry.id_for(webview.label(), Some(&id), true)?;
-    // The image base and destination checks were derived from this path. If
-    // the document was saved elsewhere or renamed while rendering, require a
-    // fresh export instead of writing a mixed snapshot.
-    if registry
-        .get(Some(&id))?
-        .as_ref()
-        .map(|document| document.path.clone())
-        != original.as_ref().map(|document| document.path.clone())
+    // rename onto this destination. Revalidate and reserve the destination,
+    // then release the registry lock before performing disk I/O so other
+    // windows are not stalled.
     {
-        return Err("The document changed while exporting. Try again.".into());
+        let mut registry = state.document_registry();
+        registry.id_for(webview.label(), Some(&id), true)?;
+        // The image base and destination checks were derived from this path. If
+        // the document was saved elsewhere or renamed while rendering, require a
+        // fresh export instead of writing a mixed snapshot.
+        if registry
+            .get(Some(&id))?
+            .as_ref()
+            .map(|document| document.path.clone())
+            != original.as_ref().map(|document| document.path.clone())
+        {
+            return Err("The document changed while exporting. Try again.".into());
+        }
+        check_export_destination(&registry, &id, &path)?;
+        registry.reserve_write(&id, &path, false)?;
     }
-    check_export_destination(&registry, &id, &path)?;
+    let _reservation = DocumentWrite {
+        state: state.inner(),
+        id: &id,
+    };
+    let export_path = path.clone();
+    tauri::async_runtime::spawn_blocking(move || write_exported_html(&export_path, &output))
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(Some(path.to_string_lossy().into()))
+}
+
+fn write_exported_html(path: &Path, output: &str) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid export path")?;
-    let existing = fs::metadata(&path).ok();
+    let existing = match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(
+                    "Refusing to export through a symbolic link. Choose a regular file.".into(),
+                );
+            }
+            if !metadata.is_file() {
+                return Err("Please export to a regular file.".into());
+            }
+            Some(metadata)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Could not inspect the export path: {error}")),
+    };
     let builder = tempfile::Builder::new();
     #[cfg(unix)]
     let mut builder = builder;
@@ -2043,12 +2056,12 @@ async fn export_html(
             .sync_all()
             .map_err(|error| error.to_string())?;
     }
-    temp.persist(&path)
+    temp.persist(path)
         .map_err(|error| format!("Could not save exported HTML: {}", error.error))?;
     if let Ok(directory) = fs::File::open(parent) {
         let _ = directory.sync_all();
     }
-    Ok(Some(path.to_string_lossy().into()))
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -2210,8 +2223,7 @@ async fn search_folder(
     }
     let path = state
         .window_folders
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .get(webview.label())
         .map(|(path, _)| path.clone())
         .ok_or("Open a folder to search files.")?;
@@ -2227,18 +2239,25 @@ async fn search_folder(
     .map_err(|error| error.to_string())?
 }
 
+fn validate_external_link(url: &str) -> Result<String, String> {
+    if url.chars().any(char::is_control) {
+        return Err("Only web and email links can open externally.".into());
+    }
+    let parsed = tauri::Url::parse(url)
+        .map_err(|_| "Only web and email links can open externally.".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" if parsed.host().is_some() => Ok(parsed.into()),
+        "mailto" if !parsed.path().trim().is_empty() => Ok(parsed.into()),
+        _ => Err("Only web and email links can open externally.".into()),
+    }
+}
+
 #[tauri::command]
 fn open_link(url: String, webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let scheme = url.to_ascii_lowercase();
-    if !(scheme.starts_with("https://")
-        || scheme.starts_with("http://")
-        || scheme.starts_with("mailto:"))
-    {
-        return Err("Only web and email links can open externally.".into());
-    }
+    let validated = validate_external_link(&url)?;
     app.opener()
-        .open_url(url, None::<&str>)
+        .open_url(validated, None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -2261,13 +2280,31 @@ fn resolve_document_link(
     Ok(path.to_string_lossy().into())
 }
 
+fn has_uri_scheme(link: &str) -> bool {
+    let first_segment = link
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let Some((prefix, _)) = first_segment.split_once(':') else {
+        return false;
+    };
+    let mut bytes = prefix.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
 fn resolve_link_path(base: &Path, link: &str) -> Result<PathBuf, String> {
-    if link.contains(':') || Path::new(link).is_absolute() {
+    if has_uri_scheme(link) || Path::new(link).is_absolute() {
         return Err("Unsupported file link.".into());
     }
-    let decoded = percent_encoding::percent_decode_str(link.split('#').next().unwrap_or(""))
+    let without_fragment = link.split('#').next().unwrap_or("");
+    let path_part = without_fragment.split('?').next().unwrap_or("");
+    let decoded = percent_encoding::percent_decode_str(path_part)
         .decode_utf8()
         .map_err(|e| e.to_string())?;
+    if decoded.is_empty() || Path::new(decoded.as_ref()).is_absolute() {
+        return Err("Unsupported file link.".into());
+    }
     let base = base.canonicalize().map_err(|e| e.to_string())?;
     let path = base
         .join(decoded.as_ref())
@@ -2295,14 +2332,12 @@ struct PickerGuard<'a> {
 
 impl Drop for PickerGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.active.lock() {
-            *active = false;
-        }
+        *self.active.lock_or_recover() = false;
     }
 }
 
 fn begin_picker(state: &AppState) -> Result<PickerGuard<'_>, String> {
-    let mut active = state.picker_active.lock().unwrap();
+    let mut active = state.picker_active.lock_or_recover();
     if *active {
         return Err("A file picker is already open.".into());
     }
@@ -2372,20 +2407,20 @@ async fn pick_open_target(
 }
 
 fn ensure_renderer_window(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
-    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
+    if *state.renderer_recycling.lock_or_recover() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     if app.get_webview_window(renderer::RENDERER_LABEL).is_some() {
         return Ok(());
     }
-    let _guard = state.renderer_creation.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
+    let _guard = state.renderer_creation.lock_or_recover();
+    if *state.renderer_recycling.lock_or_recover() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     if app.get_webview_window(renderer::RENDERER_LABEL).is_some() {
         return Ok(());
     }
-    state.renderer.lock().unwrap().reset_ready();
+    state.renderer.lock_or_recover().reset_ready();
     renderer::build_window(app)
         .map_err(|error| format!("Could not start the diagram renderer: {error}"))?;
     Ok(())
@@ -2395,39 +2430,38 @@ fn ensure_renderer_window(app: &tauri::AppHandle, state: &AppState) -> Result<()
 /// never observe a non-recycling renderer, pause, and then record pending work
 /// after finish_recycle has already decided there was none.
 fn begin_renderer_recycle(state: &AppState) -> bool {
-    let _handoff = state.renderer_handoff.lock().unwrap();
-    let mut recycling = state.renderer_recycling.lock().unwrap();
+    let _handoff = state.renderer_handoff.lock_or_recover();
+    let mut recycling = state.renderer_recycling.lock_or_recover();
     if *recycling == RendererRecycle::Destroying {
         return false;
     }
     *recycling = RendererRecycle::Destroying;
-    state.renderer.lock().unwrap().reset_ready();
+    state.renderer.lock_or_recover().reset_ready();
     true
 }
 
 fn finish_renderer_recycle_locked(state: &AppState) -> bool {
-    let _handoff = state.renderer_handoff.lock().unwrap();
-    *state.renderer_recycling.lock().unwrap() = RendererRecycle::Idle;
-    !state.renderer.lock().unwrap().is_empty()
+    let _handoff = state.renderer_handoff.lock_or_recover();
+    *state.renderer_recycling.lock_or_recover() = RendererRecycle::Idle;
+    !state.renderer.lock_or_recover().is_empty()
 }
 
 fn fail_renderer_recycle(state: &AppState) -> Vec<String> {
-    let _handoff = state.renderer_handoff.lock().unwrap();
-    let survivors = state.renderer.lock().unwrap().take_all_pending();
-    *state.renderer_recycling.lock().unwrap() = RendererRecycle::Retry;
+    let _handoff = state.renderer_handoff.lock_or_recover();
+    let survivors = state.renderer.lock_or_recover().take_all_pending();
+    *state.renderer_recycling.lock_or_recover() = RendererRecycle::Retry;
     survivors
 }
 
 #[cfg(test)]
 fn submit_renderer_request(state: &AppState, request: RenderRequest) -> Result<bool, String> {
-    let _handoff = state.renderer_handoff.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
+    let _handoff = state.renderer_handoff.lock_or_recover();
+    if *state.renderer_recycling.lock_or_recover() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     state
         .renderer
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .submit(request)
         .map_err(|error| error.to_string())
 }
@@ -2437,26 +2471,24 @@ fn submit_window_renderer_request(
     window: &str,
     mut request: RenderRequest,
 ) -> Result<(RenderRequest, bool), String> {
-    let _handoff = state.renderer_handoff.lock().unwrap();
-    if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
+    let _handoff = state.renderer_handoff.lock_or_recover();
+    if *state.renderer_recycling.lock_or_recover() != RendererRecycle::Idle {
         return Err("The diagram renderer is restarting. Try again.".into());
     }
     let native = state
         .render_routes
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .record(window, &request.id)?;
     request.id = native.clone();
     let result = state
         .renderer
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .submit(request.clone())
         .map_err(|error| error.to_string());
     match result {
         Ok(dispatch) => Ok((request, dispatch)),
         Err(error) => {
-            state.render_routes.lock().unwrap().remove(&native);
+            state.render_routes.lock_or_recover().remove(&native);
             Err(error)
         }
     }
@@ -2464,9 +2496,9 @@ fn submit_window_renderer_request(
 fn cancel_window_renders(app: &tauri::AppHandle, state: &AppState, window: &str) {
     let mut recycle = false;
     let ids = {
-        let _handoff = state.renderer_handoff.lock().unwrap();
-        let ids = state.render_routes.lock().unwrap().take_window(window);
-        let mut transport = state.renderer.lock().unwrap();
+        let _handoff = state.renderer_handoff.lock_or_recover();
+        let ids = state.render_routes.lock_or_recover().take_window(window);
+        let mut transport = state.renderer.lock_or_recover();
         for id in &ids {
             recycle |= transport.cancel(id).ok().flatten().unwrap_or(false);
         }
@@ -2495,7 +2527,7 @@ fn finish_dispatched_missing_window(
     match ensure() {
         Ok(()) => Ok(()),
         Err(error) => {
-            let _ = state.renderer.lock().unwrap().cancel(request_id);
+            let _ = state.renderer.lock_or_recover().cancel(request_id);
             Err(error)
         }
     }
@@ -2506,7 +2538,7 @@ fn finish_dispatched_missing_window(
 /// rebuild. New requests fail explicitly while recycling instead of attaching
 /// to a doomed window and waiting forever.
 fn recycle_renderer(app: &tauri::AppHandle, state: &AppState) {
-    let _creation = state.renderer_creation.lock().unwrap();
+    let _creation = state.renderer_creation.lock_or_recover();
     if !begin_renderer_recycle(state) {
         return;
     }
@@ -2555,7 +2587,7 @@ fn finish_recycle(app: tauri::AppHandle) {
         return;
     }
     if let Err(error) = ensure_renderer_window(&app, state.inner()) {
-        let survivors = state.renderer.lock().unwrap().take_all_pending();
+        let survivors = state.renderer.lock_or_recover().take_all_pending();
         for id in survivors {
             emit_render_failure(
                 &app,
@@ -2569,7 +2601,7 @@ fn finish_recycle(app: tauri::AppHandle) {
 
 fn emit_render_result(app: &tauri::AppHandle, mut event: renderer::RenderResultEvent) {
     let state = app.state::<Arc<AppState>>();
-    let route = state.render_routes.lock().unwrap().remove(&event.id);
+    let route = state.render_routes.lock_or_recover().remove(&event.id);
     if let Some((owner, client_id)) = route {
         event.id = client_id;
         let _ = app.emit_to(&owner, "mermaid-render-result", event);
@@ -2600,7 +2632,7 @@ async fn mermaid_render_request(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    let expired = state.renderer.lock().unwrap().prune(Instant::now());
+    let expired = state.renderer.lock_or_recover().prune(Instant::now());
     let had_expired = !expired.is_empty();
     for id in expired {
         emit_render_failure(
@@ -2610,7 +2642,7 @@ async fn mermaid_render_request(
             "The diagram renderer did not answer in time.",
         );
     }
-    let retry = *state.renderer_recycling.lock().unwrap() == RendererRecycle::Retry;
+    let retry = *state.renderer_recycling.lock_or_recover() == RendererRecycle::Retry;
     if had_expired || retry {
         recycle_renderer(&app, state.inner());
     }
@@ -2621,7 +2653,7 @@ async fn mermaid_render_request(
             if let Err(error) = finish_dispatched_missing_window(state.inner(), &request.id, || {
                 ensure_renderer_window(&app, state.inner())
             }) {
-                state.render_routes.lock().unwrap().remove(&request.id);
+                state.render_routes.lock_or_recover().remove(&request.id);
                 return Err(error);
             }
         } else if let Err(error) = app.emit_to(
@@ -2629,15 +2661,15 @@ async fn mermaid_render_request(
             "mermaid-render-request",
             request.clone(),
         ) {
-            let _ = state.renderer.lock().unwrap().cancel(&request.id);
-            state.render_routes.lock().unwrap().remove(&request.id);
+            let _ = state.renderer.lock_or_recover().cancel(&request.id);
+            state.render_routes.lock_or_recover().remove(&request.id);
             recycle_renderer(&app, state.inner());
             return Err(error.to_string());
         }
     } else if app.get_webview_window(renderer::RENDERER_LABEL).is_none() {
         if let Err(error) = ensure_renderer_window(&app, state.inner()) {
-            let _ = state.renderer.lock().unwrap().cancel(&request.id);
-            state.render_routes.lock().unwrap().remove(&request.id);
+            let _ = state.renderer.lock_or_recover().cancel(&request.id);
+            state.render_routes.lock_or_recover().remove(&request.id);
             return Err(error);
         }
     }
@@ -2653,22 +2685,20 @@ fn mermaid_render_cancel(
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
     let (id, outcome) = {
-        let _handoff = state.renderer_handoff.lock().unwrap();
+        let _handoff = state.renderer_handoff.lock_or_recover();
         let Some(native) = state
             .render_routes
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .find(webview.label(), &id)?
         else {
             return Ok(());
         };
         let outcome = state
             .renderer
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .cancel(&native)
             .map_err(|error| error.to_string())?;
-        state.render_routes.lock().unwrap().remove(&native);
+        state.render_routes.lock_or_recover().remove(&native);
         (native, outcome)
     };
     if let Some(dispatched) = outcome {
@@ -2694,11 +2724,11 @@ fn mermaid_renderer_ready(
 ) -> Result<(), String> {
     renderer::ensure_renderer(webview.label())?;
     let (expired, pending) = {
-        let _handoff = state.renderer_handoff.lock().unwrap();
-        if *state.renderer_recycling.lock().unwrap() != RendererRecycle::Idle {
+        let _handoff = state.renderer_handoff.lock_or_recover();
+        if *state.renderer_recycling.lock_or_recover() != RendererRecycle::Idle {
             return Ok(());
         }
-        let mut transport = state.renderer.lock().unwrap();
+        let mut transport = state.renderer.lock_or_recover();
         let expired = transport.prune(Instant::now());
         (expired, transport.mark_ready())
     };
@@ -2734,8 +2764,7 @@ fn mermaid_render_result(
     renderer::ensure_renderer(webview.label())?;
     let outcome = state
         .renderer
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .accept(&id, result)
         .map_err(|error| error.to_string())?;
     match outcome {
@@ -2928,10 +2957,10 @@ mod renderer_lifecycle_tests {
         assert!(submit_renderer_request(&state, request("pending")).is_ok());
         assert!(begin_renderer_recycle(&state));
         assert_eq!(fail_renderer_recycle(&state), ["pending"]);
-        assert!(*state.renderer_recycling.lock().unwrap() == RendererRecycle::Retry);
+        assert!(*state.renderer_recycling.lock_or_recover() == RendererRecycle::Retry);
         assert!(submit_renderer_request(&state, request("new")).is_err());
         assert!(begin_renderer_recycle(&state));
-        assert!(*state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying);
+        assert!(*state.renderer_recycling.lock_or_recover() == RendererRecycle::Destroying);
         assert!(!finish_renderer_recycle_locked(&state));
         assert!(submit_renderer_request(&state, request("retry")).is_ok());
     }
@@ -2959,10 +2988,10 @@ mod renderer_lifecycle_tests {
             let submitted = submit.join().unwrap();
             let began_recycle = recycle.join().unwrap();
             let (recycling, pending) = {
-                let _handoff = state.renderer_handoff.lock().unwrap();
+                let _handoff = state.renderer_handoff.lock_or_recover();
                 (
-                    *state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying,
-                    !state.renderer.lock().unwrap().is_empty(),
+                    *state.renderer_recycling.lock_or_recover() == RendererRecycle::Destroying,
+                    !state.renderer.lock_or_recover().is_empty(),
                 )
             };
 
@@ -2986,7 +3015,7 @@ mod renderer_lifecycle_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let state = AppState::default();
-        state.renderer.lock().unwrap().mark_ready();
+        state.renderer.lock_or_recover().mark_ready();
         assert_eq!(
             submit_renderer_request(&state, request("stale-missing-window")),
             Ok(true)
@@ -3002,8 +3031,7 @@ mod renderer_lifecycle_tests {
 
         let outcome = state
             .renderer
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .accept(
                 "stale-missing-window",
                 RenderResult {
@@ -3031,7 +3059,7 @@ mod renderer_lifecycle_tests {
             "survivors must still be pending when recycling finishes"
         );
         assert!(submit_renderer_request(&state, request("after")).is_ok());
-        assert!(!state.renderer.lock().unwrap().is_empty());
+        assert!(!state.renderer.lock_or_recover().is_empty());
     }
 }
 
@@ -3080,8 +3108,44 @@ mod link_tests {
         fs::write(directory.path().join("outside.md"), "outside").unwrap();
 
         assert!(resolve_link_path(&notes, "inside.md#section").is_ok());
+        assert!(resolve_link_path(&notes, "inside.md?tab=1#section").is_ok());
         assert!(resolve_link_path(&notes, "../outside.md").is_err());
         assert!(resolve_link_path(&notes, "%2e%2e/outside.md").is_err());
+        assert!(resolve_link_path(&notes, "https://example.com/a.md").is_err());
+        assert!(resolve_link_path(&notes, "file:///etc/passwd").is_err());
+        assert!(resolve_link_path(&notes, "javascript:alert(1)").is_err());
+        assert!(resolve_link_path(&notes, "C:/Windows/win.ini").is_err());
+        assert!(resolve_link_path(&notes, "%2Fetc%2Fpasswd").is_err());
+
+        #[cfg(unix)]
+        {
+            let colon_file = notes.join("2026:notes.md");
+            fs::write(&colon_file, "colon").unwrap();
+            assert_eq!(
+                resolve_link_path(&notes, "2026:notes.md?view=1#top").unwrap(),
+                colon_file.canonicalize().unwrap()
+            );
+            let sub = notes.join("sub");
+            fs::create_dir(&sub).unwrap();
+            let sub_colon = sub.join("10:30.md");
+            fs::write(&sub_colon, "sub colon").unwrap();
+            assert_eq!(
+                resolve_link_path(&notes, "sub/10:30.md").unwrap(),
+                sub_colon.canonicalize().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn external_link_validation_requires_valid_web_or_email_urls() {
+        assert!(validate_external_link("https://example.com/path?a=1#b").is_ok());
+        assert!(validate_external_link("http://example.com").is_ok());
+        assert!(validate_external_link("mailto:user@example.com").is_ok());
+        assert!(validate_external_link("https://").is_err());
+        assert!(validate_external_link("mailto:").is_err());
+        assert!(validate_external_link("file:///etc/passwd").is_err());
+        assert!(validate_external_link("javascript:alert(1)").is_err());
+        assert!(validate_external_link("https://example.com/\nfoo").is_err());
     }
 }
 
@@ -3110,7 +3174,7 @@ fn queue_paths(app: &tauri::AppHandle, paths: Vec<String>) {
     let state = app.state::<Arc<AppState>>();
     // An OS-open during a quit sequence must not inject work into a window
     // that is being reviewed or closed. Cancel the open; the user can retry.
-    if state.quit.lock().unwrap().is_active() {
+    if state.quit.lock_or_recover().is_active() {
         return;
     }
     let labels = workspace::window_labels();
@@ -3122,12 +3186,11 @@ fn queue_paths(app: &tauri::AppHandle, paths: Vec<String>) {
         return;
     };
     if label == "main" {
-        state.pending.lock().unwrap().extend(paths.iter().cloned());
+        state.pending.lock_or_recover().extend(paths.iter().cloned());
     } else {
         state
             .window_pending
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .entry(label.clone())
             .or_default()
             .extend(paths.iter().cloned());
@@ -3211,8 +3274,7 @@ fn watch_quit_window(app: tauri::AppHandle, token: u64, label: String) {
         let step = app
             .state::<Arc<AppState>>()
             .quit
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .expire(token, &label);
         if let workspace::QuitStep::Cancel { token, label } = step {
             // Unlock the still-open window. The token is already invalid, so a
@@ -3231,7 +3293,7 @@ fn start_quit_window_review(app: &tauri::AppHandle, token: u64, label: String) {
     if app.get_webview_window(&label).is_none() {
         // The window vanished between snapshot and delivery. It is really gone,
         // so withdraw it and continue with the next participant.
-        let step = state.quit.lock().unwrap().window_closed(&label);
+        let step = state.quit.lock_or_recover().window_closed(&label);
         apply_quit_step(app, step);
         return;
     }
@@ -3240,7 +3302,7 @@ fn start_quit_window_review(app: &tauri::AppHandle, token: u64, label: String) {
         .is_err()
     {
         // A live window we cannot address must not be silently skipped.
-        state.quit.lock().unwrap().cancel_window(token, &label);
+        state.quit.lock_or_recover().cancel_window(token, &label);
         return;
     }
     watch_quit_window(app.clone(), token, label);
@@ -3341,12 +3403,12 @@ pub(crate) fn begin_guarded_quit(app: &tauri::AppHandle) -> bool {
         .into_values()
         .find(|window| window.is_focused().unwrap_or(false))
         .map(|window| window.label().to_string());
-    let mut quit = state.quit.lock().unwrap();
+    let mut quit = state.quit.lock_or_recover();
     // Snapshot labels under the same lock used by new_window registration.
     let mut labels = workspace::window_labels();
     labels.sort();
     let ready = {
-        let ready = state.window_ready.lock().unwrap();
+        let ready = state.window_ready.lock_or_recover();
         labels.iter().all(|label| ready.contains(label))
     };
     if !ready {
@@ -3382,7 +3444,7 @@ fn handle_exit_requested(app: &tauri::AppHandle, api: tauri::ExitRequestApi) {
     // is protected only by the recovery snapshots.
     let labels = workspace::window_labels();
     let state = app.state::<Arc<AppState>>();
-    let allowed = state.quit.lock().unwrap().allows_exit(&labels);
+    let allowed = state.quit.lock_or_recover().allows_exit(&labels);
     if allowed && state.pending_recovery_cleanup.load(Ordering::SeqCst) == 0 {
         return;
     }
@@ -3408,7 +3470,7 @@ fn main() {
         return;
     }
     let state = Arc::new(AppState::default());
-    *state.pending.lock().unwrap() =
+    *state.pending.lock_or_recover() =
         paths_from_arguments(&arguments, &std::env::current_dir().unwrap_or_default());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(
@@ -3454,7 +3516,7 @@ fn main() {
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let state = cleanup.state::<Arc<AppState>>();
-                let expired = state.renderer.lock().unwrap().prune(Instant::now());
+                let expired = state.renderer.lock_or_recover().prune(Instant::now());
                 let had_expired = !expired.is_empty();
                 for id in expired {
                     emit_render_failure(
@@ -3516,8 +3578,8 @@ fn main() {
                     let app = window.app_handle().clone();
                     let state = app.state::<Arc<AppState>>();
                     let recycling =
-                        *state.renderer_recycling.lock().unwrap() == RendererRecycle::Destroying;
-                    let has_pending = !state.renderer.lock().unwrap().is_empty();
+                        *state.renderer_recycling.lock_or_recover() == RendererRecycle::Destroying;
+                    let has_pending = !state.renderer.lock_or_recover().is_empty();
                     if !recycling
                         && has_pending
                         && app.get_webview_window(renderer::RENDERER_LABEL).is_none()
@@ -3532,8 +3594,7 @@ fn main() {
                 let state = app.state::<Arc<AppState>>();
                 let pending_recovery = state
                     .window_recovery_cleanup
-                    .lock()
-                    .unwrap()
+                    .lock_or_recover()
                     .remove(window.label());
                 // close_window may already have unregistered this label; the
                 // coordinator still needs the real destruction notification.
@@ -3544,7 +3605,7 @@ fn main() {
                 if let Some(items) = pending_recovery {
                     retire_closed_recovery(&app, items);
                 }
-                let step = state.quit.lock().unwrap().window_closed(window.label());
+                let step = state.quit.lock_or_recover().window_closed(window.label());
                 apply_quit_step(&app, step);
                 return;
             }
@@ -3558,7 +3619,7 @@ fn main() {
                 // Only the window currently under quit review is owned by the
                 // sequence. Other windows may still close normally and then
                 // withdraw from the remaining quit queue.
-                if state.quit.lock().unwrap().is_current(window.label()) {
+                if state.quit.lock_or_recover().is_current(window.label()) {
                     return;
                 }
                 // Emit to this exact window; Window::emit would broadcast the
@@ -3649,6 +3710,28 @@ mod document_action_tests {
         );
         let (_, other_opened) = registry.open(&other).unwrap();
         assert!(check_export_destination(&registry, &id, Path::new(&other_opened.path)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_exported_html_refuses_symlinks_and_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.html");
+        fs::write(&target, "original").unwrap();
+        let link = directory.path().join("link.html");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = write_exported_html(&link, "<p>new</p>").unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        let sub = directory.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert!(write_exported_html(&sub, "<p>new</p>").is_err());
+
+        let regular = directory.path().join("out.html");
+        write_exported_html(&regular, "<p>ok</p>").unwrap();
+        assert_eq!(fs::read_to_string(&regular).unwrap(), "<p>ok</p>");
     }
 
     #[cfg(unix)]

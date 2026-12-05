@@ -422,6 +422,10 @@ fn move_exclusive(from: &Parent, to: &Parent) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+const TRASH_PATH_ENCODE: &percent_encoding::AsciiSet =
+    &percent_encoding::NON_ALPHANUMERIC.remove(b'/');
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn trash_at(
     source: &Parent,
     scope: &Scope,
@@ -456,7 +460,7 @@ fn trash_at(
         let mut file = info.create().map_err(Error::other)?;
         let location = percent_encoding::percent_encode(
             restore_location.as_os_str().as_encoded_bytes(),
-            percent_encoding::NON_ALPHANUMERIC,
+            TRASH_PATH_ENCODE,
         );
         let date = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
         let text = format!("[Trash Info]\nPath={location}\nDeletionDate={date}\n");
@@ -728,15 +732,26 @@ impl Scope {
                 let target =
                     scope.parent(destination.ok_or("Choose a destination for the copy.")?)?;
                 let mut original = source.read()?;
-                if !original.metadata().map_err(error)?.is_file() {
+                let metadata = original.metadata().map_err(error)?;
+                if !metadata.is_file() {
                     return Err("Duplicate currently supports files.".into());
+                }
+                if content.is_none() && metadata.len() > crate::document::MAX_DOCUMENT_BYTES {
+                    return Err("The copy exceeds the document size limit.".into());
                 }
                 let mut copy = target.create()?;
                 let copied = (|| -> Result<(), String> {
                     if let Some(content) = content {
                         copy.write_all(content.as_bytes()).map_err(error)?;
                     } else {
-                        std::io::copy(&mut original, &mut copy).map_err(error)?;
+                        use std::io::Read;
+                        let max = crate::document::MAX_DOCUMENT_BYTES;
+                        let written =
+                            std::io::copy(&mut std::io::Read::by_ref(&mut original).take(max + 1), &mut copy)
+                                .map_err(error)?;
+                        if written > max {
+                            return Err("The copy exceeds the document size limit.".into());
+                        }
                     }
                     copy.sync_all().map_err(error)
                 })();
@@ -846,6 +861,22 @@ mod tests {
             .flatten()
             .any(|e| e.file_name() == "case.md"));
     }
+    #[test]
+    fn duplicate_enforces_document_size_limit_when_copying_from_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let oversized = root.path().join("huge.md");
+        let file = fs::File::create(&oversized).unwrap();
+        file.set_len(crate::document::MAX_DOCUMENT_BYTES + 1)
+            .unwrap();
+        drop(file);
+        let destination = root.path().join("copy.md");
+        let failure = perform(root.path(), "duplicate", &oversized, Some(&destination), None)
+            .err()
+            .unwrap();
+        assert!(failure.contains("size limit"), "{failure}");
+        assert!(!destination.exists());
+    }
+
     #[test]
     fn paths_outside_the_workspace_and_root_mutation_are_refused() {
         let root = tempfile::tempdir().unwrap();
@@ -984,13 +1015,16 @@ mod trash_tests {
         let text = fs::read_to_string(info.path()).unwrap();
         assert!(text.contains("[Trash Info]"));
         assert!(text.contains("DeletionDate="));
-        assert!(text.contains(
-            &percent_encoding::percent_encode(
-                path.as_os_str().as_encoded_bytes(),
-                percent_encoding::NON_ALPHANUMERIC
-            )
-            .to_string()
-        ));
+        let encoded_path = percent_encoding::percent_encode(
+            path.as_os_str().as_encoded_bytes(),
+            TRASH_PATH_ENCODE,
+        )
+        .to_string();
+        assert!(
+            encoded_path.contains('/') && !encoded_path.contains("%2F"),
+            "FreeDesktop trashinfo Path= must preserve '/' separators: {encoded_path}"
+        );
+        assert!(text.contains(&format!("Path={encoded_path}\n")));
     }
 
     #[cfg(target_os = "linux")]

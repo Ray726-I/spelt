@@ -5,6 +5,23 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+pub(crate) fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        mutex.clear_poison();
+        poisoned.into_inner()
+    })
+}
+
+pub(crate) trait MutexExt<T> {
+    fn lock_or_recover(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> MutexExt<T> for std::sync::Mutex<T> {
+    fn lock_or_recover(&self) -> std::sync::MutexGuard<'_, T> {
+        lock_or_recover(self)
+    }
+}
+
 // Labels enter this set only immediately before native window construction.
 fn windows() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static WINDOWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
@@ -12,20 +29,20 @@ fn windows() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::from(["main".into()])))
 }
 pub fn ensure_window(label: &str) -> Result<(), String> {
-    if windows().lock().unwrap().contains(label) {
+    if lock_or_recover(windows()).contains(label) {
         Ok(())
     } else {
         Err("This webview is not an application workspace.".into())
     }
 }
 pub fn register_window(label: &str) {
-    windows().lock().unwrap().insert(label.into());
+    lock_or_recover(windows()).insert(label.into());
 }
 pub fn unregister_window(label: &str) {
-    windows().lock().unwrap().remove(label);
+    lock_or_recover(windows()).remove(label);
 }
 pub fn window_labels() -> Vec<String> {
-    windows().lock().unwrap().iter().cloned().collect()
+    lock_or_recover(windows()).iter().cloned().collect()
 }
 pub struct RecoveryBaseline {
     pub original_path: Option<String>,
@@ -738,6 +755,20 @@ mod tests {
         assert!(registry.changed_for("main", Some(&id)).is_err());
         assert!(!registry.changed_for("workspace-test", Some(&id)).unwrap());
         assert!(!Registry::default().changed_for("main", None).unwrap());
+    }
+
+    #[test]
+    fn lock_or_recover_clears_poison_and_preserves_state() {
+        let mutex = std::sync::Mutex::new(41usize);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = mutex.lock().unwrap();
+            *guard = 42;
+            panic!("simulated panic while holding lock");
+        }));
+        assert!(panicked.is_err());
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock_or_recover(&mutex), 42);
+        assert!(!mutex.is_poisoned());
     }
 
     #[test]

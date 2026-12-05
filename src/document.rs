@@ -70,18 +70,34 @@ pub struct Document {
 // Probe handles only; never write document bytes. Atomic saves also require
 // creating a sibling, so file write access alone is insufficient.
 pub fn writable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
-    if metadata.permissions().readonly() || fs::OpenOptions::new().write(true).open(path).is_err() {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.permissions().readonly()
+        || fs::OpenOptions::new().write(true).open(path).is_err()
+    {
         return false;
     }
-    path.parent().is_some_and(|parent| {
-        tempfile::Builder::new()
-            .prefix(".folio-access-")
-            .tempfile_in(parent)
-            .is_ok()
-    })
+    path.parent().is_some_and(directory_writable)
+}
+
+#[cfg(unix)]
+fn directory_writable(parent: &Path) -> bool {
+    rustix::fs::access(
+        parent,
+        rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+    )
+    .is_ok()
+}
+
+#[cfg(not(unix))]
+fn directory_writable(parent: &Path) -> bool {
+    tempfile::Builder::new()
+        .prefix(".folio-access-")
+        .tempfile_in(parent)
+        .is_ok()
 }
 
 pub fn rename(document: &OpenDocument, name: &str) -> Result<OpenDocument, String> {
@@ -341,6 +357,27 @@ pub fn save_image_bytes(
     Ok(saved_image(path))
 }
 
+fn validate_imported_image_bytes(extension: &str, bytes: &[u8]) -> Result<(), String> {
+    if extension.eq_ignore_ascii_case("svg") {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| "The dropped SVG image is not valid UTF-8 XML.")?;
+        let document = roxmltree::Document::parse(text)
+            .map_err(|_| "The dropped SVG image is not valid XML.")?;
+        if !document
+            .root_element()
+            .tag_name()
+            .name()
+            .eq_ignore_ascii_case("svg")
+        {
+            return Err("The dropped SVG image does not have an <svg> root element.".into());
+        }
+        return Ok(());
+    }
+    validate_image_bytes(extension, bytes).map_err(|_| {
+        "The dropped image is not a supported PNG, JPEG, GIF, WebP, or SVG file.".into()
+    })
+}
+
 /// Copy a dropped image into the document's folder under the next free
 /// `image.*` name. The source file is read-only to Folio and is never moved or
 /// changed; a growing source is still capped by the read budget.
@@ -363,27 +400,23 @@ pub fn import_image(directory: &Path, source: &Path) -> Result<SavedImage, Strin
         .ok_or("Only PNG, JPEG, GIF, WebP, and SVG images can be added.")?;
     let mut input = fs::File::open(source)
         .map_err(|error| format!("Could not read the dropped image: {error}"))?;
-    let (mut output, path) = create_image_file(directory, extension)?;
-    let copied = match io::copy(
-        &mut Read::by_ref(&mut input).take(MAX_IMAGE_BYTES + 1),
-        &mut output,
-    ) {
-        Ok(copied) => copied,
-        Err(error) => {
-            drop(output);
-            let _ = fs::remove_file(&path);
-            return Err(format!("Could not save the dropped image: {error}"));
-        }
-    };
-    if copied == 0 {
-        drop(output);
-        let _ = fs::remove_file(&path);
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(MAX_IMAGE_BYTES as usize));
+    Read::by_ref(&mut input)
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read the dropped image: {error}"))?;
+    if bytes.is_empty() {
         return Err("The dropped image is empty.".into());
     }
-    if copied > MAX_IMAGE_BYTES {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("The dropped image exceeds Spelt's 10 MB image limit.".into());
+    }
+    validate_imported_image_bytes(extension, &bytes)?;
+    let (mut output, path) = create_image_file(directory, extension)?;
+    if let Err(error) = output.write_all(&bytes) {
         drop(output);
         let _ = fs::remove_file(&path);
-        return Err("The dropped image exceeds Spelt's 10 MB image limit.".into());
+        return Err(format!("Could not save the dropped image: {error}"));
     }
     Ok(saved_image(path))
 }
@@ -1170,15 +1203,47 @@ mod tests {
     fn imported_images_are_copied_beside_the_document() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("downloaded.jpg");
-        fs::write(&source, b"jpeg bytes").unwrap();
+        let jpeg = b"\xff\xd8\xff\xe0jpeg bytes";
+        fs::write(&source, jpeg).unwrap();
         let saved = import_image(directory.path(), &source).unwrap();
         assert_eq!(saved.name, "image.jpg");
-        assert_eq!(fs::read(&saved.path).unwrap(), b"jpeg bytes");
+        assert_eq!(fs::read(&saved.path).unwrap(), jpeg);
         assert_eq!(
             fs::read(&source).unwrap(),
-            b"jpeg bytes",
+            jpeg,
             "the dropped file is left alone"
         );
+    }
+
+    #[test]
+    fn imported_images_must_match_their_declared_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let fake_png = directory.path().join("fake.png");
+        fs::write(&fake_png, b"not a png").unwrap();
+        assert!(import_image(directory.path(), &fake_png).is_err());
+
+        let fake_svg = directory.path().join("fake.svg");
+        fs::write(&fake_svg, b"<html><body>not svg</body></html>").unwrap();
+        assert!(import_image(directory.path(), &fake_svg).is_err());
+
+        let valid_svg = directory.path().join("icon.svg");
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>";
+        fs::write(&valid_svg, svg).unwrap();
+        let saved = import_image(directory.path(), &valid_svg).unwrap();
+        assert_eq!(saved.name, "image.svg");
+        assert_eq!(fs::read(&saved.path).unwrap(), svg);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writable_refuses_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.md");
+        fs::write(&target, "hello").unwrap();
+        let link = directory.path().join("link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(writable(&target));
+        assert!(!writable(&link));
     }
 
     #[test]

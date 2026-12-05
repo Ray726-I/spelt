@@ -131,10 +131,8 @@ function setLabExtension(id, enabled) {
 }
 function syncLab() {
   const retroEnabled = Boolean(labExtensions.get('retro-terminal').cleanup);
-  const active = selectedTheme === 'retro-terminal';
-  $('lab-retro').textContent = active ? 'Using Retro Terminal' : 'Use Retro Terminal';
-  $('lab-retro').disabled = active;
-  $('lab-retro-disable').hidden = !retroEnabled;
+  $('lab-retro').textContent = retroEnabled ? 'Disable Retro Terminal' : 'Use Retro Terminal';
+  $('lab-retro').setAttribute('aria-pressed', String(retroEnabled));
   const enabled = Boolean(labExtensions.get('reading-guide').cleanup);
   $('lab-guide').textContent = enabled ? 'Disable Reading Guide' : 'Enable Reading Guide';
   $('lab-guide').setAttribute('aria-pressed', String(enabled));
@@ -159,8 +157,16 @@ function openLab() {
 }
 $('lab-search').addEventListener('input', event => filterLab(event.target.value));
 $('lab-close').addEventListener('click', () => labDialog.close());
-$('lab-retro').addEventListener('click', () => { setLabExtension('retro-terminal', true); applyTheme('retro-terminal'); syncLab(); });
-$('lab-retro-disable').addEventListener('click', () => { setLabExtension('retro-terminal', false); syncLab(); });
+$('lab-retro').addEventListener('click', () => {
+  const retroEnabled = Boolean(labExtensions.get('retro-terminal').cleanup);
+  if (retroEnabled) {
+    setLabExtension('retro-terminal', false);
+  } else {
+    setLabExtension('retro-terminal', true);
+    applyTheme('retro-terminal');
+  }
+  syncLab();
+});
 $('lab-guide').addEventListener('click', () => {
   setLabExtension('reading-guide', !labExtensions.get('reading-guide').cleanup);
   syncLab();

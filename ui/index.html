@@ -326,12 +326,22 @@
   </div>
 
   <dialog id="lab-dialog" class="lab-dialog" aria-labelledby="lab-title">
-    <header class="lab-header"><div><h2 id="lab-title">Spelt Lab</h2><p>Optional extras for your workspace</p></div><button id="lab-close" class="icon-button" aria-label="Close Spelt Lab"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
-    <div class="lab-content"><div class="lab-intro"><div><h3>Explore extras</h3><p>Optional themes and tools made by the Spelt team.</p></div><label class="lab-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="lab-search" type="search" aria-label="Search Spelt Lab" placeholder="Search extras…" autocomplete="off"></label></div>
-      <div class="lab-grid">
-        <article class="lab-card" data-lab-search="retro terminal theme dark green monospace"> <div class="lab-preview lab-terminal" aria-hidden="true"><div class="lab-terminal-bar"><span></span><span></span><span></span></div><div class="lab-terminal-text"><strong># A little more focus</strong><br><br>&gt; Your words, in a different light.<br><span>_</span></div></div><div class="lab-card-body"><span class="lab-category">Theme</span><h4>Retro Terminal</h4><p>Monospaced type and a phosphor-green terminal display.</p><button id="lab-retro" class="button"></button><button id="lab-retro-disable" class="button" hidden>Disable Retro Terminal</button></div></article>
-        <article class="lab-card" data-lab-search="reading guide highlight paragraph"> <div class="lab-preview lab-guide" aria-hidden="true"><div class="lab-guide-page"><span></span><span></span><span class="lab-guide-highlight"></span><span></span><span></span></div></div><div class="lab-card-body"><span class="lab-category">Reading</span><h4>Reading Guide</h4><p>Follow one paragraph at a time and move through your document.</p><button id="lab-guide" class="button"></button></div></article>
-      </div><p id="lab-empty" class="lab-empty" role="status" hidden>No extras found</p><p class="lab-footer">Made by the Spelt team · Available offline</p>
+    <header class="lab-header"><div><h2 id="lab-title">Spelt Lab</h2><p>Optional themes and reading tools</p></div><button id="lab-close" class="icon-button" aria-label="Close Spelt Lab"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="lab-content">
+      <label class="lab-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="lab-search" type="search" aria-label="Search Spelt Lab" placeholder="Search extras…" autocomplete="off"></label>
+      <div class="lab-list">
+        <article class="lab-row" data-lab-search="retro terminal theme dark green monospace">
+          <div class="lab-swatch lab-terminal" aria-hidden="true"><span>&gt;_</span></div>
+          <div class="lab-row-info"><h4>Retro Terminal</h4><p>Monospaced type and a phosphor-green terminal display.</p></div>
+          <button id="lab-retro" class="button" type="button" aria-pressed="false"></button>
+        </article>
+        <article class="lab-row" data-lab-search="reading guide highlight paragraph">
+          <div class="lab-swatch lab-guide" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-outline"/></svg></div>
+          <div class="lab-row-info"><h4>Reading Guide</h4><p>Follow one paragraph at a time while reading.</p></div>
+          <button id="lab-guide" class="button" type="button" aria-pressed="false"></button>
+        </article>
+      </div>
+      <p id="lab-empty" class="lab-empty" role="status" hidden>No extras found</p>
     </div>
   </dialog>
   <dialog id="open-dialog" class="file-dialog" aria-labelledby="open-dialog-title">

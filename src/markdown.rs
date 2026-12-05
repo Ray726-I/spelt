@@ -619,7 +619,7 @@ pub fn render_with_blocks_checked(
     }
     let sanitized = sanitize(&writer.output, allow_remote_images, fragment_ids);
     images::account_images(&sanitized, limits)?;
-    let html = decorate_alert_titles(&patch_task_items(&harden_images(&sanitized), &task_indices));
+    let html = decorate_alert_titles(&patch_task_items(&sanitized, &task_indices));
     if html.len() > limits.max_html_bytes {
         return Err(html_limit_error(limits));
     }
@@ -674,7 +674,7 @@ pub fn render_for_export(
     }
     let sanitized = sanitize(&writer.output, false, fragment_ids);
     images::account_images(&sanitized, limits)?;
-    let html = decorate_alert_titles(&patch_task_items(&harden_images(&sanitized), &task_indices));
+    let html = decorate_alert_titles(&patch_task_items(&sanitized, &task_indices));
     if html.len() > limits.max_html_bytes {
         return Err(html_limit_error(limits));
     }
@@ -1018,12 +1018,6 @@ impl fmt::Write for BoundedWriter {
     }
 }
 
-/// Images inside a document must not disclose the app origin or the user's
-/// reading activity to third-party hosts.
-fn harden_images(html: &str) -> String {
-    html.replace("<img ", "<img referrerpolicy=\"no-referrer\" ")
-}
-
 fn is_finite_number(value: &str) -> bool {
     matches!(value.trim().parse::<f64>(), Ok(number) if number.is_finite())
 }
@@ -1068,6 +1062,7 @@ fn sanitizer_builder(
         .add_tag_attributes("h6", ["align"])
         .add_tag_attributes("th", ["style"])
         .add_tag_attributes("td", ["style"])
+        .set_tag_attribute_value("img", "referrerpolicy", "no-referrer")
         .url_schemes(HashSet::from(["https", "http", "mailto", "data"]))
         .attribute_filter(move |element, attribute, value| {
             match attribute {
@@ -1395,6 +1390,23 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("referrerpolicy=\"no-referrer\""));
+    }
+
+    #[test]
+    fn image_referrerpolicy_does_not_corrupt_attribute_values() {
+        let rendered = render(
+            "<a href=\"https://example.com\" title=\"&lt;img src=x&gt;\">link</a>\n\n![alt](https://example.com/pic.png)",
+            None,
+        );
+        assert!(
+            rendered.contains("title=\"<img src=x>\"") || rendered.contains("title=\"&lt;img src=x&gt;\""),
+            "attribute text must not be rewritten: {rendered}"
+        );
+        assert!(
+            !rendered.contains("title=\"<img referrerpolicy="),
+            "referrerpolicy must not leak into attribute values: {rendered}"
+        );
+        assert!(rendered.contains("referrerpolicy=\"no-referrer\""), "{rendered}");
     }
 
     #[test]

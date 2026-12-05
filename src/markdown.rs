@@ -1057,6 +1057,15 @@ fn sanitizer_builder(
         .add_tag_attributes("progress", ["value", "max"])
         .add_tag_attributes("meter", ["value", "min", "max", "low", "high", "optimum"])
         .add_tag_attributes("section", ["data-footnotes"])
+        .add_tag_attributes("details", ["open"])
+        .add_tag_attributes("div", ["align"])
+        .add_tag_attributes("p", ["align"])
+        .add_tag_attributes("h1", ["align"])
+        .add_tag_attributes("h2", ["align"])
+        .add_tag_attributes("h3", ["align"])
+        .add_tag_attributes("h4", ["align"])
+        .add_tag_attributes("h5", ["align"])
+        .add_tag_attributes("h6", ["align"])
         .add_tag_attributes("th", ["style"])
         .add_tag_attributes("td", ["style"])
         .url_schemes(HashSet::from(["https", "http", "mailto", "data"]))
@@ -1094,6 +1103,23 @@ fn sanitizer_builder(
                         }
                     }
                     Some(Cow::Owned(format!("#doc-{fragment}")))
+                }
+                "open" if element == "details" => Some(Cow::Borrowed("")),
+                "align"
+                    if matches!(element, "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
+                {
+                    let trimmed = value.trim();
+                    if trimmed.eq_ignore_ascii_case("left") {
+                        Some(Cow::Borrowed("left"))
+                    } else if trimmed.eq_ignore_ascii_case("center") {
+                        Some(Cow::Borrowed("center"))
+                    } else if trimmed.eq_ignore_ascii_case("right") {
+                        Some(Cow::Borrowed("right"))
+                    } else if trimmed.eq_ignore_ascii_case("justify") {
+                        Some(Cow::Borrowed("justify"))
+                    } else {
+                        None
+                    }
                 }
                 "style"
                     if ![
@@ -2607,5 +2633,53 @@ mod tests {
             html.contains(LOCAL_IMAGE_PLACEHOLDER),
             "over-budget local files must use the safe placeholder: {html}"
         );
+    }
+
+    #[test]
+    fn preserves_safe_alignment_and_details_open_attributes() {
+        let rendered = render(
+            "<div align=\"center\">\n  <strong>Centered</strong>\n</div>\n\n<p align=\" RIGHT \">Right</p>\n\n<h2 align=\"Justify\">Head</h2>\n\n<div align=\"bogus\">Bogus</div>\n",
+            None,
+        );
+        assert!(rendered.contains("<div align=\"center\">"), "{rendered}");
+        assert!(rendered.contains("<p align=\"right\">"), "{rendered}");
+        assert!(rendered.contains("<h2 align=\"justify\">"), "{rendered}");
+        assert!(
+            rendered.contains("<div>Bogus</div>"),
+            "invalid align values must be stripped: {rendered}"
+        );
+
+        let open_details = render(
+            "<details open=\"anything\">\n  <summary>Summary</summary>\n\n  Body\n\n</details>\n",
+            None,
+        );
+        assert!(
+            open_details.contains("<details open=\"\">"),
+            "details[open] must normalize to boolean empty value: {open_details}"
+        );
+        assert!(
+            open_details.contains("<summary>Summary</summary>"),
+            "{open_details}"
+        );
+        assert!(open_details.contains(">Body</p>"), "{open_details}");
+        assert!(open_details.contains("</details>"), "{open_details}");
+    }
+
+    #[test]
+    fn renders_section_13_embedded_html_cleanly() {
+        let source = "<details>\n  <summary>Click to expand additional information</summary>\n\n  This section uses HTML details and summary elements.\n\n  It contains a paragraph, **bold text**, and a nested list:\n\n  - First item\n  - Second item\n  - Third item\n\n</details>\n\n<kbd>Ctrl</kbd> + <kbd>S</kbd> is a keyboard shortcut example.\n\n<mark>Highlighted text</mark> can be used to test inline HTML styling.\n\n<blockquote>\n  <p>This is an HTML blockquote embedded inside a Markdown document.</p>\n  <p>It contains two separate paragraphs.</p>\n</blockquote>\n\n<div align=\"center\">\n  <strong>Centered HTML content</strong>\n  <p>This tests whether embedded HTML alignment is preserved.</p>\n</div>\n";
+        let rendered = render(source, None);
+        assert!(rendered.contains("<details>"), "{rendered}");
+        assert!(
+            rendered.contains("<summary>Click to expand additional information</summary>"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("bold text</strong>"), "{rendered}");
+        assert!(rendered.contains(">First item</li>"), "{rendered}");
+        assert!(rendered.contains("</details>"), "{rendered}");
+        assert!(rendered.contains("<kbd>Ctrl</kbd>"), "{rendered}");
+        assert!(rendered.contains("<mark>Highlighted text</mark>"), "{rendered}");
+        assert!(rendered.contains("<blockquote>"), "{rendered}");
+        assert!(rendered.contains("<div align=\"center\">"), "{rendered}");
     }
 }

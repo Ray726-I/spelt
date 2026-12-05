@@ -1203,6 +1203,58 @@ kbd {
   margin:2em 0
 }
 
+.markdown details {
+  margin:1.15em 0;
+  padding:.6em .95em;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:color-mix(in srgb,var(--surface) 35%,transparent)
+}
+
+.markdown details>summary {
+  cursor:pointer;
+  font-weight:500;
+  color:var(--fg);
+  border-radius:4px
+}
+
+.markdown details>summary:focus-visible {
+  outline:2px solid var(--focus-ring);
+  outline-offset:2px
+}
+
+.markdown details[open]>summary {
+  margin-bottom:.75em
+}
+
+.markdown details>:last-child {
+  margin-bottom:0
+}
+
+.markdown [align="left"] {
+  text-align:left
+}
+
+.markdown [align="center"] {
+  text-align:center
+}
+
+.markdown [align="right"] {
+  text-align:right
+}
+
+.markdown [align="justify"] {
+  text-align:justify
+}
+
+.markdown [align="center"]>img,
+.markdown [align="center"]>p>img,
+.markdown [align="center"]>a>img,
+.markdown [align="center"]>p>a>img {
+  margin-left:auto;
+  margin-right:auto
+}
+
 .markdown mark {
   color:var(--fg);
   background:var(--selection);

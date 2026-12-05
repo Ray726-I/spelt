@@ -990,7 +990,7 @@ export function createRichEditor(parent, options) {
     const projection = target.closest('.extension-preview');
     if (!projection) return null;
     for (let node = target; node && node !== projection; node = node.parentElement) {
-      if (node.matches?.('p,li,dt,dd,h1,h2,h3,h4,h5,h6,pre,blockquote,figcaption,td,th')) return node;
+      if (node.matches?.('p,li,dt,dd,summary,h1,h2,h3,h4,h5,h6,pre,blockquote,figcaption,td,th')) return node;
     }
     return null;
   }
@@ -1639,9 +1639,15 @@ export function createRichEditor(parent, options) {
       if (event.target !== projection || !['Enter', 'F2'].includes(event.key) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (revealSourceBlock(dom)) { event.preventDefault(); event.stopPropagation(); }
     });
+    projection.addEventListener('mousedown', event => {
+      if (event.button === 0 && event.detail > 1 && event.target instanceof Element && event.target.closest('summary') && !event.target.closest('a[href]')) {
+        event.preventDefault();
+      }
+    });
     dom.append(projection);
     let generation = 0;
     let mountedSource = null;
+    let disclosureSource = null;
     function invalidateTasks() {
       mountedSource = null;
       projection.querySelectorAll('input[type="checkbox"]').forEach(box => { box.disabled = true; });
@@ -1733,17 +1739,31 @@ export function createRichEditor(parent, options) {
         });
       });
     }
+    function syncDisclosures() {
+      projection.querySelectorAll('summary').forEach(summary => {
+        summary.contentEditable = 'false';
+      });
+    }
     const render = async () => {
       const current = ++generation;
       const source = node.textContent;
       projection.title = 'Right-click to edit Markdown';
       invalidateTasks();
       try {
-        const html = await options.renderExtension(source);
+        const html = await options.renderExtension(source, sourceFrame());
         if (generation === current && source === node.textContent && dom.isConnected) {
+          const openStates = disclosureSource === source
+            ? [...projection.querySelectorAll('details')].map(details => details.open)
+            : null;
           projection.innerHTML = html;
+          if (openStates) {
+            const nextDetails = [...projection.querySelectorAll('details')];
+            if (nextDetails.length === openStates.length) {
+              nextDetails.forEach((details, index) => { details.open = openStates[index]; });
+            }
+          }
           if (!projection.hasChildNodes()) projection.textContent = /^---\r?\n/.test(source) ? 'Front matter' : 'Markdown block';
-          mountedSource = source; syncTaskControls();
+          mountedSource = source; disclosureSource = source; syncDisclosures(); syncTaskControls();
           void mountAuthorImages(source, projection, () => generation !== current || !dom.isConnected);
         }
       }
@@ -1760,13 +1780,33 @@ export function createRichEditor(parent, options) {
     };
     const refresh = () => {
       projection.tabIndex = options.isLocked() ? -1 : 0;
-      syncEditability(); syncTaskControls();
+      syncEditability(); syncDisclosures(); syncTaskControls();
     };
     refreshers.add(refresh); mediaRefreshers.add(refreshMedia); refreshMedia();
     const removeListeners = () => { refreshers.delete(refresh); mediaRefreshers.delete(refreshMedia); };
     // The context menu reveals literal Markdown in the shared editor. Task
     // checkboxes commit only their verified source marker.
-    return { dom, update(next) { if (next.type !== node.type || next.attrs.kind === 'source-edit') return false; const same = next.sameMarkup(node) && next.textContent === node.textContent; if (!same) { generation++; invalidateTasks(); } node = next; if (!same) Promise.resolve().then(render); return true; }, ignoreMutation: () => true, stopEvent: event => event.target.closest?.('button, input[type="checkbox"]') != null, destroy() { generation++; removeListeners(); } };
+    return {
+      dom,
+      update(next) { if (next.type !== node.type || next.attrs.kind === 'source-edit') return false; const same = next.sameMarkup(node) && next.textContent === node.textContent; if (!same) { generation++; disclosureSource = null; invalidateTasks(); } node = next; if (!same) Promise.resolve().then(render); return true; },
+      ignoreMutation: () => true,
+      stopEvent: event => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return false;
+        if (target.closest('button, input[type="checkbox"]')) return true;
+        const summary = target.closest('summary');
+        if (summary && projection.contains(summary) && !target.closest('a[href]')) {
+          if (['mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup', 'dblclick'].includes(event.type)) {
+            return event.button === 0;
+          }
+          if (['keydown', 'keyup', 'keypress'].includes(event.type)) {
+            return !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'Enter' || event.key === ' ');
+          }
+        }
+        return false;
+      },
+      destroy() { generation++; removeListeners(); }
+    };
   }
   function dividerTransaction(state, start, end) {
     const $from = state.doc.resolve(start);
@@ -4396,7 +4436,7 @@ export function createRichEditor(parent, options) {
     const target = event.target instanceof Element ? event.target : null;
     if (!target || !view.dom.contains(target) || target.closest('input,textarea,button,select')) return;
     const cellEl = target.closest ? target.closest('td, th') : null;
-    if (!cellEl || !view.dom.contains(cellEl)) {
+    if (!cellEl || !view.dom.contains(cellEl) || cellEl.closest('.extension-preview')) {
       event.preventDefault(); event.stopPropagation();
       openDocumentMenu(target, event);
       return;
@@ -4405,7 +4445,11 @@ export function createRichEditor(parent, options) {
     try {
       cell = cellAround(view.state.doc.resolve(view.posAtDOM(cellEl, 0)));
     } catch { cell = null; }
-    if (!cell) return;
+    if (!cell) {
+      event.preventDefault(); event.stopPropagation();
+      openDocumentMenu(target, event);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (!options.isLocked()) {
@@ -4619,7 +4663,7 @@ export function createRichEditor(parent, options) {
       const plainClick = event.detail === 1 && sourcePress && Math.hypot(event.clientX-sourcePress.x, event.clientY-sourcePress.y) < 6;
       if (!plainClick) return;
     }
-    const control = target.closest('button,input,textarea,select');
+    const control = target.closest('button,input,textarea,select,summary');
     if (control) return;
     const sourceTarget = event.type === 'keydown' ? target.closest('.math-formula') : null;
     if (sourceTarget && revealSourceBlock(sourceTarget)) { event.preventDefault(); event.stopImmediatePropagation(); }

@@ -14,10 +14,11 @@
  * mutates its inputs.
  */
 import { buildLedger, mapSource, mapRich, applySourcePatches } from './source-ledger.js';
-import { parseSource } from './model.js';
+import { parseSource, HTML_CONTAINER_TAGS } from './model.js';
 import { Fragment, Slice } from 'prosemirror-model';
 
 const TEXTBLOCK_TYPES = new Set(['paragraph', 'heading', 'code_block']);
+const htmlContainerTag = new RegExp(`</?(?:${[...HTML_CONTAINER_TAGS].join('|')})(?=[\\s/>]|$)`, 'i');
 // Debug counters used by the benchmark/regression tests; harmless in production.
 export const editDebug = { reason: '', full: 0, local: 0, incremental: 0, sourceFast: 0, sourceFallback: 0 };
 function fail(reason) { editDebug.reason = reason; return null; }
@@ -481,6 +482,7 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
   // are literal text and skip the lexical probe; their slice parse decides.
   if (owner.type !== 'code_block' && previousModel.syntaxFacts?.hasReferences !== false && /[\[\]]/.test(ownerRaw + insert)) return fail('references');
   const raw = segment.raw.slice(0, patch.from - segment.from) + insert + segment.raw.slice(patch.to - segment.from);
+  if (owner.type !== 'code_block' && (htmlContainerTag.test(ownerRaw) || htmlContainerTag.test(insert) || htmlContainerTag.test(raw))) return fail('html-container');
   let local;
   try { local = parseSource(raw); } catch { return fail('local-parse-throw'); }
   if (local.doc.childCount !== 1) return fail('local-block-count');
@@ -646,6 +648,7 @@ export function trySourceCardEdit(previousModel, edit) {
   const before = source.slice(lineFrom, lineTo);
   const displayMath = /\$\$|\\\[|\\\]/;
   if (displayMath.test(before) || displayMath.test(affected)) return null;
+  if (htmlContainerTag.test(before) || htmlContainerTag.test(affected)) return null;
   // Frontmatter uses the same unbounded lookahead from the first line. This
   // also catches a delimiter exposed by deleting text or joining lines.
   if ([before, affected].some(text => text.split('\n').some(line => line.trim() === '---'))) return null;

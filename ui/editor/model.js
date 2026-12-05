@@ -1,5 +1,5 @@
 import { tokenizer } from './tokenizer.js';
-export { tokenizer, INLINE_HTML_SPAN_TAGS } from './tokenizer.js';
+export { tokenizer, INLINE_HTML_SPAN_TAGS, HTML_CONTAINER_TAGS } from './tokenizer.js';
 import { Schema, Fragment } from 'prosemirror-model';
 import { schema as commonSchema, MarkdownParser, MarkdownSerializer, MarkdownSerializerState, defaultMarkdownParser, defaultMarkdownSerializer } from 'prosemirror-markdown';
 import { tableNodes } from 'prosemirror-tables';

@@ -75,6 +75,205 @@ tokenizer.inline.ruler.after('escape', 'folio_math', (state, silent) => {
 // round-trip. Anything else falls through to the default single-tag
 // tokenization below, which keeps the previous code-chip rendering.
 export const INLINE_HTML_SPAN_TAGS = ['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'del', 'dfn', 'em', 'i', 'ins', 'kbd', 'mark', 'meter', 'progress', 'q', 'ruby', 'rp', 'rt', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup', 'u', 'var', 'wbr'];
+export const HTML_CONTAINER_TAGS = new Set([
+  'details', 'div', 'blockquote', 'section', 'article', 'aside',
+  'figure', 'figcaption', 'header', 'footer', 'main', 'nav',
+  'address', 'center', 'dialog', 'fieldset', 'form', 'hgroup',
+  'search', 'table', 'ul', 'ol', 'dl'
+]);
+const HTML_RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+const HTML_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+function scanHtmlContainerTags(source) {
+  const text = String(source || ''), lower = text.toLowerCase(), tags = [];
+  const isSpace = ch => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+  let index = 0;
+  while (index < text.length) {
+    const open = text.indexOf('<', index);
+    if (open < 0) break;
+    index = open;
+    if (text.startsWith('<!--', index)) {
+      const end = text.indexOf('-->', index + 4);
+      if (end < 0) break;
+      index = end + 3;
+      continue;
+    }
+    if (text.startsWith('<![CDATA[', index)) {
+      const end = text.indexOf(']]>', index + 9);
+      if (end < 0) break;
+      index = end + 3;
+      continue;
+    }
+    if (text.startsWith('<!', index) || text.startsWith('<?', index)) {
+      const end = text.indexOf('>', index + 2);
+      if (end < 0) break;
+      index = end + 1;
+      continue;
+    }
+    if (text[index + 1] === '/') {
+      let cursor = index + 2;
+      while (cursor < text.length && isSpace(text[cursor])) cursor++;
+      const start = cursor;
+      while (cursor < text.length && /[A-Za-z0-9:_-]/.test(text[cursor])) cursor++;
+      const name = lower.slice(start, cursor);
+      const end = text.indexOf('>', cursor);
+      if (end < 0) break;
+      index = end + 1;
+      if (name && HTML_CONTAINER_TAGS.has(name)) tags.push({ type: 'close', name });
+      continue;
+    }
+    if (!/[A-Za-z]/.test(text[index + 1] || '')) { index++; continue; }
+    let cursor = index + 1;
+    const nameStart = cursor;
+    while (cursor < text.length && /[A-Za-z0-9:_-]/.test(text[cursor])) cursor++;
+    const name = lower.slice(nameStart, cursor);
+    let selfClosing = false, closed = false;
+    while (cursor < text.length) {
+      while (cursor < text.length && isSpace(text[cursor])) cursor++;
+      if (cursor >= text.length) break;
+      if (text[cursor] === '>') { closed = true; cursor++; break; }
+      if (text[cursor] === '/') { selfClosing = true; cursor++; continue; }
+      selfClosing = false;
+      const attrStart = cursor;
+      while (cursor < text.length && !isSpace(text[cursor]) && !/[=>/]/.test(text[cursor])) cursor++;
+      if (cursor === attrStart) { cursor++; continue; }
+      while (cursor < text.length && isSpace(text[cursor])) cursor++;
+      if (text[cursor] === '=') {
+        cursor++;
+        while (cursor < text.length && isSpace(text[cursor])) cursor++;
+        const quote = text[cursor];
+        if (quote === '"' || quote === "'") {
+          cursor++;
+          while (cursor < text.length && text[cursor] !== quote) cursor++;
+          if (cursor < text.length) cursor++;
+        } else {
+          while (cursor < text.length && !isSpace(text[cursor]) && text[cursor] !== '>') cursor++;
+        }
+      }
+    }
+    if (!closed) break;
+    index = cursor;
+    if (HTML_CONTAINER_TAGS.has(name) && !selfClosing && !HTML_VOID_TAGS.has(name)) {
+      tags.push({ type: 'open', name });
+    }
+    if (HTML_RAW_TEXT_TAGS.has(name) && !selfClosing) {
+      if (name === 'plaintext') break;
+      let search = index, close = -1;
+      while ((search = lower.indexOf(`</${name}`, search)) >= 0) {
+        const after = text[search + 2 + name.length];
+        if (!after || isSpace(after) || after === '>' || after === '/') { close = search; break; }
+        search += 2 + name.length;
+      }
+      if (close < 0) break;
+      index = close;
+    }
+  }
+  return tags;
+}
+
+function hasUnclosedHtmlContainer(html) {
+  const stack = [];
+  for (const tag of scanHtmlContainerTags(html)) {
+    if (tag.type === 'open') stack.push(tag.name);
+    else {
+      const idx = stack.lastIndexOf(tag.name);
+      if (idx >= 0) stack.length = idx;
+    }
+  }
+  return stack.length > 0;
+}
+
+function mergeHtmlContainers(expanded, offsets, state) {
+  if (!expanded.some(token => token.type === 'html_block')) return expanded;
+  const topBlocks = [];
+  for (let i = 0; i < expanded.length; i++) {
+    const token = expanded[i];
+    let endIdx = i;
+    if (token.nesting === 1) {
+      let depth = 1;
+      while (endIdx + 1 < expanded.length && depth > 0) {
+        const next = expanded[++endIdx];
+        if (next.nesting === 1) depth++;
+        else if (next.nesting === -1) depth--;
+      }
+    }
+    topBlocks.push({ startIdx: i, endIdx, token, map: token.map });
+    i = endIdx;
+  }
+  const openFrames = [];
+  const merges = [];
+  const applyTags = (html, blockIndex, allowStart) => {
+    for (const tag of scanHtmlContainerTags(html)) {
+      if (tag.type === 'open') {
+        if (allowStart || openFrames.length > 0) openFrames.push({ tag: tag.name, blockIndex });
+      } else {
+        let idx = -1;
+        for (let k = openFrames.length - 1; k >= 0; k--) {
+          if (openFrames[k].tag === tag.name) { idx = k; break; }
+        }
+        if (idx >= 0) {
+          const startBlock = openFrames[idx].blockIndex;
+          if (blockIndex > startBlock) merges.push({ start: startBlock, end: blockIndex });
+          openFrames.length = idx;
+        }
+      }
+    }
+  };
+  for (let b = 0; b < topBlocks.length; b++) {
+    const { startIdx, endIdx, token } = topBlocks[b];
+    if (token.type === 'html_block') {
+      applyTags(token.content, b, true);
+    } else if (openFrames.length > 0 && !['fence', 'code_block', 'math_block', 'raw_block'].includes(token.type)) {
+      for (let j = startIdx; j <= endIdx; j++) {
+        const inner = expanded[j];
+        if (inner.type === 'html_block') applyTags(inner.content, b, false);
+        else if (inner.type === 'inline') {
+          for (const child of inner.children || []) {
+            if (child.type === 'html_inline') applyTags(child.content, b, false);
+          }
+        }
+      }
+    } else if (openFrames.length === 0 && startIdx < endIdx) {
+      let splitInnerHtml = false;
+      for (let j = startIdx + 1; j <= endIdx; j++) {
+        if (expanded[j].type === 'html_block' && hasUnclosedHtmlContainer(expanded[j].content)) {
+          splitInnerHtml = true;
+          break;
+        }
+      }
+      if (splitInnerHtml) merges.push({ start: b, end: b });
+    }
+  }
+  if (!merges.length) return expanded;
+  merges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const coalesced = [merges[0]];
+  for (let i = 1; i < merges.length; i++) {
+    const prev = coalesced[coalesced.length - 1];
+    const next = merges[i];
+    if (next.start <= prev.end) prev.end = Math.max(prev.end, next.end);
+    else coalesced.push({ ...next });
+  }
+  const mergedExpanded = [];
+  let m = 0;
+  for (let b = 0; b < topBlocks.length; b++) {
+    if (m < coalesced.length && b === coalesced[m].start) {
+      const range = coalesced[m++];
+      const startMap = topBlocks[range.start].map;
+      const endMap = topBlocks[range.end].map;
+      if (startMap && endMap) {
+        const merged = new state.Token('raw_block', '', 0);
+        merged.map = [startMap[0], endMap[1]];
+        merged.content = state.src.slice(offsets[startMap[0]], offsets[endMap[1]] ?? state.src.length);
+        mergedExpanded.push(merged);
+        b = range.end;
+        continue;
+      }
+    }
+    const { startIdx, endIdx } = topBlocks[b];
+    for (let j = startIdx; j <= endIdx; j++) mergedExpanded.push(expanded[j]);
+  }
+  return mergedExpanded;
+}
 tokenizer.inline.ruler.before('html_inline', 'folio_html_span', (state, silent) => {
   if (state.env.folioHeadingText) return false;
   if (state.src.charCodeAt(state.pos) !== 0x3C /* < */) return false;
@@ -130,9 +329,10 @@ tokenizer.core.ruler.after('inline', 'folio_structure', state => {
   // native-sanitized projection plus their exact, editable source. Never
   // serialize unknown syntax as escaped ordinary prose after a nearby edit.
   const offsets = [0]; for (let i = 0; i < state.src.length; i++) if (state.src[i] === '\n') offsets.push(i + 1);
+  const containerMerged = mergeHtmlContainers(expanded, offsets, state);
   const result = [];
-  for (let i = 0; i < expanded.length; i++) {
-    const token = expanded[i];
+  for (let i = 0; i < containerMerged.length; i++) {
+    const token = containerMerged[i];
     if (token.level === 0 && token.map && token.nesting !== -1 && !['fence', 'code_block', 'math_block', 'raw_block', 'html_block'].includes(token.type)) {
       const raw = state.src.slice(offsets[token.map[0]], offsets[token.map[1]] ?? state.src.length);
       // A shortcode needs at least one non-hyphen character.  Otherwise the
@@ -157,8 +357,8 @@ tokenizer.core.ruler.after('inline', 'folio_structure', state => {
         // terminate this scan early (their level is not their real depth).
         if (token.nesting === 1) {
           let depth = 1;
-          while (i + 1 < expanded.length && depth > 0) {
-            const next = expanded[++i];
+          while (i + 1 < containerMerged.length && depth > 0) {
+            const next = containerMerged[++i];
             if (next.nesting === 1) depth++;
             else if (next.nesting === -1) depth--;
           }

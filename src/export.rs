@@ -946,6 +946,17 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown tr:nth-child(even){background:color-mix(in srgb,var(--fg) 3%,var(--bg))}
 .markdown img{display:block;max-width:100%;height:auto;border-radius:8px;margin:1.2em 0}
 .markdown hr{border:0;border-top:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));margin:2em 0}
+.markdown details{margin:1.15em 0;padding:.6em .95em;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 35%,transparent)}
+.markdown details>summary{cursor:pointer;font-weight:500;color:var(--fg);border-radius:4px}
+.markdown details>summary:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+.markdown details[open]>summary{margin-bottom:.75em}
+.markdown details>:last-child{margin-bottom:0}
+.markdown [align="left"]{text-align:left}
+.markdown [align="center"]{text-align:center}
+.markdown [align="right"]{text-align:right}
+.markdown [align="justify"]{text-align:justify}
+.markdown [align="center"]>img,.markdown [align="center"]>p>img,.markdown [align="center"]>a>img,.markdown [align="center"]>p>a>img{margin-left:auto;margin-right:auto}
+.markdown kbd{font-family:var(--font-mono);font-size:.8em;border:1px solid var(--line);padding:2px 5px;border-radius:4px;color:var(--muted);white-space:nowrap}
 .markdown mark{color:var(--fg);background:var(--selection);border-radius:3px}
 .markdown dl{margin:0 0 1.15em}
 .markdown dt{font-weight:700;margin-top:.5em}

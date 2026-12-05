@@ -373,7 +373,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     onPresentation: editorPresentation, message: toast, loadKatex, remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
     revealSource: (from, to) => revealSourceForEdit(from, to), editValue, editClipboard,
     openLink(href) { const anchor = document.createElement('a'); anchor.setAttribute('href', href); followPreviewLink(anchor); },
-    async renderExtension(source) {
+    async renderExtension(source, frame = null) {
       const snapshot = current.content;
       const revision = outlineRevision;
       const allowedRemote = remoteImages === true;
@@ -393,7 +393,10 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       const byLine = await extensionCache;
       if (current !== documentAtOpen || (remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
       if (current.content !== snapshot) return editorOptions.renderExtension(source);
-      const offset = snapshot.indexOf(source), line = offset < 0 ? -1 : snapshot.slice(0, offset).split('\n').length;
+      const offset = Number.isInteger(frame?.from) && snapshot.slice(frame.from, frame.from + source.length) === source
+        ? frame.from
+        : snapshot.indexOf(source);
+      const line = offset < 0 ? -1 : snapshot.slice(0, offset).split('\n').length;
       const match = byLine.get(line);
       if (match?.matches('h1,h2,h3,h4,h5,h6')) match.dataset.folioOutlineRevision = String(revision);
       let html = match?.outerHTML;

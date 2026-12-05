@@ -78,7 +78,39 @@ const serializerNodes = {
   }
 };
 const serializerMarks = { ...defaultMarkdownSerializer.marks, strike: { open: '~~', close: '~~', mixable: true, expelEnclosingWhitespace: true } };
-export const serializer = new MarkdownSerializer(serializerNodes, serializerMarks);
+// Keep ProseMirror's delimiter and mark handling. Its state reads the end of
+// the output frequently, so bound the string it reads and join once at the end.
+class BufferedSerializerState extends MarkdownSerializerState {
+  parts = [];
+
+  flushOutput() {
+    if (this.out.length <= 4096) return;
+    // text() may inspect the final two characters and rewrite a trailing !.
+    this.parts.push(this.out.slice(0, -2));
+    this.out = this.out.slice(-2);
+  }
+
+  atBlank() {
+    this.flushOutput();
+    return super.atBlank();
+  }
+
+  write(content) {
+    this.flushOutput();
+    super.write(content);
+  }
+}
+
+class BufferedMarkdownSerializer extends MarkdownSerializer {
+  serialize(content, options) {
+    const state = new BufferedSerializerState(this.nodes, this.marks, { ...this.options, ...options });
+    state.renderContent(content);
+    state.parts.push(state.out);
+    return state.parts.join('');
+  }
+}
+
+export const serializer = new BufferedMarkdownSerializer(serializerNodes, serializerMarks);
 
 // Table cells are GFM inline content.  A hard break must be written as a real
 // <br>, not the normal block serializer's backslash+newline (which a blind
@@ -260,14 +292,19 @@ export function updateSource(doc, previous) {
   const oldCount = oldSegments.length;
   const newCount = doc.childCount;
   const segments = [], gaps = [];
-  let source = '';
   let pendingGap = oldCount ? (oldGaps[0] ?? '') : '';
-  source += pendingGap;
-  const newline = /\r\n/.test(previous.source || source) ? '\r\n' : '\n';
+  const parts = [pendingGap];
+  let sourceLength = pendingGap.length, tail = pendingGap.slice(-4);
+  const newline = /\r\n/.test(previous.source || pendingGap) ? '\r\n' : '\n';
+  const append = text => {
+    parts.push(text);
+    sourceLength += text.length;
+    tail = (tail + text.slice(-4)).slice(-4);
+  };
 
   const addGapText = text => {
     if (!text) return;
-    source += text;
+    append(text);
     pendingGap += text;
   };
   const appendGapText = text => {
@@ -279,16 +316,16 @@ export function updateSource(doc, previous) {
     addGapText(text);
   };
   const addSegment = (node, raw) => {
-    const from = source.length;
-    source += raw;
-    segments.push({ node, from, to: source.length, raw });
+    const from = sourceLength;
+    append(raw);
+    segments.push({ node, from, to: sourceLength, raw });
     gaps.push(pendingGap);
     pendingGap = '';
   };
   const addSeparator = () => {
-    if (!source) return;
-    if (source.endsWith(newline + newline)) return;
-    addGapText(source.endsWith(newline) ? newline : newline + newline);
+    if (!sourceLength) return;
+    if (tail.endsWith(newline + newline)) return;
+    addGapText(tail.endsWith(newline) ? newline : newline + newline);
   };
   let deletedAtStart = false;
   let changedBefore = false;
@@ -325,12 +362,15 @@ export function updateSource(doc, previous) {
     if (!oldIndices.has(segment.node)) oldIndices.set(segment.node, []);
     oldIndices.get(segment.node).push(index);
   });
-  const anchors = [];
+  const anchors = [], indexCursors = new Map();
   let lastOld = -1;
   for (let index = 0; index < newCount; index++) {
-    const indices = oldIndices.get(doc.child(index));
+    const node = doc.child(index), indices = oldIndices.get(node);
     if (!indices) continue;
-    const oldIndex = indices.find(candidate => candidate > lastOld);
+    let cursor = indexCursors.get(node) || 0;
+    while (indices[cursor] <= lastOld) cursor++;
+    const oldIndex = indices[cursor];
+    indexCursors.set(node, cursor + 1);
     if (oldIndex === undefined) continue;
     anchors.push({ newIndex: index, oldIndex });
     lastOld = oldIndex;
@@ -351,8 +391,8 @@ export function updateSource(doc, previous) {
       // A changed/inserted/deleted hunk may have consumed the separator that
       // used to sit between blocks.  Restore a blank-line boundary before the
       // next unchanged block rather than letting paragraphs merge on reparse.
-      const boundaryBlank = source.endsWith(newline + newline) ||
-        (source.endsWith(newline) && gap.startsWith(newline));
+      const boundaryBlank = tail.endsWith(newline + newline) ||
+        (tail.endsWith(newline) && gap.startsWith(newline));
       if (changedBefore && !boundaryBlank) addSeparator();
       appendGapText(gap);
     }
@@ -368,7 +408,7 @@ export function updateSource(doc, previous) {
   gaps.push(pendingGap);
 
   return {
-    doc, source,
+    doc, source: parts.join(''),
     prefix: gaps[0] ?? previous.prefix ?? '',
     segments, gaps, ledger: null
   };

@@ -127,6 +127,31 @@ function refreshEditorOutline(force = false, background = !force) {
   const headings = documentLimited ? sourceOutline(source) : (!sourceMode && editor.getHeadings?.()) || window.FolioEditor.headings(source);
   applyEditorOutline(headings, sourceMode);
 }
+function createEditorOutlineEntry(key) {
+  const button = document.createElement('button'); button.className = 'outline-link'; button.tabIndex = -1;
+  const entry = { button, key };
+  button.onclick = () => {
+    const caret = headingCaretOffset(entry.offset);
+    if (documentMode === 'source') { jumpToSource(caret); setActiveOutline(outlineEntries.indexOf(entry), { instant: true }); return; }
+    // Claim the highlight first so rapid scroll events from this jump do
+    // not repaint it, then place the heading on the spy line the follower
+    // reads. Same offset both sides means the follower converges on the
+    // clicked heading instead of the one above it. Instant: a jump must
+    // land, never animate past intermediate headings.
+    suppressOutlineFollow(600);
+    editor.selectRange(caret);
+    const index = outlineEntries.indexOf(entry);
+    setActiveOutline(index, { instant: true });
+    const target = entry.element;
+    if (target?.isConnected) {
+      const reader = $('reader-scroll');
+      const behavior = reader.style.scrollBehavior; reader.style.scrollBehavior = 'auto';
+      reader.scrollTop += target.getBoundingClientRect().top - reader.getBoundingClientRect().top - OUTLINE_SPY_OFFSET;
+      reader.style.scrollBehavior = behavior;
+    }
+  };
+  return entry;
+}
 function applyEditorOutline(headings, sourceMode) {
   $('outline').hidden = !headings.length || !dockVisible || dockTab !== 'outline'; $('outline-divider').hidden = $('outline').hidden;
   const previousEntries = outlineEntries;
@@ -171,28 +196,7 @@ function applyEditorOutline(headings, sourceMode) {
     const key = heading.key || 'source:' + id;
     let entry = previousByKey.get(key);
     if (!entry) {
-      const button = document.createElement('button'); button.className = 'outline-link'; button.tabIndex = -1;
-      entry = { button, key };
-      button.onclick = () => {
-        const caret = headingCaretOffset(entry.offset);
-        if (documentMode === 'source') { jumpToSource(caret); setActiveOutline(outlineEntries.indexOf(entry), { instant: true }); return; }
-        // Claim the highlight first so rapid scroll events from this jump do
-        // not repaint it, then place the heading on the spy line the follower
-        // reads. Same offset both sides means the follower converges on the
-        // clicked heading instead of the one above it. Instant: a jump must
-        // land, never animate past intermediate headings.
-        suppressOutlineFollow(600);
-        editor.selectRange(caret);
-        const index = outlineEntries.indexOf(entry);
-        setActiveOutline(index, { instant: true });
-        const target = entry.element;
-        if (target?.isConnected) {
-          const reader = $('reader-scroll');
-          const behavior = reader.style.scrollBehavior; reader.style.scrollBehavior = 'auto';
-          reader.scrollTop += target.getBoundingClientRect().top - reader.getBoundingClientRect().top - OUTLINE_SPY_OFFSET;
-          reader.style.scrollBehavior = behavior;
-        }
-      };
+      entry = createEditorOutlineEntry(key);
       treeChanged = true;
     }
     if (entry !== previousEntries[nextEntries.length] || entry.level !== heading.level) treeChanged = true;

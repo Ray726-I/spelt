@@ -822,7 +822,8 @@ export function buildLedger(source, doc, options = {}) {
 
   function mapTableRow(pmNode, pmFrom, row) {
     const owner = ctx.addOwner('table_row', pmNode, pmFrom, row.from, row.to, 'exact');
-    const delimiters = row.children.filter(child => child.name === 'TableDelimiter').sort((a, b) => a.from - b.from);
+    const delimiters = row.children.filter(child => child.name === 'TableDelimiter');
+    const sourceCells = row.children.filter(child => child.name === 'TableCell');
     const ranges = [];
     let start = row.from, index = 0;
     if (delimiters.length && delimiters[0].from === row.from) { start = delimiters[0].to; index = 1; }
@@ -835,7 +836,7 @@ export function buildLedger(source, doc, options = {}) {
 
     const cells = [];
     pmNode.forEach((child, offset) => cells.push({ child, pmFrom: pmFrom + 1 + offset }));
-    let mapped = 0;
+    let sourceIndex = 0;
     for (let i = 0; i < cells.length; i++) {
       const { child, pmFrom: cellPm } = cells[i];
       if (!['table_cell', 'table_header'].includes(child.type.name) || i >= ranges.length) {
@@ -843,8 +844,9 @@ export function buildLedger(source, doc, options = {}) {
         continue;
       }
       const range = trimSpace(source, ranges[i].from, ranges[i].to);
-      mapTableCell(child, cellPm, range, row, range.from);
-      mapped++;
+      while (sourceIndex < sourceCells.length && sourceCells[sourceIndex].to < range.to) sourceIndex++;
+      const sourceCell = sourceCells[sourceIndex];
+      mapTableCell(child, cellPm, range, sourceCell?.from <= range.from ? sourceCell : null);
     }
     if (cells.length !== ranges.length) {
       owner.confidence = 'partial'; owner.supported = false;
@@ -854,9 +856,8 @@ export function buildLedger(source, doc, options = {}) {
     aggregate(owner);
   }
 
-  function mapTableCell(pmNode, pmFrom, range, row) {
+  function mapTableCell(pmNode, pmFrom, range, sourceCell) {
     const owner = ctx.addOwner(pmNode.type.name, pmNode, pmFrom, range.from, range.to);
-    const sourceCell = row.children.find(child => child.name === 'TableCell' && child.from <= range.from && child.to >= range.to);
     let paragraphMapped = false;
     pmNode.forEach((child, offset) => {
       const childPm = pmFrom + 1 + offset;
@@ -938,8 +939,7 @@ export function buildLedger(source, doc, options = {}) {
   }
 
   function aggregate(owner) {
-    const pool = Number.isInteger(owner.childStart) ? owners.slice(owner.childStart) : owners;
-    const children = pool.filter(candidate => candidate.id !== owner.id && candidate.pmFrom >= owner.pmFrom && candidate.pmTo <= owner.pmTo);
+    const children = owners.slice(owner.childStart + 1);
     if (!children.length) {
       if (owner.confidence !== 'unmapped') owner.confidence = 'unmapped';
       owner.supported = false;
@@ -1105,7 +1105,7 @@ export function buildLedger(source, doc, options = {}) {
     partial: partialOwners > 0
   };
 
-  return {
+  const ledger = {
     source,
     doc,
     owners,
@@ -1118,6 +1118,8 @@ export function buildLedger(source, doc, options = {}) {
     supported: metadata.complete,
     complete: metadata.complete
   };
+  indexLedger(ledger);
+  return ledger;
 }
 
 function findRunSource(runs, offset, bias) {
@@ -1187,14 +1189,86 @@ export function ownerAtRichStart(ledger, position, type) {
   return null;
 }
 
-function ownerAtSource(owners, offset) {
-  let best = null;
-  for (const owner of owners) {
-    if (owner.sourceFrom <= offset && owner.sourceTo >= offset) {
-      if (!best || (owner.sourceTo - owner.sourceFrom) < (best.sourceTo - best.sourceFrom)) best = owner;
-    }
+const ledgerIndices = new WeakMap();
+const ownerIndices = new WeakMap();
+function lookupsFor(ledger) { return ledgerIndices.get(ledger) ?? ownerIndices.get(ledger.owners); }
+export function indexLedger(ledger, previous) {
+  const existing = previous && lookupsFor(previous);
+  if (existing) {
+    ledgerIndices.set(ledger, existing);
+    ownerIndices.set(ledger.owners, existing);
+    return;
   }
-  return best;
+  const { owners, runs } = ledger, headings = [];
+  for (let index = 0; index < owners.length; index++) {
+    if (owners[index].type === 'heading' || owners[index].type === 'raw_block') headings.push(index);
+  }
+  const indices = {
+    headings,
+    bounds: { source: ownerBounds(owners, 'sourceFrom', 'sourceTo'), pm: ownerBounds(owners, 'pmFrom', 'pmTo') },
+    ordered: {
+      source: runs.every((run, i) => !i || runs[i - 1].sourceTo <= run.sourceTo),
+      pm: runs.every((run, i) => !i || (runs[i - 1].pmFrom <= run.pmFrom && runs[i - 1].pmTo <= run.pmTo))
+    }
+  };
+  ledgerIndices.set(ledger, indices);
+  ownerIndices.set(owners, indices);
+}
+export function headingOwnerIndices(ledger) { return lookupsFor(ledger)?.headings; }
+export function runsOrdered(ledger, axis) { return lookupsFor(ledger)?.ordered[axis]; }
+
+// Store owner indices so shifted ledgers can read the new offsets without
+// building an index over the whole lazy array after every edit.
+function ownerBounds(owners, start, end) {
+  const bounds = new Uint32Array(owners.length);
+  let max = 0;
+  for (let i = 0; i < owners.length; i++) {
+    if (i && owners[i - 1][start] > owners[i][start]) return null;
+    if (owners[i][end] > owners[max][end]) max = i;
+    bounds[i] = max;
+  }
+  return bounds;
+}
+
+function lowerBound(length, predicate) {
+  let low = 0, high = length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (predicate(mid)) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
+function ownersAt(ledger, position, axis) {
+  const start = axis + 'From', end = axis + 'To';
+  const { owners } = ledger, bounds = lookupsFor(ledger)?.bounds[axis];
+  if (!bounds) return owners.filter(owner => owner[start] <= position && owner[end] >= position);
+  const last = lowerBound(owners.length, i => owners[i][start] > position);
+  const first = lowerBound(last, i => owners[bounds[i]][end] >= position);
+  const matches = [];
+  for (let i = first; i < last; i++) {
+    const owner = owners[i];
+    if (owner[end] >= position) matches.push(owner);
+  }
+  return matches;
+}
+
+function adjacentRuns(ledger, position, axis) {
+  const start = axis + 'From', end = axis + 'To';
+  const { runs } = ledger;
+  if (!runsOrdered(ledger, axis)) {
+    let previous = null, next = null;
+    for (const run of runs) {
+      if (run[end] <= position && (!previous || run[end] > previous[end])) previous = run;
+      if (run[start] >= position && (!next || run[start] < next[start])) next = run;
+    }
+    return [previous, next];
+  }
+  const last = lowerBound(runs.length, i => runs[i][end] > position) - 1;
+  const previous = last < 0 ? null : runs[lowerBound(last, i => runs[i][end] >= runs[last][end])];
+  const next = runs[lowerBound(runs.length, i => runs[i][start] >= position)] ?? null;
+  return [previous, next];
 }
 
 function mapSourceInRun(run, offset, bias) {
@@ -1243,9 +1317,11 @@ export function mapSource(ledger, offset, options = {}) {
       source: position
     };
   }
-  const previous = ledger.runs.filter(candidate => candidate.sourceTo <= position).sort((a, b) => b.sourceTo - a.sourceTo)[0] || null;
-  const next = ledger.runs.filter(candidate => candidate.sourceFrom >= position).sort((a, b) => a.sourceFrom - b.sourceFrom)[0] || null;
-  const owner = ownerAtSource(ledger.owners, position);
+  const [previous, next] = adjacentRuns(ledger, position, 'source');
+  let owner = null;
+  for (const candidate of ownersAt(ledger, position, 'source')) {
+    if (!owner || candidate.sourceTo - candidate.sourceFrom < owner.sourceTo - owner.sourceFrom) owner = candidate;
+  }
   if (owner && owner.confidence === 'unmapped') {
     return {
       pm: bias === 'left' ? owner.pmFrom : owner.pmTo,
@@ -1323,9 +1399,8 @@ export function mapRich(ledger, position, options = {}) {
       pm: pmPosition
     };
   }
-  const previous = ledger.runs.filter(candidate => candidate.pmTo <= pmPosition).sort((a, b) => b.pmTo - a.pmTo)[0] || null;
-  const next = ledger.runs.filter(candidate => candidate.pmFrom >= pmPosition).sort((a, b) => a.pmFrom - b.pmFrom)[0] || null;
-  const owners = ledger.owners.filter(owner => owner.pmFrom <= pmPosition && owner.pmTo >= pmPosition);
+  const [previous, next] = adjacentRuns(ledger, pmPosition, 'pm');
+  const owners = ownersAt(ledger, pmPosition, 'pm');
   const unmappedOwner = owners.find(owner => owner.confidence === 'unmapped') || null;
   if (unmappedOwner) {
     return {

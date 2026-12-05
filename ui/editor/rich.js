@@ -112,28 +112,20 @@ export function rawTaskMarkers(source) {
 // may be non-collapsed in source even when its projected ProseMirror selection
 // collapsed at a non-injective syntax boundary; in that case the caller uses
 // the logical interval instead of this helper.
+const graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
 function graphemeUnit(text, position, backward) {
   if (backward) {
     if (position <= 0) return null;
-    let start = position - 1;
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.slice(0, position));
-      for (const part of segments) start = part.index;
-    } else {
-      const previous = Array.from(text.slice(0, position)).pop();
-      start = position - previous.length;
-    }
-    return { from: start, to: position };
+    const start = graphemes?.segment(text.slice(0, position)).containing(position - 1)?.index;
+    const fallback = /[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(Math.max(0, position - 2), position)) ? 2 : 1;
+    return { from: start ?? position - fallback, to: position };
   }
   if (position >= text.length) return null;
-  let end = position + 1;
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    const first = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.slice(position))[Symbol.iterator]().next().value;
-    if (first) end = position + first.segment.length;
-  } else {
-    end = position + Array.from(text.slice(position))[0].length;
-  }
-  return { from: position, to: end };
+  const length = graphemes?.segment(text.slice(position)).containing(0)?.segment.length
+    ?? (text.codePointAt(position) > 0xffff ? 2 : 1);
+  return { from: position, to: position + length };
 }
 
 function button(label, action) {
@@ -459,7 +451,8 @@ export function createRichEditor(parent, options) {
 
   const sourceSelection = state => {
     if (bookmarkRange(state)) return { anchor: bookmark.anchor, head: bookmark.head };
-    return { anchor: richToSource(model, state.selection.anchor), head: richToSource(model, state.selection.head) };
+    const anchor = richToSource(model, state.selection.anchor);
+    return { anchor, head: state.selection.empty ? anchor : richToSource(model, state.selection.head) };
   };
   // In-buffer source access for links, math and images. The Markdown buffer
   // stays the truth; these helpers only select the exact syntax range in the

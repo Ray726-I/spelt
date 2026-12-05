@@ -9,6 +9,16 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
   try {
     await page.evaluate(() => { if (document.getElementById('outline').hidden) setOutline(true); });
     await page.waitForFunction(() => outlineEntries.length === 4);
+    await page.evaluate(async () => {
+      window.replacedEditor = new WeakRef($('preview').querySelector('.ProseMirror'));
+      await requestOpenLocation('/tmp/outline-replacement.md');
+    });
+    await page.waitForFunction(() => outlineEntries.length === 4);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('HeapProfiler.collectGarbage');
+    assert.equal(await page.evaluate(() => Boolean(window.replacedEditor.deref())), false,
+      'the new outline must not retain the replaced editor');
+    await cdp.detach();
     await page.evaluate(() => {
       window.FolioEditor.headings = () => { throw new Error('ordinary outline refresh must reuse parsed metadata'); };
       window.originalOutlineButtons = outlineEntries.map(entry => entry.button);

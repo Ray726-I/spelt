@@ -1,3 +1,5 @@
+import { headingOwnerIndices } from './source-ledger.js';
+
 // Heading identity belongs to a document's transaction history, never its label
 // or a source offset (both change during ordinary typing).
 export function headingFromRawBlock(raw) {
@@ -10,6 +12,16 @@ export function headingFromRawBlock(raw) {
   const underline = lines[1] && /^[ \t]*(=+|-+)[ \t]*$/.exec(lines[1]);
   if (underline && first.trim()) return { level: underline[1][0] === '=' ? 1 : 2, text: first.trim() };
   return null;
+}
+
+function* headingOwners(ledger) {
+  if (!ledger) return;
+  const indices = headingOwnerIndices(ledger);
+  if (indices) {
+    for (const index of indices) yield ledger.owners[index];
+  } else {
+    for (const owner of ledger.owners) if (owner.type === 'heading' || owner.type === 'raw_block') yield owner;
+  }
 }
 
 export function createHeadingMetadata() {
@@ -37,7 +49,7 @@ export function createHeadingMetadata() {
   }
   function splice(previous, next, edit) {
     const starts = new Map();
-    for (const owner of previous.ledger?.owners || []) {
+    for (const owner of headingOwners(previous.ledger)) {
       const identity = positions.get(owner.pmFrom);
       if (!identity) continue;
       const start = owner.sourceFrom;
@@ -48,7 +60,7 @@ export function createHeadingMetadata() {
       starts.set(shifted, identity);
     }
     positions = new Map();
-    for (const owner of next.ledger?.owners || []) {
+    for (const owner of headingOwners(next.ledger)) {
       const identity = starts.get(owner.sourceFrom);
       if (identity?.type === owner.type) positions.set(owner.pmFrom, identity);
     }
@@ -58,8 +70,7 @@ export function createHeadingMetadata() {
     if (cachedModel === model) return cached;
     if (!model.ledger) return null;
     const result = [], nextPositions = new Map();
-    for (const owner of model.ledger?.owners || []) {
-      if (owner.type !== 'heading' && owner.type !== 'raw_block') continue;
+    for (const owner of headingOwners(model.ledger)) {
       const node = owner.node;
       if (!node || owner.confidence !== 'exact') { cachedModel = model; return cached = null; }
       let label = labels.get(node);

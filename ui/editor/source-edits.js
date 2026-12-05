@@ -13,7 +13,7 @@
  * matches blocks by equality, rebuilds source from serialized blocks, or
  * mutates its inputs.
  */
-import { buildLedger, mapSource, mapRich, applySourcePatches } from './source-ledger.js';
+import { buildLedger, mapSource, mapRich, applySourcePatches, indexLedger, runsOrdered } from './source-ledger.js';
 import { parseSource, HTML_CONTAINER_TAGS } from './model.js';
 import { Fragment, Slice } from 'prosemirror-model';
 
@@ -140,17 +140,22 @@ function firstAtOrAfter(records, field, position) {
   while (low < high) { const mid = (low + high) >> 1; if (records[mid][field] < position) low = mid + 1; else high = mid; }
   return low;
 }
-function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline) {
-  const currentRuns = previous.ledger.runs;
-  let index = firstAtOrAfter(currentRuns, 'pmFrom', step.from);
-  while (index > 0 && currentRuns[index - 1].pmTo >= step.to) index--;
-  let editedRun = -1;
-  for (; index < currentRuns.length && currentRuns[index].pmFrom <= step.from; index++) {
-    const run = currentRuns[index];
-    if (run.linear && run.kind === 'text' && run.text.length && run.pmTo >= step.to
+function editableRunIndex(runs, step, patch) {
+  let index = firstAtOrAfter(runs, 'pmFrom', step.from);
+  while (index > 0 && runs[index - 1].pmTo >= step.to) index--;
+  for (; index < runs.length && runs[index].pmFrom <= step.from; index++) {
+    const run = runs[index];
+    if (run.ownerId === patch.ownerId && run.linear && run.kind === 'text' && run.text.length && run.pmTo >= step.to
         && run.sourceTo - run.sourceFrom === run.text.length
-        && run.sourceFrom + step.from - run.pmFrom === patch.from) { editedRun = index; break; }
+        && run.sourceFrom + step.from - run.pmFrom === patch.from) return index;
   }
+  return -1;
+}
+
+function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline) {
+  if (runsOrdered(previous.ledger, 'pm') === false) return null;
+  const currentRuns = previous.ledger.runs;
+  const editedRun = editableRunIndex(currentRuns, step, patch);
   if (editedRun < 0) return null;
   let base = previous, origin = textShifts.get(previous.ledger);
   let depth = origin?.depth || 1;
@@ -162,6 +167,7 @@ function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInli
       base = { ...previous, segments: Array.from(previous.segments), ledger: { ...ledger,
         owners, runs: Array.from(ledger.runs), gaps: Array.from(ledger.gaps),
         unmapped: Array.from(ledger.unmapped), ownerById: new Map(owners.map(owner => [owner.id, owner])) } };
+      indexLedger(base.ledger, ledger);
       depth = 1;
     }
     origin = null;
@@ -234,6 +240,7 @@ function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInli
   } });
   const ledger = { ...base.ledger, source, doc: intendedDoc, runs, owners, ownerById, gaps, unmapped,
     metadata: { ...base.ledger.metadata, sourceLength: source.length, docSize: intendedDoc.content.size, coverage: source.length ? (covered + totalSourceDelta) / source.length : 1 } };
+  indexLedger(ledger, base.ledger);
   textShifts.set(ledger, { base, editedRun, covered, edited, editedPmFrom, depth });
   const segments = lazyRecords(base.segments, (item, i) => {
     if (i < edited || (i > edited && totalSourceDelta === 0)) return item;
@@ -373,6 +380,7 @@ function shiftModel(previous, step, patch, insert, intendedDoc, verifiedInline =
       };
     })(),
   };
+  indexLedger(ledgerNext);
   // Segments: exactly one block changes, the rest shift.
   const nextSegments = segments.map((segment, index) => {
     const node = intendedDoc.child(index);
@@ -394,12 +402,14 @@ function shiftModel(previous, step, patch, insert, intendedDoc, verifiedInline =
 // source newlines nor surrounding blocks. Parse that exact slice (including its
 // heading markers), so linkification and delimiter flanking are checked by the
 // real parser, rather than guessed from an allowed-character regex.
-function tryIncremental(previousModel, step, intendedDoc) {
+function tryIncremental(previousModel, step, intendedDoc, appliedTransaction) {
   editDebug.reason = '';
   const ledger = previousModel?.ledger;
   if (!ledger || ledger.errors.length || !Array.isArray(previousModel.segments)) return fail('no-ledger');
-  const applied = step.apply(previousModel.doc);
-  if (applied.failed || !applied.doc.eq(intendedDoc)) return fail('transaction-mismatch');
+  if (!appliedTransaction) {
+    const applied = step.apply(previousModel.doc);
+    if (applied.failed || !applied.doc.eq(intendedDoc)) return fail('transaction-mismatch');
+  }
   const json = typeof step.toJSON === 'function' ? step.toJSON() : null;
   if (!json || json.stepType !== 'replace' || json.structure) return fail('structural-step');
   const insert = textSlice(json);
@@ -415,23 +425,30 @@ function tryIncremental(previousModel, step, intendedDoc) {
 
 // Sentence-ending periods preserve literal text. A dot inside a word may
 // create a link. Boundary whitespace can change block or cell syntax.
-const plainLine = /^\p{L}(?:[\p{L}\p{M}\p{N} \t.,;!?()'’–—-]*[\p{L}\p{M}\p{N}.,;!?()'’–—-])?$/u;
+const plainLine = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} \t.,;!?()'’–—-]*[\p{L}\p{M}\p{N}.,;!?()'’–—-])?$/u;
 const linkDot = /\.[^ \t]/;
+const listMarker = /^\d{1,9}[.)](?:[ \t]|$)/;
+const ordinaryText = /^[\p{L}\p{M}\p{N} ]*$/u;
 const fenceLine = /^ {0,3}(?:`{3,}|~{3,})/m;
 
 function verifiedTextReplacement(model, owner, segment, step, patch, insert, intendedDoc) {
   const { node, contentFrom, contentTo, pmContentFrom } = owner;
-  if (node.childCount !== 1 || !node.firstChild.isText || node.firstChild.marks.length ||
-      !Number.isInteger(contentFrom) || !Number.isInteger(contentTo) || !Number.isInteger(pmContentFrom) ||
-      patch.from < contentFrom || patch.to > contentTo ||
-      patch.to - patch.from - insert.length >= contentTo - contentFrom ||
-      step.from - pmContentFrom !== patch.from - contentFrom || step.to - pmContentFrom !== patch.to - contentFrom) return null;
-  const body = model.source.slice(contentFrom, contentTo);
-  if (body !== node.firstChild.text) return null;
+  if (!Number.isInteger(contentFrom) || !Number.isInteger(contentTo) || !Number.isInteger(pmContentFrom) ||
+      patch.from < contentFrom || patch.to > contentTo) return null;
+  const runs = model.ledger.runs;
+  const run = runsOrdered(model.ledger, 'pm') ? runs[editableRunIndex(runs, step, patch)] : null;
+  if (!run || run.pmTo - run.pmFrom <= step.to - step.from - insert.length) return null;
+  const { text: body } = run;
+  if (model.source.slice(run.sourceFrom, run.sourceTo) !== body) return null;
+  const localFrom = step.from - pmContentFrom, localTo = step.to - pmContentFrom;
+  const $from = node.resolve(localFrom);
+  const text = node.maybeChild($from.index());
+  const leaf = text?.isText ? text : node.maybeChild($from.index() - 1);
+  if (!leaf?.isText) return null;
   if (owner.type === 'code_block') {
     // An unindented top-level fence preserves literal body text. An edit
     // still needs the parser if the touched line could open or close one.
-    if (node !== segment.node || !/^(?:`{3,}|~{3,})/.test(segment.raw) || /[\u0000\r]/.test(insert)) return null;
+    if (node !== segment.node || node.childCount !== 1 || !/^(?:`{3,}|~{3,})/.test(segment.raw) || /[\u0000\r]/.test(insert)) return null;
     const start = Math.max(contentFrom, patch.from ? model.source.lastIndexOf('\n', patch.from - 1) + 1 : 0);
     const newline = model.source.indexOf('\n', patch.to);
     const end = newline < 0 ? contentTo : Math.min(contentTo, newline);
@@ -439,15 +456,24 @@ function verifiedTextReplacement(model, owner, segment, step, patch, insert, int
     const after = model.source.slice(start, patch.from) + insert + model.source.slice(patch.to, end);
     if (fenceLine.test(before) || fenceLine.test(after)) return null;
   } else {
-    const nextBody = body.slice(0, patch.from - contentFrom) + insert + body.slice(patch.to - contentFrom);
-    if (!plainLine.test(body) || !plainLine.test(nextBody) || linkDot.test(body) || linkDot.test(nextBody)) return null;
+    const from = patch.from - run.sourceFrom, to = patch.to - run.sourceFrom;
+    const nextBody = body.slice(0, from) + insert + body.slice(to);
+    if (node.childCount === 1 && !leaf.marks.length) {
+      if (!plainLine.test(body) || !plainLine.test(nextBody) || linkDot.test(body) || linkDot.test(nextBody) ||
+          listMarker.test(body) || listMarker.test(nextBody)) return null;
+    } else {
+      // Stay strictly within this literal run so Markdown delimiter flanking,
+      // URL recognition and surrounding syntax cannot change.
+      if (from <= 0 || to >= body.length || !ordinaryText.test(body) || !ordinaryText.test(insert)) return null;
+    }
   }
-  let candidate;
   try {
-    const slice = insert ? new Slice(Fragment.from(node.type.schema.text(insert)), 0, 0) : Slice.empty;
-    candidate = model.doc.replace(step.from, step.to, slice);
+    const slice = insert ? new Slice(Fragment.from(node.type.schema.text(insert, leaf.marks)), 0, 0) : Slice.empty;
+    if (!intendedDoc) return model.doc.replace(step.from, step.to, slice);
+    const candidate = node.replace(localFrom, localTo, slice);
+    return candidate.eq(intendedDoc.resolve(step.from).parent) ? intendedDoc : null;
   } catch { return null; }
-  return intendedDoc && !candidate.eq(intendedDoc) ? null : intendedDoc || candidate;
+
 }
 
 function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
@@ -524,7 +550,9 @@ export function tryTextEdits(previousModel, transactions, intendedDoc) {
   // rebuilding the whole document ledger. Every other edit continues through
   // the validated parse-and-compare path below.
   if (steps.length === 1) {
-    const incremental = tryIncremental(previousModel, steps[0], intendedDoc);
+    const transaction = Array.isArray(transactions) ? transactions[0] : transactions;
+    const alreadyApplied = transaction?.before === previousModel.doc && transaction.doc === intendedDoc;
+    const incremental = tryIncremental(previousModel, steps[0], intendedDoc, alreadyApplied);
     if (incremental) return incremental;
   } else editDebug.reason = 'multiple-steps';
 

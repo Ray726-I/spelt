@@ -227,7 +227,7 @@ function initializeDocumentAffordances() {
     event.preventDefault();hideFormatToolbar();editor?.focus();
   },true);
   const progress=document.createElement('span');progress.id='reading-progress';progress.setAttribute('aria-label','Reading progress');$('statusbar').querySelector('.status-start').append(progress);
-  const updateProgress=()=>{const companion=focusedPane==='companion',scroller=$(companion?'companion-scroll':'reader-scroll'),range=scroller.scrollHeight-scroller.clientHeight;progress.hidden=!current.active||!companion&&documentMode==='source'||range<=0;progress.textContent=` · ${Math.round(range>0?100*scroller.scrollTop/range:100)}%`;};
+  const updateProgress=()=>{const companion=focusedPane==='companion',scroller=$(companion?'companion-scroll':'reader-scroll'),range=scroller.scrollHeight-scroller.clientHeight,emptyDoc=!companion&&(!current.content?.trim()||/^0\b/.test($('word-count')?.textContent?.trim()||''));progress.hidden=!current.active||!companion&&documentMode==='source'||range<=0||emptyDoc;progress.textContent=` · ${Math.round(range>0?100*scroller.scrollTop/range:100)}%`;};
   // Scroll events can arrive several times per frame. Read layout and paint
   // the percentage at most once per frame instead of on every event.
   let progressFrame=0;

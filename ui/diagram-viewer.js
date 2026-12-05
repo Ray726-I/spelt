@@ -380,25 +380,7 @@
 
   // Capture the action before ProseMirror can turn the click into a document
   // selection. The node view already ignores mutations outside its source.
-  preview.addEventListener('pointerdown', event => {
-    if (event.target.closest('.diagram-expand')) event.stopPropagation();
-  }, true);
-  preview.addEventListener('keydown', event => {
-    if (event.target.closest('.diagram-expand')) event.stopPropagation();
-  }, true);
-  preview.addEventListener('click', event => {
-    const button = event.target.closest('.diagram-expand');
-    if (!button) return;
-    event.preventDefault(); event.stopPropagation(); open(button.closest(hostSelector), button);
-  }, true);
-
-  for (const eventName of ['load', 'error']) preview.addEventListener(eventName, event => {
-    if (event.target instanceof HTMLImageElement) enhance(event.target.closest('.image-widget'));
-  }, true);
-
-  // Inspect only changed diagram hosts and newly inserted subtrees. Typing in
-  // an unrelated paragraph never scans or rebuilds the document's diagrams.
-  new MutationObserver(mutations => {
+  const observer = new MutationObserver(mutations => {
     if (origin && (!origin.isConnected || (originalImage && (!originalImage.isConnected || (originalImage.currentSrc || originalImage.src) !== originalImageSrc)))) close();
     const changed = new Set();
     for (const mutation of mutations) {
@@ -416,6 +398,41 @@
       }
     }
     for (const host of changed) enhance(host);
-  }).observe(preview, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'class', 'src'] });
-  for (const host of preview.querySelectorAll(hostSelector)) enhance(host);
+  });
+  const attached = new WeakSet();
+  function attachSurface(surface) {
+    if (!surface || attached.has(surface)) return;
+    attached.add(surface);
+    surface.addEventListener('pointerdown', event => {
+      if (event.target.closest('.diagram-expand')) event.stopPropagation();
+    }, true);
+    surface.addEventListener('keydown', event => {
+      if (event.target.closest('.diagram-expand')) event.stopPropagation();
+    }, true);
+    surface.addEventListener('click', event => {
+      const button = event.target.closest('.diagram-expand');
+      if (!button) return;
+      event.preventDefault(); event.stopPropagation(); open(button.closest(hostSelector), button);
+    }, true);
+    for (const eventName of ['load', 'error']) surface.addEventListener(eventName, event => {
+      if (event.target instanceof HTMLImageElement) enhance(event.target.closest('.image-widget'));
+    }, true);
+    // Inspect only changed diagram hosts and newly inserted subtrees. Typing in
+    // an unrelated paragraph never scans or rebuilds the document's diagrams.
+    observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'class', 'src'] });
+    for (const host of surface.querySelectorAll(hostSelector)) enhance(host);
+  }
+  attachSurface(preview);
+  const companion = document.getElementById('companion-preview');
+  if (companion) attachSurface(companion);
+  else {
+    const container = document.getElementById('document-view') || document.body;
+    const waitForCompanion = new MutationObserver(() => {
+      const found = document.getElementById('companion-preview');
+      if (!found) return;
+      waitForCompanion.disconnect();
+      attachSurface(found);
+    });
+    waitForCompanion.observe(container, { childList: true, subtree: true });
+  }
 })();

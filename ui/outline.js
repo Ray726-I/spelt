@@ -77,7 +77,7 @@ function toggleOutlineEntry(entry, expand = outlineCollapsed.has(entry.key || en
   if (!entry.children.length) return;
   if (expand) outlineCollapsed.delete(entry.key || entry.id); else outlineCollapsed.add(entry.key || entry.id);
   applyOutlineVisibility();
-  if (document.activeElement.closest('.outline-row')?.hidden) entry.button.focus({ preventScroll: true });
+  if (document.activeElement?.closest('.outline-row')?.hidden) entry.button.focus({ preventScroll: true });
 }
 
 function applyOutlineRowVisibility(entries, collapsed) {
@@ -123,7 +123,11 @@ function syncOutlineContext() {
 }
 
 function syncOutlineIndicator() {
-  const list = $('outline-items'), row = outlineContextEntry?.row;
+  const list = $('outline-items');
+  const companion = typeof focusedPane !== 'undefined' && focusedPane === 'companion';
+  const row = companion
+    ? list.querySelector('.outline-row.is-active, .outline-row.is-active-ancestor')
+    : outlineContextEntry?.row;
   if (row?.parentElement !== list || !list.clientWidth || !list.clientHeight) {
     delete list.dataset.outlineIndicator;
     return;
@@ -139,8 +143,15 @@ function syncOutlineIndicator() {
 }
 new ResizeObserver(syncOutlineIndicator).observe($('outline-items'));
 
-function focusOutlineEntry(entry) {
+function focusOutlineEntry(entry, allEntries) {
   if (!entry || entry.row.hidden) return;
+  if (allEntries === outlineEntries) {
+    if (outlineTabEntry && outlineTabEntry !== entry) outlineTabEntry.button.tabIndex = -1;
+    outlineTabEntry = entry;
+  } else if (allEntries) {
+    for (const item of allEntries) if (item !== entry && item.button.tabIndex === 0) item.button.tabIndex = -1;
+  }
+  entry.button.tabIndex = 0;
   entry.button.focus({ preventScroll: true });
   entry.button.scrollIntoView({ block: 'nearest' });
 }
@@ -154,14 +165,14 @@ function navigateOutline(event, allEntries, collapsed, toggle) {
   event.preventDefault();
   if (event.key === 'ArrowRight') {
     if (collapsed.has(entry.key || entry.id)) toggle(entry, true);
-    else focusOutlineEntry(entry.children.map(child => allEntries[child]).find(child => !child.row.hidden));
+    else focusOutlineEntry(entry.children.map(child => allEntries[child]).find(child => !child.row.hidden), allEntries);
   } else if (event.key === 'ArrowLeft') {
     if (entry.children.length && !collapsed.has(entry.key || entry.id)) toggle(entry, false);
-    else focusOutlineEntry(allEntries[entry.parent]);
+    else focusOutlineEntry(allEntries[entry.parent], allEntries);
   } else {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
       : (index + (event.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length;
-    focusOutlineEntry(entries[next]);
+    focusOutlineEntry(entries[next], allEntries);
   }
 }
 $('outline-items').addEventListener('keydown', event => {

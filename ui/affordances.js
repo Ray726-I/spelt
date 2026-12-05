@@ -197,6 +197,11 @@ function initializeDocumentAffordances() {
     refreshFormatState();
   };
   const schedule=()=>{
+    if(documentMode!=='edit'){
+      if(bubbleFrame){cancelAnimationFrame(bubbleFrame);bubbleFrame=0;}
+      hideFormatToolbar();
+      return;
+    }
     if(!bubbleFrame)bubbleFrame=requestAnimationFrame(updateBubble);
   };
   document.addEventListener('selectionchange',schedule);window.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);

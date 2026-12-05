@@ -55,6 +55,7 @@
 
   function readFunction(input, start) {
     let quote = null;
+    let depth = 1;
     for (let index = start; index < input.length; index += 1) {
       const character = input[index];
       if (quote) {
@@ -63,7 +64,11 @@
         continue;
       }
       if (character === '"' || character === "'") { quote = character; continue; }
-      if (character === ')') return { value: input.slice(start, index), end: index + 1 };
+      if (character === '(') { depth += 1; continue; }
+      if (character === ')') {
+        depth -= 1;
+        if (depth === 0) return { value: input.slice(start, index), end: index + 1 };
+      }
     }
     return { value: input.slice(start), end: input.length };
   }
@@ -370,9 +375,20 @@
     return new XMLSerializer().serializeToString(doc);
   }
 
+  function sourceByteLength(source) {
+    try {
+      return new TextEncoder().encode(source).length;
+    } catch {
+      return source.length;
+    }
+  }
+
   async function render(request) {
     if (!request || typeof request.source !== 'string') throw new RendererFailure('invalid_source', 'The render request is invalid.');
-    if (request.source.length > MAX_SOURCE_BYTES) throw new RendererFailure('invalid_source', 'The Mermaid source exceeds the renderer limit.');    if (hasExternalImageSource(request.source)) {
+    if (sourceByteLength(request.source) > MAX_SOURCE_BYTES) {
+      throw new RendererFailure('invalid_source', 'The Mermaid source exceeds the renderer limit.');
+    }
+    if (hasExternalImageSource(request.source)) {
       throw new RendererFailure('unsupported_external_images', 'Mermaid images from the network are not available in offline mode.');
     }
     if (!window.mermaid || typeof window.mermaid.render !== 'function') {
@@ -420,7 +436,10 @@
       rendered = await window.mermaid.render(`folio-mermaid-${++renderSequence}`, request.source);
     } catch (error) {
       const message = boundedMessage(error);
-      const code = /image|img|load|fetch/i.test(message) ? 'unsupported_external_images' : 'render_failed';
+      const isSyntaxError = /\b(?:syntax|parse|lexical)\s+error\b|\bunexpected\s+token\b|\bexpecting\b/i.test(message);
+      const isExternalImageError = !isSyntaxError &&
+        /\b(?:failed to (?:load|fetch)|load(?:ing)?\s+image|image\s+(?:load|failed|error)|network\s+error|content\s+security\s+policy|csp)\b/i.test(message);
+      const code = isExternalImageError ? 'unsupported_external_images' : 'render_failed';
       throw new RendererFailure(code, message);
     }
     const markup = typeof rendered === 'string' ? rendered : rendered && rendered.svg;
@@ -460,7 +479,10 @@
     const id = request.id;
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return;
     if ((active && active.id === id) || queue.some(item => item.id === id)) return;
-    if (queue.length >= 32) return;
+    if (queue.length >= 32) {
+      void submitResult(id, { error: { code: 'render_failed', message: 'The diagram renderer queue is full.' } }).catch(() => {});
+      return;
+    }
     if (cancelled.delete(id)) return;
     queue.push(request);
     pump();

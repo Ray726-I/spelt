@@ -15,12 +15,15 @@ function loadAsset(url, style = false) {
   assetLoads.set(url, promise);
   return promise;
 }
-let katexLoading = null;
+let katexLoading = null, katexStylesLoaded = false;
 function loadKatex() {
-  if (window.katex) return Promise.resolve(window.katex);
+  if (window.katex && katexStylesLoaded) return Promise.resolve(window.katex);
   if (!katexLoading) {
-    const styles = loadAsset('vendor/katex/katex.min.css', true).catch(() => {});
-    katexLoading = Promise.all([styles, loadAsset('vendor/katex/katex.min.js')])
+    const styles = katexStylesLoaded
+      ? Promise.resolve()
+      : loadAsset('vendor/katex/katex.min.css', true).then(() => { katexStylesLoaded = true; });
+    const script = window.katex ? Promise.resolve() : loadAsset('vendor/katex/katex.min.js');
+    katexLoading = Promise.all([styles, script])
       .then(() => {
         if (!window.katex) throw new Error('KaTeX did not initialize');
         return window.katex;
@@ -79,25 +82,56 @@ function setActiveOutline(index, options) {
   const instant = options?.instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   list.scrollTo({ top: scrollTop, behavior: instant ? 'instant' : 'smooth' });
 }
+function connectedHeadingPosition(index, low, high) {
+  const entry = outlineEntries[index];
+  if (entry?.element?.isConnected) return { index, position: entry.element.getBoundingClientRect().top };
+  for (let offset = 1; index - offset >= low || index + offset <= high; offset++) {
+    if (index - offset >= low && outlineEntries[index - offset]?.element?.isConnected) {
+      return { index: index - offset, position: outlineEntries[index - offset].element.getBoundingClientRect().top };
+    }
+    if (index + offset <= high && outlineEntries[index + offset]?.element?.isConnected) {
+      return { index: index + offset, position: outlineEntries[index + offset].element.getBoundingClientRect().top };
+    }
+  }
+  return null;
+}
 function updateActiveOutline(options) {
   if (!outlineEntries.length) return;
   if (outlineFollowSuspended || Date.now() < outlineSuppressUntil) return;
+  if (typeof focusedPane !== 'undefined' && focusedPane === 'companion') return;
   if ($('outline').hidden) return;
   const source = documentMode === 'source';
   if (source && !documentLimited) return;
+  const scroller = $('reader-scroll');
+  if (!source && scroller.scrollTop > 0 && scroller.scrollHeight > scroller.clientHeight &&
+      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) {
+    for (let index = outlineEntries.length - 1; index >= 0; index--) {
+      if (outlineEntries[index]?.element?.isConnected) { setActiveOutline(index, options); return; }
+    }
+  }
   // A heading jump can round scrollTop to a whole pixel. Give the spy the
   // same tolerance so restoring that position still highlights the heading.
-  const line = source ? sourceLineAtViewport($('document-source')) : $('reader-scroll').getBoundingClientRect().top + OUTLINE_SPY_OFFSET + 1;
+  const line = source ? sourceLineAtViewport($('document-source')) : scroller.getBoundingClientRect().top + OUTLINE_SPY_OFFSET + 1;
   let low = 0, high = outlineEntries.length - 1, active = 0;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    const entry = outlineEntries[middle];
-    const position = source ? entry.lineNumber : entry.element?.getBoundingClientRect().top;
-    if ((position ?? Infinity) <= line) {
-      active = middle;
-      low = middle + 1;
+    if (source) {
+      const position = outlineEntries[middle].lineNumber;
+      if ((position ?? Infinity) <= line) {
+        active = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
     } else {
-      high = middle - 1;
+      const probe = connectedHeadingPosition(middle, low, high);
+      if (!probe) break;
+      if (probe.position <= line) {
+        active = probe.index;
+        low = probe.index + 1;
+      } else {
+        high = probe.index - 1;
+      }
     }
   }
   setActiveOutline(active, options);
@@ -113,48 +147,6 @@ window.addEventListener('resize', scheduleOutlineActive);
 async function renderPreview(restoreScroll) {
   await mountUnifiedEditor();
   if (restoreScroll !== undefined) $('reader-scroll').scrollTop = restoreScroll;
-}
-function setupCodeLanguages() {
-  $('preview').querySelectorAll('pre > code[class*="language-"]').forEach(code => {
-    const language = [...code.classList].find(className => className.startsWith('language-'));
-    if (language) code.parentElement.dataset.language = language.slice('language-'.length);
-  });
-}
-function setupTables() {
-  for (const table of $('preview').querySelectorAll('table')) {
-    if (table.parentElement.classList.contains('table-scroll')) continue;
-    let columns = 1;
-    for (const row of table.rows) columns = Math.max(columns, [...row.cells].reduce((sum, cell) => sum + cell.colSpan, 0));
-    table.style.minWidth = `${columns * 4}em`;
-    const host = document.createElement('div'); host.className = 'table-scroll'; host.dataset.sourcepos = table.dataset.sourcepos || '';
-    if (table.dataset.editIndex !== undefined) {
-      host.dataset.editIndex = table.dataset.editIndex;
-      delete table.dataset.editIndex;
-    }
-    table.before(host); host.append(table);
-  }
-}
-async function renderMath(generation = renderGeneration) {
-  if (!$('preview').querySelector('[data-math-style]')) return;
-  try { await loadKatex(); } catch { return; }
-  if (generation !== renderGeneration) return;
-  const nodes = [...$('preview').querySelectorAll('[data-math-style]')];
-  for (const element of nodes) {
-    if (generation !== renderGeneration) return;
-    const display = element.dataset.mathStyle === 'display';
-    try {
-      if (display && element.tagName === 'CODE') {
-        const host = document.createElement('div'); host.className = 'katex-block math-block';
-        const pre = element.closest('pre');
-        if (pre?.dataset.sourcepos) host.dataset.sourcepos = pre.dataset.sourcepos;
-        if (pre?.dataset.editIndex !== undefined) host.dataset.editIndex = pre.dataset.editIndex;
-        window.katex.render(element.textContent, host, { displayMode: true, throwOnError: false });
-        pre?.replaceWith(host);
-      } else {
-        window.katex.render(element.textContent, element, { displayMode: display, throwOnError: false });
-      }
-    } catch {}
-  }
 }
 // Mermaid diagrams render in the offline renderer webview over a native
 // bridge; the main page never loads or executes Mermaid itself. Results are
@@ -258,51 +250,6 @@ function showMermaidFallback(host, source, offline) {
   fallback.className = 'mermaid-source';
   fallback.textContent = source;
   host.append(message, fallback);
-}
-async function renderMermaidHost(host, source, generation, pre) {
-  if (!mermaidSourceTooLarge(source)) {
-    let outcome;
-    try {
-      ({ result: outcome } = await requestMermaidRender(source));
-    } catch {
-      outcome = { ok: false };
-    }
-    if (outcome === null || outcome === undefined) return false;
-    if (generation !== renderGeneration || !pre.isConnected) return false;
-    if (outcome.ok === true && outcome.sanitized === true && typeof outcome.svg === 'string' && outcome.svg) {
-      showDiagramSvg(host, outcome.svg);
-      return true;
-    }
-    showMermaidFallback(host, source, outcome?.error?.code === 'unsupported_external_images');
-    return true;
-  }
-  showMermaidFallback(host, source, false);
-  return true;
-}
-async function renderDiagrams(generation = renderGeneration, reusableDiagrams = new Map()) {
-  if (generation !== renderGeneration) return;
-  cancelMermaidPending();
-  if (!$('preview').querySelector('pre > code[class~="language-mermaid" i]')) return;
-  const blocks = [...$('preview').querySelectorAll('pre > code[class~="language-mermaid" i]')].map(code => code.closest('pre'));
-  if (!blocks.length) return;
-  const themeRevision = diagramThemeRevision;
-  for (const pre of blocks) {
-    if (generation !== renderGeneration || !pre.isConnected) return;
-    const source = pre.querySelector('code[class~="language-mermaid" i]')?.textContent ?? '';
-    const candidate = reusableDiagrams.get(source)?.pop();
-    const reused = candidate && Number(candidate.dataset.themeRevision) === themeRevision ? candidate : null;
-    const host = reused || document.createElement('div');
-    host.className = 'mermaid-host';
-    host.dataset.sourcepos = pre.dataset.sourcepos || '';
-    if (pre.dataset.editIndex !== undefined) host.dataset.editIndex = pre.dataset.editIndex;
-    else delete host.dataset.editIndex;
-    host.dataset.mermaidSource = source;
-    host.dataset.themeRevision = String(themeRevision);
-    if (reused) { pre.replaceWith(host); continue; }
-    if (!await renderMermaidHost(host, source, generation, pre)) return;
-    if (generation !== renderGeneration || !pre.isConnected) return;
-    pre.replaceWith(host);
-  }
 }
 async function refreshMermaid() {
   if (editor) { editor.refreshMedia(); return; }

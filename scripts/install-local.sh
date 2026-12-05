@@ -30,4 +30,5 @@ MimeType=text/markdown;text/x-markdown;
 StartupWMClass=spelt
 EOF
 if command -v update-desktop-database >/dev/null; then update-desktop-database "$spelt_data_dir/applications"; fi
+if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -f -t "$spelt_data_dir/icons/hicolor" || true; fi
 printf 'Installed Spelt to %s\nChoose it from your file manager’s Open With menu.\n' "$spelt_bin_dir/spelt"

@@ -139,16 +139,25 @@ function syncLab() {
   $('lab-guide').textContent = enabled ? 'Disable Reading Guide' : 'Enable Reading Guide';
   $('lab-guide').setAttribute('aria-pressed', String(enabled));
 }
-function openLab() { syncLab(); if (labDialog.open) { $('lab-close').focus(); return; } labDialog.showModal(); $('lab-close').focus(); }
-$('lab-search').addEventListener('input', event => {
-  const query = event.target.value.trim().toLocaleLowerCase();
+function filterLab(raw = '') {
+  const query = raw.trim().toLocaleLowerCase();
   let visible = 0;
   for (const card of labDialog.querySelectorAll('[data-lab-search]')) {
-    card.hidden = !card.dataset.labSearch.includes(query);
+    const haystack = `${card.dataset.labSearch} ${card.textContent}`.toLocaleLowerCase();
+    card.hidden = Boolean(query) && !haystack.includes(query);
     if (!card.hidden) visible++;
   }
   $('lab-empty').hidden = visible > 0;
-});
+}
+function openLab() {
+  syncLab();
+  $('lab-search').value = '';
+  filterLab('');
+  if (labDialog.open) { $('lab-close').focus(); return; }
+  labDialog.showModal();
+  $('lab-close').focus();
+}
+$('lab-search').addEventListener('input', event => filterLab(event.target.value));
 $('lab-close').addEventListener('click', () => labDialog.close());
 $('lab-retro').addEventListener('click', () => { setLabExtension('retro-terminal', true); applyTheme('retro-terminal'); syncLab(); });
 $('lab-retro-disable').addEventListener('click', () => { setLabExtension('retro-terminal', false); syncLab(); });

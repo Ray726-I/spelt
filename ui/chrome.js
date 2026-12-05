@@ -271,7 +271,7 @@ function syncDocumentMode() {
   $('replace-one').disabled = $('replace-all').disabled = !documentWritable() || documentMode === 'reading' || (!editor && !documentLimited);
   document.querySelectorAll('[data-app-action]').forEach(button => {
     const action = button.dataset.appAction;
-    if (['save', 'save-as', 'close', 'copy-path', 'rename', 'reveal', 'duplicate', 'html', 'pdf', 'find', 'replace', 'heading', 'top', 'bottom', 'reading', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'].includes(action)) button.disabled = !current.active;
+    if (['save', 'save-as', 'close', 'copy-path', 'rename', 'reveal', 'duplicate', 'html', 'pdf', 'find', 'replace', 'heading', 'top', 'bottom', 'reading', 'focus', 'outline', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'].includes(action)) button.disabled = !current.active;
     if (['rename', 'reveal', 'copy-path'].includes(action)) button.disabled = !current.path;
     if (['undo', 'redo', 'cut', 'paste', 'replace'].includes(action)) {
       const usableSource = documentLimited && documentMode === 'source';
@@ -506,7 +506,7 @@ function applyDocumentPreferences() {
 }
 function preferencesFocusables() {
   return [...$('view-menu').querySelectorAll('button,select,input,summary')]
-    .filter(element => !element.disabled && element.offsetParent !== null && !element.closest('.preference-disclosure:not([open])'));
+    .filter(element => !element.disabled && element.offsetParent !== null && (element.tagName === 'SUMMARY' || !element.closest('.preference-disclosure:not([open])')));
 }
 let preferencesOrigin = null, preferencesReturnFocus = null;
 function showSettingsSection(section) {
@@ -528,10 +528,14 @@ function positionPreferencesPanel() {
   const menu = $('view-menu');
   if (menu.hidden) return;
   const width = menu.offsetWidth, height = menu.offsetHeight, edge = 8;
-  const anchor = $('view-menu-button').getClientRects()[0];
+  const fromStatusbar = preferencesOrigin?.id === 'theme-label';
+  const anchor = (fromStatusbar ? preferencesOrigin : $('view-menu-button'))?.getClientRects()[0];
   const left = Math.max(edge, Math.min(anchor ? anchor.right - width : (innerWidth - width) / 2, innerWidth - width - edge));
-  let top = anchor ? anchor.bottom + 8 : Math.max(edge, (innerHeight - height) / 2);
+  let top = anchor
+    ? (fromStatusbar ? anchor.top - height - 8 : anchor.bottom + 8)
+    : Math.max(edge, (innerHeight - height) / 2);
   if (top + height + edge > innerHeight) top = Math.max(edge, innerHeight - height - edge);
+  if (top < edge) top = edge;
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 }
@@ -634,7 +638,7 @@ function initializePreferencesPanel() {
     });
   };
   $('preferences-reset').onclick = () => {
-    for (const key of ['codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'headingStyle', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
+    for (const key of ['codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
     zoomText(0, true); applyReadingFont('sans'); applyTheme('system');
     setDocumentWidth(false); applyDocumentPreferences();
   };
@@ -656,8 +660,9 @@ function showHelp(shortcuts = false) {
   if (shortcuts) {
     const mac = ['macos', 'darwin'].includes(String(nativePlatform || '').toLowerCase());
     const nativeMacMenu = mac && $('app-menubar').hidden;
+    const mod = mac ? 'Command' : 'Ctrl';
     let table;
-    for (const [label, key] of [['Open file', 'Ctrl+O'], ['Settings', mac ? 'Command+,' : 'Ctrl+,'], ['Open folder', 'Ctrl+Shift+O'], ['Quick open folder file', 'Ctrl+P'], ['New document', 'Ctrl+N / Ctrl+T'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Save / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y'], ['Cut / Copy / Paste', 'Ctrl+X / Ctrl+C / Ctrl+V'], ['Select all', 'Ctrl+A'], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', 'Ctrl+Shift+F'], ['File explorer', 'Ctrl+B'], ['Bold / italic in Edit mode', 'Ctrl+B / Ctrl+I (in document)'], ['Read / Edit / Source', 'Ctrl+1 / Ctrl+2 / Ctrl+3'], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', 'Ctrl+\\'], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', 'Ctrl+Shift+P'], ['All documents (search open tabs)', 'Ctrl+Shift+A'], ['Fullscreen', 'F11'], ['Zoom in / out / reset', 'Ctrl++ / Ctrl+- / Ctrl+0'], ['Document text size', 'Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0'], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
+    for (const [label, key] of [['Open file', `${mod}+O`], ['Settings', `${mod}+,`], ['Open folder', `${mod}+Shift+O`], ['Quick open folder file', `${mod}+P`], ['New document', `${mod}+N / ${mod}+T`], ['Reopen closed tab', `${mod}+Shift+T`], ['Save / Save as', `${mod}+S / ${mod}+Shift+S`], ['Undo / Redo', `${mod}+Z / ${mod}+Shift+Z / ${mod}+Y`], ['Cut / Copy / Paste', `${mod}+X / ${mod}+C / ${mod}+V`], ['Select all', `${mod}+A`], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', `${mod}+Shift+F`], ['File explorer', `${mod}+B`], ['Bold / italic in Edit mode', `${mod}+B / ${mod}+I (in document)`], ['Read / Edit / Source', `${mod}+1 / ${mod}+2 / ${mod}+3`], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', `${mod}+\\`], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', `${mod}+Shift+P`], ['All documents (search open tabs)', `${mod}+Shift+A`], ['Fullscreen', 'F11'], ['Zoom in / out / reset', `${mod}++ / ${mod}+- / ${mod}+0`], ['Document text size', `${mod}+Shift++ / ${mod}+Shift+- / ${mod}+Shift+0`], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
       const group = label === 'Open file' ? 'Files' : label === 'Undo / Redo' ? 'Editing' : label === 'File explorer' ? 'Navigation and view' : null;
       if(group){const heading=document.createElement('h3');heading.textContent=group;table=document.createElement('table');content.append(heading,table);}
       const row = table.insertRow(); row.insertCell().textContent = label; row.insertCell().textContent = key;
@@ -817,7 +822,7 @@ async function exportDocumentHtml() {
 
 function runAppAction(action) {
   closeAllMenus(true);
-  if (focusedPane === 'companion') { if (action === 'find') return openCompanionFind(); if (action === 'close') return closeReadingCompanion(); if (['undo','redo','cut','paste','replace','rename','duplicate'].includes(action)) return; }
+  if (focusedPane === 'companion') { if (action === 'find') return openCompanionFind(); if (action === 'close') return closeReadingCompanion(); if (['undo','redo','cut','paste','replace','rename','duplicate','save','save-as'].includes(action)) return; }
   const actions = {
     open: openEntry, folder: openFolderEntry, new: () => newDocument(), home: goHome,
     'new-window': () => invoke('new_window'), 'move-window': () => enqueue(moveDocumentToNewWindow), companion: () => showReadingCompanion(), recovery: reviewRecovery, commands: openCommands, save: () => requestSave(), 'save-as': () => requestSave(true), close: closeDocument, quit: requestQuit,

@@ -11,7 +11,8 @@ const packages = new Set(Object.keys(build.metafile.inputs).filter(file => file.
 const notices = [...packages].sort().map(base => {
   const pkg = JSON.parse(fs.readFileSync(path.join(base, 'package.json')));
   const license = fs.readdirSync(base).find(file => /^license(?:\.\w+)?$/i.test(file));
-  return pkg.name + ' ' + pkg.version + '\n' + fs.readFileSync(path.join(base, license), 'utf8');
+  const text = license ? fs.readFileSync(path.join(base, license), 'utf8') : `License information: https://www.npmjs.com/package/${pkg.name}\n`;
+  return pkg.name + ' ' + pkg.version + '\n' + text;
 }).join('\n');
 for (const [name, text] of [['source.js', build.outputFiles[0].text], ['NOTICE.txt', notices]]) {
   const file = path.join(directory, name);

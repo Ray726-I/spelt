@@ -105,12 +105,12 @@ let errors = [];
   if (await page.locator('#outline').isHidden()) await page.getByRole('button', { name: 'Outline', exact: true }).click();
   await page.waitForFunction(() => !document.getElementById('outline').hidden);
   await page.waitForFunction(() => document.querySelectorAll('#outline-items .outline-link[aria-current="location"]').length === 1);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('outline')).getPropertyValue('--dock-sidebar-width').trim()), '280px', 'the wider navigation dock default should drive its scoped CSS variable');
-  assert.equal(await page.evaluate(() => document.getElementById('file-browser').style.getPropertyValue('--dock-sidebar-width').trim()), '280px', 'the shared dock width stays in sync on the file browser sidebar');
-  assert.equal(await page.evaluate(() => document.getElementById('folder-search').style.getPropertyValue('--dock-sidebar-width').trim()), '280px', 'the shared dock width stays in sync on the folder search sidebar');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('outline')).getPropertyValue('--dock-sidebar-width').trim()), '300px', 'the wider navigation dock default should drive its scoped CSS variable');
+  assert.equal(await page.evaluate(() => document.getElementById('file-browser').style.getPropertyValue('--dock-sidebar-width').trim()), '300px', 'the shared dock width stays in sync on the file browser sidebar');
+  assert.equal(await page.evaluate(() => document.getElementById('folder-search').style.getPropertyValue('--dock-sidebar-width').trim()), '300px', 'the shared dock width stays in sync on the folder search sidebar');
   assert.equal(await page.evaluate(() => document.body.style.getPropertyValue('--dock-sidebar-width').trim()), '', 'dock width must stay scoped to sidebars so resizing never invalidates the preview');
   assert((await page.locator('#outline-items .outline-link').count()) > 0, 'the outline should list headings');
-  assert.equal(await page.evaluate(() => localStorage.getItem('folio.dockWidth')), '280', 'dock width is persisted');
+  assert.equal(await page.evaluate(() => localStorage.getItem('folio.dockWidth')), '300', 'dock width is persisted');
   await page.locator('#outline-close').click();
   // The Formatted/Markdown mode switch was removed; there are no mode-switch
   // steps left to verify preview reuse.

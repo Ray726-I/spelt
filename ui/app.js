@@ -375,9 +375,9 @@ function setupSidebarResize(sidebarId, dividerId, key, defaultWidth, styleName =
     preferences.set(key, appliedWidth);
   });
 }
-setupSidebarResize('file-browser', 'folder-divider', 'dockWidth', 280, 'dock');
-setupSidebarResize('outline', 'outline-divider', 'dockWidth', 280, 'dock');
-setupSidebarResize('folder-search', 'search-divider', 'dockWidth', 280, 'dock');
+setupSidebarResize('file-browser', 'folder-divider', 'dockWidth', 300, 'dock');
+setupSidebarResize('outline', 'outline-divider', 'dockWidth', 300, 'dock');
+setupSidebarResize('folder-search', 'search-divider', 'dockWidth', 300, 'dock');
 // The shell always shows the formatted editor; opening a document only needs
 // the editor mounted and the find matches refreshed.
 async function refreshEditorSurface() {

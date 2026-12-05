@@ -8,7 +8,7 @@ const { openEditor } = require('./editor-browser.cjs');
   try {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.waitForFunction(() => outlineEntries.length === 6);
-    assert.equal(await page.locator('#outline').evaluate(el => Math.round(el.getBoundingClientRect().width)), 280, 'new profiles start with the wider outline');
+    assert.equal(await page.locator('#outline').evaluate(el => Math.round(el.getBoundingClientRect().width)), 300, 'new profiles start with the wider outline');
     assert.equal(await page.locator('#outline-search').count(), 0, 'outline has no heading search');
     assert.equal(await page.locator('#outline-count').textContent(), '6 sections', 'outline retains its section count');
     assert.equal(await page.locator('#outline-wrap').count(), 0, 'outline has no title wrapping control');

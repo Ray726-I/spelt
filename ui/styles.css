@@ -2872,11 +2872,23 @@ body {
   background:color-mix(in srgb,var(--fg) 7%,transparent)
 }
 
-/* The selected rail icon reads as a quiet wash, not a boxed control, so the
-   rail feels integrated with the panel beside it. */
+/* The selected rail icon gets a clear 2px accent indicator bar on the rail's
+   left edge and a slightly stronger wash so active vs inactive is unmistakable. */
 .navigation-rail button[aria-pressed="true"] {
-  color:var(--fg);
-  background:color-mix(in srgb,var(--accent) 12%,var(--bg))
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 16%,transparent)
+}
+
+.navigation-rail button[aria-pressed="true"]::before {
+  content:"";
+  position:absolute;
+  left:-5px;
+  top:50%;
+  transform:translateY(-50%);
+  width:2px;
+  height:18px;
+  border-radius:0 2px 2px 0;
+  background:var(--accent)
 }
 
 .navigation-rail button:focus-visible {
@@ -4623,7 +4635,7 @@ body.focus-mode .app-menubar { display:none; }
 .grep-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .grep-snippet mark { color:var(--fg); background:var(--selection); border-bottom:1px solid var(--accent); }
 body.focus-mode #folder-search { display:none!important; }
-@media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .grep-match { min-height:44px; } }
+@media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .navigation-rail button[aria-pressed="true"]::before { left:0; } .grep-match { min-height:44px; } }
 
 /* An idle document displays headings without a caret or Markdown input. */
 .ProseMirror:not(:focus-within) .folio-heading-source { display:none; }
@@ -4746,7 +4758,7 @@ main { display:flex; flex-direction:column; }
 .top-rail button { width:34px; height:34px; display:grid; place-items:center; border:0; border-radius:6px; background:transparent; color:var(--muted); cursor:pointer; }
 .top-rail button:hover { background:var(--hover); color:var(--fg); }
 .top-rail button:focus-visible { outline:none; background:color-mix(in srgb,var(--accent) 16%,transparent); color:var(--fg); }
-.top-rail .icon { width:18px; height:18px; }
+.top-rail .icon { width:16px; height:16px; }
 .document-tabs .headerbar { container-type:normal; flex:none; margin-left:auto; min-height:40px; padding:0 10px; border:0; background:transparent; }
 .document-tabs .header-start,.document-tabs .window-title { display:none; }
 .document-tabs:not(:has([role="tab"])) #tab-list { display:none; }

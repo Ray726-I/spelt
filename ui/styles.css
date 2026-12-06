@@ -443,13 +443,26 @@ html[data-code-nowrap] .code-container .code-surface { overflow-x:auto; }
 html[data-code-nowrap] .document-source { white-space:pre; overflow-x:auto; }
 .code-container details>summary { cursor:pointer; font:12px var(--font-ui); color:var(--muted); margin-top:8px; }
 .source-block { font-size:.75em; white-space:pre-wrap; }
-/* Render extension blocks without source controls; the context menu opens
-   their Markdown in the shared document surface. */
+/* Extension blocks use the shared Markdown editing surface. */
 .extension-block { position:relative; margin:0 0 1.15em; }
 .extension-preview { line-height:inherit; overflow-wrap:break-word; white-space:normal; }
 .extension-preview:empty { display:none; }
 .extension-preview>:first-child { margin-top:0; }
 .extension-preview>:last-child { margin-bottom:0; }
+:root[data-document-mode="reading"] #preview .front-matter { display:none; }
+.front-matter-toggle {
+  display:inline-flex;
+  align-items:center;
+  gap:.55em;
+  padding:.3em .65em;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--panel);
+  color:var(--fg);
+  font:.8em/1.5 var(--font-ui);
+}
+.front-matter-toggle::before { content:""; border-block:.3em solid transparent; border-inline-start:.4em solid currentColor; }
+.front-matter-toggle:hover:not(:disabled) { background:var(--hover); }
 .source-dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:12px; width:min(820px,92vw); padding:20px; }
 .source-dialog::backdrop { background:#0007; }
 .source-dialog-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }

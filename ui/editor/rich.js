@@ -1795,6 +1795,31 @@ export function createRichEditor(parent, options) {
     };
     syncEditability();
     const projection = document.createElement('div'); projection.className = 'extension-preview';
+    dom.append(projection);
+    if (node.attrs.kind === 'front-matter') {
+      dom.classList.add('front-matter');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'front-matter-toggle';
+      button.contentEditable = 'false';
+      button.setAttribute('aria-expanded', 'false');
+      const lines = node.textContent.replace(/\n$/, '').split('\n').length - 2;
+      button.textContent = `Front matter · ${lines} ${lines === 1 ? 'line' : 'lines'}`;
+      button.addEventListener('click', () => revealSourceBlock(dom));
+      projection.append(button);
+      const refresh = () => {
+        syncEditability();
+        button.disabled = options.isLocked();
+      };
+      refreshers.add(refresh);
+      refresh();
+      return {
+        dom,
+        ignoreMutation: () => true,
+        stopEvent: event => button.contains(event.target) && event.type !== 'contextmenu',
+        destroy() { refreshers.delete(refresh); }
+      };
+    }
     // The projection is part of the editable surface so reading selections
     // can natively span rendered text across block boundaries. Input is
     // blocked here: the DOM is a sanitized rendering, not the document, and
@@ -1817,7 +1842,6 @@ export function createRichEditor(parent, options) {
         event.preventDefault();
       }
     });
-    dom.append(projection);
     let generation = 0;
     let mountedSource = null;
     let disclosureSource = null;
@@ -3299,9 +3323,14 @@ export function createRichEditor(parent, options) {
         const selection = sourceSelection(editor.state);
         let from = Math.min(selection.anchor, selection.head), to = Math.max(selection.anchor, selection.head);
         if (event.key === 'Escape') {
+          const openingBlock = model.sourceEdit.from === 0;
           collapseSourceCard();
           headingMetadata.reset();
-          editor.updateState(stateFor(model.doc, selection)); editor.focus(); event.preventDefault(); return true;
+          editor.updateState(stateFor(model.doc, selection));
+          const disclosure = openingBlock && editor.dom.querySelector('.front-matter-toggle:not(:disabled)');
+          if (disclosure) disclosure.focus({ preventScroll: true });
+          else editor.focus();
+          event.preventDefault(); return true;
         }
         if (['Enter', 'Backspace', 'Delete'].includes(event.key)) {
           if (from === to && event.key !== 'Enter') {

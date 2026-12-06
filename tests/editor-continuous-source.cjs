@@ -8,15 +8,24 @@ const { openEditor } = require('./editor-browser.cjs');
   ['```js\nlet x = 1;\n```\n\nBody below.\n', '.code-container'],
   ['$x+1$\n\nBody below.\n', '.math-formula'],
   ['![Title](local.png)\n\nBody below.\n', '.image-widget'],
-  ['---\ntitle: Example\n---\n\nBody below.\n', '.extension-preview'],
+  ['---\ntitle: Example\ntags:\n  - docs\n---\n\nBody below.\n', null],
   ['Press <kbd>Use</kbd>.\n\nBody below.\n', '.html-inline'],
  ]) {
   const [source, selector] = fixture;
-  console.log('Checking', selector);
+  console.log('Checking', selector || 'front matter disclosure');
   const session = await openEditor(source);
   try {
    const { page } = session;
-   await openMarkdown(page.locator('#preview ' + selector).first());
+   if (selector) {
+    await openMarkdown(page.locator('#preview ' + selector).first());
+   } else {
+    const disclosure = page.getByRole('button', { name: 'Front matter · 3 lines' });
+    await disclosure.click({ timeout: 2000 });
+    assert.equal(await page.locator('.folio-source-edit code').textContent(), '---\ntitle: Example\ntags:\n  - docs\n---');
+    await page.keyboard.press('Escape');
+    assert.equal(await disclosure.evaluate(button => button === document.activeElement), true);
+    await page.keyboard.press('Space');
+   }
    assert.equal(await page.locator('.folio-source-edit').count(), 1, selector + ' source is document content');
    assert.equal(await page.locator('.folio-source-edit input,.folio-source-edit textarea').count(), 0);
    assert.equal(await page.evaluate(() => current.content), source, 'opening is zero-write');
@@ -24,6 +33,15 @@ const { openEditor } = require('./editor-browser.cjs');
    await page.keyboard.press('Control+Shift+End');
    assert.match(await page.evaluate(() => window.getSelection().toString()), /Body below/, selector + ' selection crosses into body');
    assert.equal(await page.evaluate(() => current.content), source);
+   if (!selector) {
+    await page.evaluate(offset => editor.selectRange(offset), source.indexOf('Example') + 'Example'.length);
+    await page.keyboard.type(' edited');
+    assert.equal(await page.evaluate(() => current.content), source.replace('Example', 'Example edited'));
+    await page.evaluate(() => setDocumentMode('reading'));
+    await page.locator('.folio-source-edit').waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('button', { name: /Front matter/ }).count(), 0);
+    assert.equal(await page.getByText('Body below.', { exact: true }).isVisible(), true);
+   }
    assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
  }

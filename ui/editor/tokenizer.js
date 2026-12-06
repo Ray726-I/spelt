@@ -18,7 +18,16 @@ tokenizer.block.ruler.before('fence', 'folio_frontmatter', (state, start, end, s
   let next = start + 1;
   while (next < end && state.src.slice(state.bMarks[next], state.eMarks[next]).trim() !== '---') next++;
   if (next === end) return false;
-  if (!silent) { const token = state.push('raw_block', '', 0); token.content = state.getLines(start, next + 1, 0, false); token.map = [start, next + 1]; state.line = next + 1; }
+  if (!silent) {
+    const token = state.push('raw_block', '', 0);
+    token.content = state.getLines(start, next + 1, 0, false);
+    token.map = [start, next + 1];
+    // Only use the disclosure for delimiters that the native renderer hides.
+    const opening = state.src.slice(state.bMarks[start], state.eMarks[start]).replace(/^\uFEFF/, '');
+    const closing = state.src.slice(state.bMarks[next], state.eMarks[next]);
+    if (next > start + 1 && opening === '---' && closing === '---') token.meta = { kind: 'front-matter' };
+    state.line = next + 1;
+  }
   return true;
 });
 tokenizer.block.ruler.before('fence', 'folio_math', (state, start, end, silent) => {

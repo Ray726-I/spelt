@@ -2,7 +2,7 @@ import { Fragment } from 'prosemirror-model';
 import { EditorState, Plugin, TextSelection, NodeSelection, Selection, AllSelection } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet, __endComposition } from 'prosemirror-view';
 import { keymap } from 'prosemirror-keymap';
-import { baseKeymap, toggleMark, setBlockType, wrapIn, lift, chainCommands, exitCode } from 'prosemirror-commands';
+import { baseKeymap, macBaseKeymap, toggleMark, setBlockType, wrapIn, lift, chainCommands, exitCode } from 'prosemirror-commands';
 import { splitListItem, sinkListItem, liftListItem, wrapInList } from 'prosemirror-schema-list';
 import { fixTables, goToNextCell, addRowAfter, addRowBefore, addColumnAfter, addColumnBefore, deleteRow, deleteColumn, deleteTable, TableView, TableMap, findCell, CellSelection, selectedRect, moveTableColumn, isInTable, cellAround, nextCell } from 'prosemirror-tables';
 import { tableOperation, moveTableRowTo, pasteTableCells } from './table-operations.js';
@@ -2437,6 +2437,13 @@ export function createRichEditor(parent, options) {
         Delete: chainCommands(guardBlockBoundary(false), deleteLogical(false)),
         'Mod-Backspace': guardBlockBoundary(true, true),
         'Mod-Delete': guardBlockBoundary(false, true),
+        // Guard the word-delete shortcuts provided by ProseMirror's macOS base keymap as well.
+        ...(baseKeymap === macBaseKeymap ? {
+          'Alt-Backspace': guardBlockBoundary(true, true),
+          'Alt-Delete': guardBlockBoundary(false, true),
+          'Ctrl-Alt-Backspace': guardBlockBoundary(false, true),
+          'Alt-d': guardBlockBoundary(false, true)
+        } : {}),
         'Shift-Enter': insertSoftBreak,
         Enter: chainCommands(enterFence, enterLogical, tableEnter, completeDivider, splitTaskListItem, baseKeymap.Enter),
         Tab: chainCommands(tabCell(1), sinkListItem(schema.nodes.list_item)), 'Shift-Tab': chainCommands(tabCell(-1), liftListItem(schema.nodes.list_item)),

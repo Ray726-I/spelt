@@ -998,6 +998,8 @@ mod trash_tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("a.md");
         fs::write(&path, "original").unwrap();
+        // The temporary directory may have a symlinked ancestor (e.g. /var on macOS).
+        let restore_path = path.canonicalize().unwrap();
         let scope = Scope::new(root.path()).unwrap();
         let source = scope.parent(&path).unwrap();
         let external = tempfile::tempdir().unwrap();
@@ -1024,7 +1026,7 @@ mod trash_tests {
         assert!(text.contains("[Trash Info]"));
         assert!(text.contains("DeletionDate="));
         let encoded_path = percent_encoding::percent_encode(
-            path.as_os_str().as_encoded_bytes(),
+            restore_path.as_os_str().as_encoded_bytes(),
             TRASH_PATH_ENCODE,
         )
         .to_string();

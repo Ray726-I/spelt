@@ -57,16 +57,9 @@ function undoRedo(redo = false) {
   focusSource();
   return document.execCommand(redo ? 'redo' : 'undo');
 }
-function editorPresentation(_show, locked, fallback) {
+function editorPresentation(_show, _locked, fallback) {
   // One editing surface: the document is always the formatted editor.
   mode = 'read'; root.dataset.mode = mode;
-  const lockButton = $('lock-document');
-  lockButton.setAttribute('aria-pressed', String(locked));
-  const lockLabel = locked ? 'Unlock document editing' : 'Protect against accidental edits';
-  lockButton.setAttribute('aria-label', 'Open as read-only');
-  lockButton.title = lockLabel;
-  lockButton.querySelector('use')?.setAttribute('href', locked ? '#i-lock' : '#i-unlock');
-  $('editor-lock-note').hidden = !locked;
   if (!documentLimited) $('editor-notice').hidden = !fallback;
 
 }
@@ -318,14 +311,21 @@ $('retry-preview').onclick = () => enqueue(async () => {
 const parkedEditors = new Map(), previewChecks = new WeakMap(), codeHighlightCache = new Map();
 const MAX_PARKED_EDITORS = 3, MAX_PARKED_SOURCE_UNITS = 768 * 1024;
 let editorMediaRevision = 0;
+function discardParkedEditor(owner, item) {
+  item.editor.destroy();
+  item.host.remove();
+  parkedEditors.delete(owner);
+}
 function pruneParkedEditors() {
   let size = 0;
-  for (const item of parkedEditors.values()) size += item.editor.getBuffer().length;
   for (const [owner, item] of parkedEditors) {
-    if (documents.get(owner.documentId) === owner && parkedEditors.size <= MAX_PARKED_EDITORS && size <= MAX_PARKED_SOURCE_UNITS) continue;
+    if (documents.get(owner.documentId) !== owner) discardParkedEditor(owner, item);
+    else size += item.editor.getBuffer().length;
+  }
+  for (const [owner, item] of parkedEditors) {
+    if (parkedEditors.size <= MAX_PARKED_EDITORS && size <= MAX_PARKED_SOURCE_UNITS) break;
     size -= item.editor.getBuffer().length;
-    item.editor.destroy();
-    parkedEditors.delete(owner);
+    discardParkedEditor(owner, item);
   }
 }
 function parkEditor() {
@@ -335,9 +335,15 @@ function parkEditor() {
     editor.destroy();
   } else {
     editor.suspend();
-    const fragment = document.createDocumentFragment(), host = $('preview');
-    while (host.firstChild) fragment.append(host.firstChild);
-    parkedEditors.set(owner, { editor, fragment, path: editorPath, theme: diagramThemeRevision, mediaRevision: editorMediaRevision });
+    const host = $('preview'), next = document.createElement('article');
+    host.removeAttribute('id');
+    host.inert = true;
+    host.classList.add('parked-preview');
+    host.hidden = false;
+    next.id = 'preview';
+    next.className = 'markdown document-preview';
+    host.after(next);
+    parkedEditors.set(owner, { editor, host, path: editorPath, theme: diagramThemeRevision, mediaRevision: editorMediaRevision });
     pruneParkedEditors();
   }
   editor = null;
@@ -345,15 +351,19 @@ function parkEditor() {
 function takeParkedEditor(owner) {
   const item = parkedEditors.get(owner);
   if (!item) return false;
-  parkedEditors.delete(owner);
   if (item.editor.getBuffer() !== documentBuffer(owner)) {
-    item.editor.destroy();
+    discardParkedEditor(owner, item);
     return false;
   }
+  parkedEditors.delete(owner);
   editor = item.editor; editorDocument = owner; editorPath = owner.path;
   documentLimited = false;
   $('editor-notice').hidden = true;
-  $('preview').replaceChildren(item.fragment);
+  $('preview').remove();
+  item.host.id = 'preview';
+  item.host.hidden = documentMode === 'source';
+  item.host.inert = false;
+  item.host.classList.remove('parked-preview');
   editor.resume();
   editor.setTransitionLocked(transitionLocked);
   if (item.path !== owner.path || item.theme !== diagramThemeRevision || item.mediaRevision !== editorMediaRevision) {
@@ -435,7 +445,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   documentLimited = false;
   $('editor-notice').hidden = true;
-  let extensionCache = null, extensionContent = null, extensionRemote = null;
+  let extensionCache = null;
   editorDocument = current; editorPath = current.path;
   const editorOptions = {
     content: documentBuffer(current), transitionLocked, sourceOnly: documentMode === 'source', richParent: $('preview'), scroller: $('reader-scroll'),
@@ -447,10 +457,11 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       const snapshot = documentAtOpen.content;
       const revision = documentAtOpen.outlineRevision || 0;
       const allowedRemote = remoteImages === true;
-      if (extensionContent !== snapshot || extensionRemote !== allowedRemote) {
-        extensionContent = snapshot;
-        extensionRemote = allowedRemote;
-        extensionCache = invoke('render_markdown', { documentId: documentAtOpen.documentId, content: snapshot, remoteImages: allowedRemote }).then(result => {
+      const path = documentAtOpen.path;
+      const outdated = () => documentAtOpen.content !== snapshot || documentAtOpen.path !== path;
+      if (extensionCache?.content !== snapshot || extensionCache?.remote !== allowedRemote || extensionCache?.path !== path) {
+        const entry = { content: snapshot, remote: allowedRemote, path };
+        entry.pending = invoke('render_markdown', { documentId: documentAtOpen.documentId, content: snapshot, remoteImages: allowedRemote }).then(result => {
           const parsed = new DOMParser().parseFromString(typeof result === 'string' ? result : result.html || '', 'text/html');
           const byLine = new Map();
           for (const element of parsed.body.querySelectorAll('[data-sourcepos]')) {
@@ -458,11 +469,15 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
             if (!byLine.has(line)) byLine.set(line, element);
           }
           return byLine;
+        }).catch(error => {
+          if (extensionCache === entry) extensionCache = null;
+          throw error;
         });
+        extensionCache = entry;
       }
-      const byLine = await extensionCache;
+      const byLine = await extensionCache.pending;
       if ((remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
-      if (documentAtOpen.content !== snapshot) return editorOptions.renderExtension(source, frame);
+      if (outdated()) return editorOptions.renderExtension(source, frame);
       const offset = Number.isInteger(frame?.from) && snapshot.slice(frame.from, frame.from + source.length) === source
         ? frame.from
         : snapshot.indexOf(source);
@@ -478,7 +493,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
         try {
           const fallback = await invoke('render_markdown', { documentId: documentAtOpen.documentId, content: source, remoteImages: allowedRemote });
           if ((remoteImages === true) !== allowedRemote) throw new Error('Extension render expired');
-          if (documentAtOpen.content !== snapshot) return editorOptions.renderExtension(source, frame);
+          if (outdated()) return editorOptions.renderExtension(source, frame);
           const fallbackParsed = new DOMParser().parseFromString(typeof fallback === 'string' ? fallback : fallback.html || '', 'text/html');
           html = fallbackParsed.body.innerHTML;
         } catch { html = undefined; }

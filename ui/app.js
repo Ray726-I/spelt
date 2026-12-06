@@ -285,13 +285,15 @@ function renderNavigationDock() {
 function syncDockIndicator() {
   const rail = document.querySelector('.rail-dock');
   const active = rail.querySelector('[data-dock-tab][aria-pressed="true"]');
-  rail.toggleAttribute('data-rail-indicator', Boolean(active));
-  if (active) {
-    const y = `${active.offsetTop + active.offsetHeight / 2 - 9}px`;
+  const height = active?.offsetHeight ?? 0;
+  rail.toggleAttribute('data-rail-indicator', height > 0);
+  if (height) {
+    const y = `${active.offsetTop + height / 2 - 9}px`;
     if (rail.style.getPropertyValue('--rail-indicator-y') !== y) rail.style.setProperty('--rail-indicator-y', y);
   }
 }
 window.addEventListener('resize', syncDockIndicator);
+new ResizeObserver(syncDockIndicator).observe(document.querySelector('.rail-dock'));
 
 // The rail's search button is an action, not a pane: it opens the in-document
 // find bar and keeps its pressed state in step with that bar.
@@ -1378,8 +1380,11 @@ function documentSearchPattern(query) {
 }
 const regexSearch = new RegexSearch();
 const WORKER_FIND_THRESHOLD = 128 * 1024;
-let findVersion = 0, findPending = null;
-function cancelFindSearch() { ++findVersion; regexSearch.cancel(); findPending = null; }
+let findVersion = 0, findPending = null, findQueryTimer = 0;
+function cancelFindSearch() {
+  clearTimeout(findQueryTimer); findQueryTimer = 0;
+  ++findVersion; regexSearch.cancel(); findPending = null;
+}
 function findMatches(query) {
   cancelFindSearch();
   const result = []; if (!query) return result;
@@ -1413,7 +1418,7 @@ function receiveFind(result, apply) {
   apply(result);
 }
 function findCountLabel(count) { return count >= 2000 ? '2,000+' : String(count); }
-function updateFind(restoredIndex = 0, { reveal = true } = {}) {
+function updateFind(restoredIndex = 0, { reveal = true, last = false } = {}) {
   clearTimeout(findRefreshTimer);
   const query = $('find-input').value;
   try { if(query)documentSearchPattern(query); $('find-input').removeAttribute('aria-invalid'); } catch { cancelFindSearch();matches=[];findIndex=-1;$('find-input').setAttribute('aria-invalid','true');$('find-result').textContent='Invalid regular expression';clearHighlights();syncFindMachine();return; }
@@ -1421,7 +1426,8 @@ function updateFind(restoredIndex = 0, { reveal = true } = {}) {
     matches = found; findIndex = -1; findSource = current.content;
     if (!query) { $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
     if (matches.length) {
-      findIndex = Number.isInteger(restoredIndex) ? Math.max(0, Math.min(restoredIndex, matches.length - 1)) : 0;
+      findIndex = last ? matches.length - 1
+        : Number.isInteger(restoredIndex) ? Math.max(0, Math.min(restoredIndex, matches.length - 1)) : 0;
       showFindMatch(reveal);
     } else { $('find-result').textContent = 'No matches'; clearHighlights(); syncFindMachine(); }
   });
@@ -1508,10 +1514,7 @@ $('find-show-source').onclick = () => {
   });
 };
 function nextFind(direction) {
-  if (findQueryTimer) {
-    clearTimeout(findQueryTimer); findQueryTimer = 0;
-    return updateFind(direction > 0 ? 0 : matches.length - 1);
-  }
+  if (findQueryTimer) return updateFind(0, { last: direction < 0 });
   const query = $('find-input').value;
   if (!query) { cancelFindSearch(); matches = []; findIndex = -1; $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
   if (findPending) {
@@ -1733,7 +1736,6 @@ $('reload').onclick = () => {
     return openPath(owner.path, true);
   });
 }; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); if (documentMode === 'source') focusSource(); else $('reader-scroll').focus({ preventScroll: true }); };
-let findQueryTimer = 0;
 $('find-input').oninput = () => {
   clearTimeout(findQueryTimer);
   if (documentBuffer(current).length < 64 * 1024 || !$('find-input').value) {
@@ -1758,7 +1760,7 @@ function followHeadingLink(fragment) {
   const heading = outlineEntries.find(entry => entry.id === id) ||
     outlineEntries.find(entry => entry.id === `doc-${id}`);
   if (heading) { jumpToSource(headingCaretOffset(heading.offset)); heading.element?.scrollIntoView({ block: 'start' }); }
-  else document.getElementById(id)?.scrollIntoView({ block: 'start' });
+  else $('preview').querySelector('#' + CSS.escape(id))?.scrollIntoView({ block: 'start' });
 }
 async function openDocumentLink(documentId, href) {
   const path = await invoke('resolve_document_link', { documentId, link: href });

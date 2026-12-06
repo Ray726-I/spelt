@@ -4,7 +4,7 @@ let grepEpoch = 0, grepTimer, grepResultsFolder = null, grepPending = null;
 function cancelPendingFolderSearch() {
   if (grepPending === null) return;
   grepPending = null;
-  invoke('search_folder', { query: '' }).catch(() => {});
+  invoke('search_folder', { query: '', requestId: grepEpoch }).catch(() => {});
 }
 function focusFolderMatch(matches, index) {
   const match = matches[index];
@@ -65,10 +65,14 @@ async function searchFolderContents(restoreMatch = null) {
   grepResultsFolder = folder; status.textContent = 'Searching…';
   try {
     grepPending = epoch;
-    const response = await invoke('search_folder', { query, include, exclude }).finally(() => {
+    const response = await invoke('search_folder', { query, include, exclude, requestId: epoch }).finally(() => {
       if (grepPending === epoch) grepPending = null;
     });
     if (epoch !== grepEpoch || activeFolder?.path !== folder) return;
+    if (response?.cancelled) {
+      status.textContent = 'Search interrupted. Press Enter to retry.';
+      return;
+    }
     let hits = Array.isArray(response?.results) ? response.results : [], limited = Boolean(response?.truncated);
     hits = hits.filter(hit => hit && typeof hit === 'object' && typeof hit.path === 'string' && hit.path);
     // Every open buffer is authoritative for its path, including inactive

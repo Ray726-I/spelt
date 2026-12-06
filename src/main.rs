@@ -51,7 +51,18 @@ type FolderScan = (Vec<FolderEntry>, bool, usize);
 #[derive(Default)]
 struct FolderSearch {
     epoch: Arc<AtomicU64>,
-    scan: Option<(PathBuf, Instant, Arc<FolderScan>)>,
+    latest_request: u64,
+    scan: Option<(PathBuf, Instant, u64, Arc<FolderScan>)>,
+}
+
+impl FolderSearch {
+    fn begin(&mut self, request: u64) -> Option<u64> {
+        if request <= self.latest_request {
+            return None;
+        }
+        self.latest_request = request;
+        Some(self.epoch.fetch_add(1, Ordering::Relaxed) + 1)
+    }
 }
 
 #[derive(Default)]
@@ -61,6 +72,7 @@ struct AppState {
     window_folders:
         Mutex<std::collections::HashMap<String, (PathBuf, Arc<file_operations::Scope>)>>,
     folder_searches: Mutex<std::collections::HashMap<String, FolderSearch>>,
+    folder_scan_revision: AtomicU64,
     window_pending: Mutex<std::collections::HashMap<String, Vec<String>>>,
     window_transfers: Mutex<std::collections::HashMap<String, WindowTransfer>>,
     pending: Mutex<Vec<String>>,
@@ -836,17 +848,23 @@ async fn open_folder(
         if !path.is_dir() {
             return Err("Choose a folder to open.".into());
         }
+        let scan_revision = state.folder_scan_revision.load(Ordering::Relaxed);
         let scan = Arc::new(scan_folder(&path)?);
         let (entries, truncated, skipped) = scan.as_ref();
-        state.window_folders.lock_or_recover().insert(
+        let scope = Arc::new(file_operations::Scope::new(&path)?);
+        let mut folders = state.window_folders.lock_or_recover();
+        let previous = folders.insert(
             webview.label().into(),
-            (path.clone(), Arc::new(file_operations::Scope::new(&path)?)),
+            (path.clone(), scope),
         );
         let mut searches = state.folder_searches.lock_or_recover();
         let search = searches.entry(webview.label().into()).or_default();
-        search.epoch.fetch_add(1, Ordering::Relaxed);
-        search.scan = Some((path.clone(), Instant::now(), Arc::clone(&scan)));
+        if previous.as_ref().map(|(root, _)| root) != Some(&path) {
+            search.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        search.scan = Some((path.clone(), Instant::now(), scan_revision, Arc::clone(&scan)));
         drop(searches);
+        drop(folders);
         Ok(FolderListing {
             name: path
                 .file_name()
@@ -921,14 +939,16 @@ fn file_operation(
             }
         }
     }
-    perform_workspace_operation(
+    let result = perform_workspace_operation(
         &mut registry,
         &folder,
         &action,
         Path::new(&path),
         destination.as_deref().map(Path::new),
         content.as_deref(),
-    )
+    )?;
+    state.folder_scan_revision.fetch_add(1, Ordering::Relaxed);
+    Ok(result)
 }
 fn perform_workspace_operation(
     registry: &mut workspace::Registry,
@@ -1435,6 +1455,9 @@ async fn save_document(
         let saved =
             document::save_to_destination(path, &content, original.as_ref(), force, encoding)
                 .map_err(CommandError::from)?;
+        if current_path.as_ref() != Some(&saved.path) {
+            state.folder_scan_revision.fetch_add(1, Ordering::Relaxed);
+        }
         let payload = Saved {
             document_id: id.clone(),
             line_ending: saved.line_ending,
@@ -1932,6 +1955,7 @@ fn rename_document(
         name,
     };
     registry.sessions.insert(id, Some(renamed));
+    state.folder_scan_revision.fetch_add(1, Ordering::Relaxed);
     Ok(result)
 }
 
@@ -1991,6 +2015,7 @@ fn duplicate_document(
     };
     let saved = document::save_to_destination(path, &content, original.as_ref(), false, encoding)
         .map_err(|error| error.message().to_string())?;
+    state.folder_scan_revision.fetch_add(1, Ordering::Relaxed);
     Ok(Some(saved.path.to_string_lossy().into()))
 }
 
@@ -2199,6 +2224,13 @@ struct SearchHit {
 struct SearchResults {
     results: Vec<SearchHit>,
     truncated: bool,
+    cancelled: bool,
+}
+
+impl SearchResults {
+    fn cancelled() -> Self {
+        Self { cancelled: true, ..Self::default() }
+    }
 }
 
 #[cfg(test)]
@@ -2258,8 +2290,8 @@ fn search_folder_entries(
     let (entries, truncated, skipped) = scan;
     let query = query.to_lowercase();
     let mut result = SearchResults {
-        results: Vec::new(),
         truncated: *truncated || *skipped > 0,
+        ..SearchResults::default()
     };
     if query.is_empty() {
         return result;
@@ -2269,7 +2301,7 @@ fn search_folder_entries(
     let filter_includes = include.split(',').any(|pattern| !pattern.trim().is_empty());
     for entry in entries.iter().filter(|entry| !entry.directory) {
         if cancelled() {
-            return SearchResults::default();
+            return SearchResults::cancelled();
         }
         let relative = Path::new(&entry.path)
             .strip_prefix(&path)
@@ -2320,7 +2352,7 @@ fn search_folder_entries(
         let mut fingerprint = None;
         for (index, raw) in content.split_inclusive('\n').enumerate() {
             if index % 128 == 0 && cancelled() {
-                return SearchResults::default();
+                return SearchResults::cancelled();
             }
             let line = raw.strip_suffix('\n').unwrap_or(raw);
             let ascii = line.is_ascii();
@@ -2387,6 +2419,7 @@ async fn search_folder(
     query: String,
     include: Option<String>,
     exclude: Option<String>,
+    request_id: u64,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<SearchResults, String> {
@@ -2395,35 +2428,30 @@ async fn search_folder(
         return Err("Use a shorter search query.".into());
     }
     let window = webview.label().to_owned();
-    let (counter, epoch) = {
+    let scan_revision = state.folder_scan_revision.load(Ordering::Relaxed);
+    let (counter, epoch, path, cached) = {
+        let folders = state.window_folders.lock_or_recover();
         let mut searches = state.folder_searches.lock_or_recover();
         let entry = searches.entry(window.clone()).or_default();
-        (
-            Arc::clone(&entry.epoch),
-            entry.epoch.fetch_add(1, Ordering::Relaxed) + 1,
-        )
+        let Some(epoch) = entry.begin(request_id) else {
+            return Ok(SearchResults::cancelled());
+        };
+        if query.is_empty() {
+            return Ok(SearchResults::default());
+        }
+        let path = folders.get(&window)
+            .map(|(path, _)| path.clone())
+            .ok_or("Open a folder to search files.")?;
+        let cached = entry.scan.as_ref()
+            .filter(|(root, time, revision, _)| root == &path && *revision == scan_revision && time.elapsed() < Duration::from_secs(2))
+            .map(|(_, _, _, scan)| Arc::clone(scan));
+        (Arc::clone(&entry.epoch), epoch, path, cached)
     };
-    if query.trim().is_empty() {
-        return Ok(SearchResults::default());
-    }
-    let path = state
-        .window_folders
-        .lock_or_recover()
-        .get(&window)
-        .map(|(path, _)| path.clone())
-        .ok_or("Open a folder to search files.")?;
-    let cached = state
-        .folder_searches
-        .lock_or_recover()
-        .get(&window)
-        .and_then(|entry| entry.scan.as_ref())
-        .filter(|(root, time, _)| root == &path && time.elapsed() < Duration::from_secs(2))
-        .map(|(_, _, scan)| Arc::clone(scan));
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let cancelled = || counter.load(Ordering::Relaxed) != epoch;
         if cancelled() {
-            return Ok(SearchResults::default());
+            return Ok(SearchResults::cancelled());
         }
         let scan = match cached {
             Some(scan) => scan,
@@ -2434,24 +2462,25 @@ async fn search_folder(
                     &cancelled,
                 )?);
                 if cancelled() {
-                    return Ok(SearchResults::default());
+                    return Ok(SearchResults::cancelled());
                 }
                 if let Some(entry) = state.folder_searches.lock_or_recover().get_mut(&window) {
                     if !cancelled() {
-                        entry.scan = Some((path.clone(), Instant::now(), Arc::clone(&scan)));
+                        entry.scan = Some((path.clone(), Instant::now(), scan_revision, Arc::clone(&scan)));
                     }
                 }
                 scan
             }
         };
-        Ok(search_folder_entries(
+        let results = search_folder_entries(
             &path,
             &scan,
             &query,
             include.as_deref().unwrap_or(""),
             exclude.as_deref().unwrap_or(""),
             &cancelled,
-        ))
+        );
+        Ok(if cancelled() { SearchResults::cancelled() } else { results })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -3958,6 +3987,21 @@ mod document_action_tests {
         let regular = directory.path().join("out.html");
         write_exported_html(&regular, "<p>ok</p>").unwrap();
         assert_eq!(fs::read_to_string(&regular).unwrap(), "<p>ok</p>");
+    }
+
+    #[test]
+    fn folder_search_rejects_late_cancellation_and_matches_whitespace() {
+        let mut search = FolderSearch::default();
+        let active = search.begin(3).unwrap();
+        assert_eq!(search.begin(2), None, "late cancellation leaves request 3 active");
+        assert_eq!(search.epoch.load(Ordering::Relaxed), active);
+        assert_ne!(search.begin(4), Some(active));
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("note.md"), "one two\nthree  four\n").unwrap();
+        let results = search_folder_at(directory.path(), "  ").unwrap();
+        assert_eq!(results.results.len(), 1);
+        assert_eq!(results.results[0].line, 2);
     }
 
     #[cfg(unix)]

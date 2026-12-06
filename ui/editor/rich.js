@@ -16,7 +16,7 @@ import { createHeadingMetadata } from './headings.js';
 import { parser as markdownParser, GFM } from '@lezer/markdown';
 
 import budget from '../document-budget.js';
-const OFFSCREEN_PARAGRAPH_THRESHOLD = 1500;
+const OFFSCREEN_PARAGRAPH_THRESHOLD = 300;
 const MAX_DEFERRED_PARAGRAPH_LENGTH = 400;
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'OS', 'Super', 'Hyper']);
@@ -251,7 +251,8 @@ export function createRichEditor(parent, options) {
   let linkClickTimer = 0;
   const headingMetadata = createHeadingMetadata();
   headingMetadata.read(model);
-  const refreshers = new Set(), mediaRefreshers = new Set(), mediaOnResume = new Set();
+  const refreshers = new Set(), mediaRefreshers = new Set(), mediaOnResume = new Set(), mediaOnSuspend = new Set();
+  let suspended = false;
   const codeHighlights = new WeakMap();
   const codeHighlightObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(entries => {
@@ -886,6 +887,7 @@ export function createRichEditor(parent, options) {
       }, dom.classList.contains('code-editing') ? 250 : 60);
     };
     const render = async () => {
+      if (suspended) { mediaOnResume.add(render); return; }
       syncFenceInfo();
       const language = node.attrs.params.trim().split(/\s/)[0]; dom.dataset.language = language;
       if (language === 'math') {
@@ -935,9 +937,10 @@ export function createRichEditor(parent, options) {
       renderTimer = setTimeout(async () => {
         renderTimer = 0;
         if (current !== generation) return;
-        abortController = new AbortController();
+        const pending = new AbortController();
+        abortController = pending;
         try {
-          const outcome = await options.renderDiagram(text, abortController.signal);
+          const outcome = await options.renderDiagram(text, pending.signal);
           if (current !== generation) return;
           if (outcome?.ok && outcome.sanitized && outcome.svg) {
             drawing.className = ''; drawing.innerHTML = outcome.svg; code.className = '';
@@ -952,8 +955,15 @@ export function createRichEditor(parent, options) {
           drawing.textContent = 'Mermaid diagram could not be rendered.';
           drawing.className = 'mermaid-error'; code.className = 'mermaid-source';
           dom.dataset.diagramState = 'error';
-        }
+        } finally { if (abortController === pending) abortController = null; }
       }, hadDiagram ? 120 : 0);
+    };
+    const pause = () => {
+      if (!renderTimer && !abortController) return;
+      generation++; clearTimeout(renderTimer); renderTimer = 0;
+      abortController?.abort(); abortController = null;
+      source = null;
+      mediaOnResume.add(render);
     };
     if (codeHighlightObserver) {
       codeHighlights.set(dom, visible => {
@@ -962,9 +972,9 @@ export function createRichEditor(parent, options) {
       });
       codeHighlightObserver.observe(dom);
     }
-    render(); refreshers.add(syncFenceInfo); mediaRefreshers.add(render);
+    render(); refreshers.add(syncFenceInfo); mediaRefreshers.add(render); mediaOnSuspend.add(pause);
     requestAnimationFrame(() => { if (dom.isConnected) syncFenceInfo(); });
-    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; clearTimeout(renderTimer); clearTimeout(highlightTimer); highlightGeneration++; abortController?.abort(); codeHighlightObserver?.unobserve(dom); codeHighlights.delete(dom); refreshers.delete(syncFenceInfo); mediaRefreshers.delete(render); } };
+    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; clearTimeout(renderTimer); clearTimeout(highlightTimer); highlightGeneration++; abortController?.abort(); codeHighlightObserver?.unobserve(dom); codeHighlights.delete(dom); refreshers.delete(syncFenceInfo); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
   }
   // Reading selections may start, cross and end inside a rendered projection
   // or inline element. ProseMirror maps any DOM position inside an atom to
@@ -1591,14 +1601,15 @@ export function createRichEditor(parent, options) {
     controls.append(load);
     image.after(controls);
   }
-  async function mountAuthorImages(source, projection, stale) {
+  async function mountAuthorImages(source, projection, stale, resume) {
     for (const entry of authorImageSources(source, projection)) {
       // A permitted projection already carries the exact destination. Do not
       // ask the native renderer again; only blocked placeholders need consent.
       if (entry.image.getAttribute('src') === entry.destination) continue;
       try {
         const result = await options.resolveImage(entry.destination, false);
-        if (stale() || !entry.image.isConnected) return;
+        if (stale()) return;
+        if (suspended || !entry.image.isConnected) { mediaOnResume.add(resume); return; }
         if (result.src === entry.destination) {
           entry.image.referrerPolicy = 'no-referrer';
           entry.image.src = result.src;
@@ -1763,6 +1774,7 @@ export function createRichEditor(parent, options) {
       });
     }
     const render = async () => {
+      if (suspended) { mediaOnResume.add(render); return; }
       const current = ++generation;
       const source = node.textContent;
       projection.title = 'Right-click to edit Markdown';
@@ -1770,7 +1782,7 @@ export function createRichEditor(parent, options) {
       try {
         const html = await options.renderExtension(source, sourceFrame());
         if (generation === current && source === node.textContent) {
-          if (!dom.isConnected) { mediaOnResume.add(render); return; }
+          if (suspended || !dom.isConnected) { mediaOnResume.add(render); return; }
           const openStates = disclosureSource === source
             ? [...projection.querySelectorAll('details')].map(details => details.open)
             : null;
@@ -1783,7 +1795,7 @@ export function createRichEditor(parent, options) {
           }
           if (!projection.hasChildNodes()) projection.textContent = /^---\r?\n/.test(source) ? 'Front matter' : 'Markdown block';
           mountedSource = source; disclosureSource = source; syncDisclosures(); syncTaskControls();
-          void mountAuthorImages(source, projection, () => generation !== current || !dom.isConnected);
+          void mountAuthorImages(source, projection, () => generation !== current, render);
         }
       }
       catch { if (current === generation) projection.textContent = 'Rendered view unavailable. Right-click to edit Markdown.'; }
@@ -4828,7 +4840,7 @@ export function createRichEditor(parent, options) {
   function suspend() {
     if (!surfaceEvents) return;
     finishComposition();
-    view.domObserver.stop();
+    suspended = true;
     surfaceEvents.abort(); surfaceEvents = null;
     closePopup();
     endHandleDrag(false);
@@ -4838,8 +4850,12 @@ export function createRichEditor(parent, options) {
     if (tableChromeFrame) cancelAnimationFrame(tableChromeFrame);
     hoverRaf = tableChromeFrame = 0;
     hoverPending = hoverAnchor = null;
-    releaseSelectionGuard();
+    selectionGuarded = false;
+    view.domObserver.stop();
     applyFolioRanges([]);
+    for (const node of paintedRenderedNodes) node.classList.remove('folio-rendered-selected');
+    paintedRenderedNodes.clear();
+    for (const pause of mediaOnSuspend) pause();
     for (const control of tableControls) { control.hidden = true; control.remove(); }
   }
   connectSurfaceEvents();
@@ -4848,11 +4864,19 @@ export function createRichEditor(parent, options) {
     suspend,
     resume() {
       if (surfaceEvents) return;
+      suspended = false;
       view.domObserver.start();
       document.body.append(...tableControls);
       connectSurfaceEvents();
       for (const render of mediaOnResume) render();
       mediaOnResume.clear();
+      if (mountedTables) {
+        tableGeometryUntil = performance.now() + 100;
+        tableChromeFrame = requestAnimationFrame(() => {
+          tableChromeFrame = 0;
+          refreshTableChrome();
+        });
+      }
     },
     headings: () => headingMetadata.read(model),
     context: () => currentContext(view.state),

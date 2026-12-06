@@ -110,7 +110,11 @@ function initializeDocumentAffordances() {
     bubble.append(button);
   }
   document.body.append(bubble);
-  function hideFormatToolbar(){ if(!bubble.hidden) bubble.hidden=true; }
+  let selectionMayReturn = false;
+  function hideFormatToolbar(keepSelection = false) {
+    if (!keepSelection) selectionMayReturn = false;
+    if (!bubble.hidden) bubble.hidden = true;
+  }
   function refreshFormatState(){
     if(bubble.hidden)return;
     const writable=documentWritable();
@@ -167,14 +171,15 @@ function initializeDocumentAffordances() {
       const rects=[...range.getClientRects()].filter(rect=>rect.width>0&&rect.height>0);
       first=rects[0]||range.getBoundingClientRect();
     }
-    if(first.width===undefined||!first.height||first.bottom<0||first.top>innerHeight){hideFormatToolbar();return;}
+    selectionMayReturn = true;
+    const pane=$('reader-scroll').getBoundingClientRect();
+    if(first.width===undefined||!first.height||first.bottom<=pane.top||first.top>=pane.bottom){hideFormatToolbar(true);return;}
     bubble.hidden=false;
     const width=bubble.offsetWidth,height=bubble.offsetHeight,gap=9,margin=8;
     // Pane-aware: the reader pane's box already excludes the companion pane,
     // so the toolbar can never overlap the adjacent preview. When the pane is
     // narrower than the toolbar itself, fall back to the window so the
     // controls are never clipped.
-    const pane=$('reader-scroll').getBoundingClientRect();
     const fitsPane=pane.width-margin*2>=width;
     const minLeft=fitsPane?pane.left+margin:Math.max(8,Math.min(pane.left,innerWidth-width-8));
     const maxLeft=fitsPane?pane.right-margin-width:Math.min(pane.right-margin-width,innerWidth-width-8);
@@ -209,7 +214,7 @@ function initializeDocumentAffordances() {
     if(!bubbleFrame)bubbleFrame=requestAnimationFrame(updateBubble);
   };
   document.addEventListener('selectionchange',schedule);
-  $('reader-scroll').addEventListener('scroll',()=>{if(!bubble.hidden)schedule();},{passive:true,capture:true});
+  $('reader-scroll').addEventListener('scroll',()=>{if(selectionMayReturn)schedule();},{passive:true,capture:true});
   window.addEventListener('resize',schedule);
   // Clicking chrome, a menu or the companion must not leave the formatting
   // toolbar floating over unrelated UI; a new text selection re-shows it.
@@ -222,7 +227,7 @@ function initializeDocumentAffordances() {
     // delivering an edit's DOM mutations. Coalesce the toolbar check into
     // its frame, alongside its geometry reads, even for collapsed typing.
     schedule();
-  }).observe($('preview'),{childList:true,subtree:true});
+  }).observe($('reader-scroll'),{childList:true,subtree:true});
   bubble.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();hideFormatToolbar();editor?.focus();}};
   document.addEventListener('keydown',event=>{
     if(event.key!=='Escape'||bubble.hidden)return;

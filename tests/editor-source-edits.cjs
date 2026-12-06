@@ -446,3 +446,13 @@ for (const [source, from, to, insert] of [
   assert.equal(next.source, source.replace('words', 'more words'));
   assert.ok(next.doc.eq(parseSource(next.source).doc));
 }
+
+// CommonMark normalizes a padded code span once its content contains nonspace text.
+{
+  const model = parseSource('A `  ` span.');
+  const run = textPosition(model.doc, '  ');
+  const tr = transaction(model.doc, [{ from: run.from + 1, to: run.from + 1, text: 'x', marks: run.marks }]);
+  assert.equal(tryTextEdits(model, [tr], tr.doc) === null, true, 'rich editing falls back when code span padding changes');
+  const edit = trySourceEdit(model, { from: 4, to: 4, insert: 'x' });
+  assert.ok(!edit || edit.doc.eq(parseSource(edit.source).doc), 'source editing agrees with a fresh Markdown parse');
+}

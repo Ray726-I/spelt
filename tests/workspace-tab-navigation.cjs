@@ -9,11 +9,16 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.evaluate(()=>{const el=$('reader-scroll');el.scrollTop=950}); await page.waitForTimeout(100);
   const saved=await page.evaluate(()=>$('reader-scroll').scrollTop); assert.ok(saved>500);
   await page.evaluate(()=>requestOpen('/b.md')); await page.evaluate(() => { window.firstTabButton = $('tab-doc-1'); }); await page.evaluate(()=>$('reader-scroll').scrollTop=500); await page.waitForTimeout(100);
+  await page.evaluate(() => setDocumentMode('reading'));
+  assert.equal(await page.locator('#lock-document use').getAttribute('href'), '#i-lock');
+  assert.equal(await page.evaluate(() => firstTabSurface.isConnected && firstTabSurface.closest('.parked-preview').inert), true,
+    'the parked editor stays connected and inert');
   await page.locator('.document-tab').first().click(); await page.waitForFunction(()=>current.name==='a.md' && !busy); await page.waitForTimeout(350);
   assert.equal(await page.evaluate(() => $('preview').querySelector('.ProseMirror') === window.firstTabSurface), true,
     'a warm switch reuses the document editor');
   assert.equal(await page.evaluate(() => $('tab-doc-1') === window.firstTabButton), true,
     'a warm switch preserves the existing tab button');
+  assert.equal(await page.locator('#lock-document use').getAttribute('href'), '#i-unlock');
   const actual=await page.evaluate(()=>$('reader-scroll').scrollTop);
   assert.ok(Math.abs(actual-saved)<3,`tab must restore scroll ${saved}, got ${actual}`);
   await page.keyboard.press('Control+h');
@@ -23,6 +28,7 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.waitForTimeout(100);
   assert.equal(await page.locator('#replace-bar').isVisible(),true,'replace bar is open on the active tab');
   await page.locator('.document-tab').nth(1).click(); await page.waitForFunction(()=>current.name==='b.md' && !busy);
+  await page.evaluate(() => setDocumentMode('edit'));
   assert.equal(await page.locator('#replace-bar').isVisible(),false,'replace bar is per-tab');
   assert.equal(await page.locator('#find-case').getAttribute('aria-pressed'), 'false', 'a new tab uses its own search options');
   await page.locator('.document-tab').nth(0).click(); await page.waitForFunction(()=>current.name==='a.md' && !busy);
@@ -137,13 +143,13 @@ const { openEditor } = require('./editor-browser.cjs');
         return invoke(command, args);
       };
       await requestOpen('/large.md');
-      const paragraphs = document.querySelectorAll('.ProseMirror > p');
+      const paragraphs = $('preview').querySelectorAll('.ProseMirror > p');
       paragraphs[125].scrollIntoView({ block: 'start', behavior: 'instant' });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, large);
-    assert.equal(await page.locator('.ProseMirror > p').first().evaluate(node => getComputedStyle(node).contentVisibility),
+    assert.equal(await page.locator('#preview .ProseMirror > p').first().evaluate(node => getComputedStyle(node).contentVisibility),
       'auto', 'short paragraphs can skip layout in the same document');
-    assert.equal(await page.locator('.ProseMirror > p').last().evaluate(node => getComputedStyle(node).contentVisibility),
+    assert.equal(await page.locator('#preview .ProseMirror > p').last().evaluate(node => getComputedStyle(node).contentVisibility),
       'visible', 'long wrapped paragraphs keep their actual layout height');
     const anchor = await page.evaluate(() => documentViewportAnchor());
     assert.ok(anchor > large.indexOf('Block 100.'), 'the large tab has a viewport anchor well inside the document');
@@ -155,6 +161,15 @@ const { openEditor } = require('./editor-browser.cjs');
     const restored = await page.evaluate(() => documentViewportAnchor());
     assert.ok(restored !== null && Math.abs(restored - anchor) < line.length,
       `large wrapped tab restores the same passage (${anchor} → ${restored})`);
+    await page.evaluate(() => {
+      openFind();
+      const input = $('find-input');
+      input.value = 'A short paragraph';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+    });
+    await page.waitForFunction(() => $('find-result').textContent === '750 / 750');
+    assert.equal(await page.evaluate(() => matches[findIndex].from), large.lastIndexOf('A short paragraph'));
   }
   console.log('PASS: tab switching preserves scroll and tabs can be reordered');
  } finally { await s.close(); }

@@ -476,9 +476,10 @@ pub fn resolve_editor_image(
             && url.password().is_none())
         .then(|| url.to_string());
     }
+    let base = base.and_then(|path| path.canonicalize().ok());
     Some(images::resolve_image(
         destination,
-        base,
+        base.as_deref(),
         false,
         &DEFAULT_RENDER_LIMITS,
     ))
@@ -1178,6 +1179,24 @@ fn sanitizer_builder(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn editor_image_resolves_against_a_canonical_base_and_respects_remote_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.path().join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let base = nested.join("..");
+        assert!(resolve_editor_image("image.png", Some(&base), false)
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(!resolve_editor_image("../image.png", Some(&nested), false)
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_ne!(resolve_editor_image("https://example.test/a.png", None, false).as_deref(), Some("https://example.test/a.png"));
+        assert_eq!(resolve_editor_image("//example.test/a.png", None, true).as_deref(), Some("https://example.test/a.png"));
+        assert_eq!(resolve_editor_image("https://user@example.test/a.png", None, true), None);
+    }
 
     #[test]
     fn editable_blocks_keep_list_text_in_one_source_span() {

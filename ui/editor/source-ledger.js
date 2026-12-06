@@ -1274,7 +1274,7 @@ export function indexLedger(ledger, previous) {
     headings,
     bounds: { source: ownerBounds(owners, 'sourceFrom', 'sourceTo'), pm: ownerBounds(owners, 'pmFrom', 'pmTo') },
     ordered: {
-      source: runs.every((run, i) => !i || runs[i - 1].sourceTo <= run.sourceTo),
+      source: runs.every((run, i) => !i || (runs[i - 1].sourceFrom <= run.sourceFrom && runs[i - 1].sourceTo <= run.sourceTo)),
       pm: runs.every((run, i) => !i || (runs[i - 1].pmFrom <= run.pmFrom && runs[i - 1].pmTo <= run.pmTo))
     }
   };

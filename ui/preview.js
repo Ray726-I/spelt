@@ -206,9 +206,9 @@ async function requestMermaidRender(source, signal, owner = 'primary', frozenThe
   const id = `m${++mermaidBridgeId}`;
   let resolveResult, rejectResult;
   const result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
-  let submitted = false;
+  let submission = null;
   const cancel = () => {
-    if (submitted) invoke('mermaid_render_cancel', { id }).catch(() => {});
+    submission?.then(() => invoke('mermaid_render_cancel', { id })).catch(() => {});
   };
   mermaidPending.set(id, { resolve: resolveResult, owner, cancel });
   const abort = () => {
@@ -230,8 +230,8 @@ async function requestMermaidRender(source, signal, owner = 'primary', frozenThe
     void registration.promise.then(() => {
       if (!mermaidPending.has(id)) return;
       const theme = frozenTheme || { variables: mermaidThemeVariables(), css: mermaidThemeCSS() };
-      submitted = true;
-      return invoke('mermaid_render_request', { request: { id, source, theme } });
+      submission = invoke('mermaid_render_request', { request: { id, source, theme } });
+      return submission;
     }).catch(error => {
       if (mermaidPending.delete(id)) rejectResult(error);
     });

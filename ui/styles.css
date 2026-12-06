@@ -943,16 +943,27 @@ kbd {
 /* The editor surface spans the whole reader so a drag can start anywhere in
    the empty side margins. The text column itself keeps the configured reading
    width through symmetric padding; full-width mode drops that cap. */
-#preview.markdown { max-width:none }
-#preview>.ProseMirror {
+.document-preview.markdown { max-width:none }
+.document-preview>.ProseMirror {
   box-sizing:border-box;
   padding-left:max(var(--gutter),calc((100% - var(--preferred-reading-width,var(--reading-width)) + var(--gutter) * 2) / 2));
   padding-right:max(var(--gutter),calc((100% - var(--preferred-reading-width,var(--reading-width)) + var(--gutter) * 2) / 2))
 }
-:root[data-document-width="full"] #preview>.ProseMirror {
+:root[data-document-width="full"] .document-preview>.ProseMirror {
   padding-left:var(--gutter);
   padding-right:var(--gutter)
 }
+.parked-preview {
+  position:absolute;
+  inset:0 0 auto;
+  height:0;
+  padding:0;
+  overflow:hidden;
+  content-visibility:hidden;
+  visibility:hidden;
+  pointer-events:none;
+}
+@media print { .parked-preview { display:none!important; } }
 
 .markdown>:first-child {
   margin-top:0
@@ -3090,7 +3101,7 @@ body.focus-mode .navigation-rail { display:none; }
   will-change:transform
 }
 #outline-items[data-outline-indicator]:not([data-indicator-instant])::before {
-  transition:transform var(--dur-spatial) var(--ease-out), height var(--dur-spatial) var(--ease-out)
+  transition:transform var(--dur-spatial) var(--ease-out)
 }
 .pane-resizing #outline-items[data-outline-indicator]::before { transition:none; }
 #outline-items[data-outline-indicator="ancestor"]::before { background:var(--outline-ancestor-wash); }
@@ -4707,7 +4718,7 @@ body.focus-mode .app-menubar { display:none; }
 .grep-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .grep-snippet mark { color:var(--fg); background:var(--selection); border-bottom:1px solid var(--accent); }
 body.focus-mode #folder-search { display:none!important; }
-@media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .navigation-rail button[aria-pressed="true"]::before { left:0; } .grep-match { min-height:44px; } }
+@media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .rail-dock::before { left:0; } .grep-match { min-height:44px; } }
 
 /* An idle document displays headings without a caret or Markdown input. */
 .ProseMirror:not(:focus-within) .folio-heading-source { display:none; }
@@ -5013,13 +5024,15 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 /* Sidebar row dimensions remain available while Chromium skips painting
    offscreen contents of long file and outline lists. */
 @media screen {
-  .outline-row, .folder-entry {
-    content-visibility: auto;
-    contain-intrinsic-block-size: auto 28px;
-  }
-  #companion-preview > :is(p, pre, blockquote, ul, ol, table) {
-    content-visibility: auto;
-    contain-intrinsic-block-size: auto 3lh;
+  @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
+    .outline-row, .folder-entry {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 28px;
+    }
+    #companion-preview > :is(p, pre, blockquote, ul, ol, table):not(.companion-find-current, :has(.companion-find-current)) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 3lh;
+    }
   }
 }
 
@@ -5032,19 +5045,20 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   to { opacity:1; }
 }
 :where(.folio-link-popover, .selection-format, .tree-name-form, #find-bar, #replace-bar, #companion-find,
-       #disk-banner, #recovery-warning, #toast, #drop-overlay, #reading-companion):not([hidden]),
+       #disk-banner, #recovery-warning, #toast, #reading-companion):not([hidden]),
 :where(dialog[open]:not(#command-dialog)) {
   animation:folio-surface-in var(--dur-fast) var(--ease-out);
 }
 /* Menu descendants can be fixed-position flyouts. Keep their viewport
    geometry stable while the enclosing menu enters. */
-:where(.menu, .folio-table-menu, .folio-table-submenu):not([hidden]),
+:where(.menu, .folio-table-menu, .folio-table-submenu, #drop-overlay):not([hidden]),
 :where(dialog[open])::backdrop,
 :where(#settings-appearance, #settings-workspace):not([hidden]) {
   animation:folio-fade-in var(--dur-fast) var(--ease-out);
 }
 .selection-format[data-side="above"] { --entry-shift:4px; }
 .selection-format[data-side="below"] { --entry-shift:-4px; }
+#toast { --entry-shift:4px; }
 #tab-list { position:relative; }
 #tab-list[data-tab-indicator]::before {
   content:"";
@@ -5060,9 +5074,11 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   transition:transform var(--dur-spatial) var(--ease-out);
   pointer-events:none;
 }
-#tab-list[data-tab-indicator] .document-tab[aria-selected=true] { box-shadow:none; }
+#tab-list[data-tab-indicator-instant]::before { transition:none; }
+:root:not([data-theme="retro-terminal"]) #tab-list[data-tab-indicator] .document-tab[aria-selected=true] { box-shadow:none; }
+:root[data-theme="retro-terminal"] #tab-list[data-tab-indicator]::before { display:none; }
 .document-tab, .tab-close { transition:background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
-.mode-button .mode-menu-caret, .reading-guide-marker { transition:transform var(--dur-base) var(--ease-out); }
+.mode-button .mode-menu-caret, .reading-guide-marker[data-guide-animate] { transition:transform var(--dur-base) var(--ease-out); }
 .folio-heading-source, .folio-table-add, .folio-table-handle {
   transition:opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
@@ -5071,9 +5087,13 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   transition:opacity var(--dur-fast) var(--ease-out), transform var(--dur-base) var(--ease-out);
 }
 .markdown .task-item:has(>input:checked)::after { transform:scale(1); }
-.markdown .task-item:has(>input:not(:disabled):active)::before { transform:scale(.92); }
-:is(#pane-divider, .sidebar-resizer)::after { transition:scale var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
-:is(#pane-divider, .sidebar-resizer):hover::after { scale:1.2 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .markdown .task-item::before { transition:transform var(--dur-fast) var(--ease-out); }
+  .markdown .task-item:has(>input:not(:disabled):active)::before { transform:scale(.92); }
+  .sidebar-resizer::after { transition:scale var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+  .sidebar-resizer:hover::after { scale:1.2 1; }
+  #pane-divider { transition:background-color var(--dur-fast) var(--ease-out); }
+}
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast:0ms; --dur-base:0ms; --dur-spatial:0ms; }
 }

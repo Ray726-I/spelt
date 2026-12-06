@@ -327,15 +327,37 @@ function syncActiveTab() {
   }
   syncTabIndicator();
 }
-function syncTabIndicator() {
+let tabIndicatorFrame = 0, observedTabItem = null;
+function syncTabIndicator(instant = false) {
   const list = $('tab-list');
-  const item = selectedTab?.parentElement;
-  list.toggleAttribute('data-tab-indicator', Boolean(item?.offsetWidth));
-  if (!item?.offsetWidth) return;
+  const item = selectedTab?.parentElement ?? null;
+  if (item !== observedTabItem) {
+    if (observedTabItem) tabIndicatorObserver.unobserve(observedTabItem);
+    observedTabItem = item;
+    if (item) tabIndicatorObserver.observe(item);
+  }
+  const width = item?.offsetWidth ?? 0;
+  list.toggleAttribute('data-tab-indicator', width > 0);
+  if (!width) return;
+  if (instant) {
+    list.setAttribute('data-tab-indicator-instant', '');
+    cancelAnimationFrame(tabIndicatorFrame);
+    tabIndicatorFrame = requestAnimationFrame(() => list.removeAttribute('data-tab-indicator-instant'));
+  } else {
+    list.removeAttribute('data-tab-indicator-instant');
+  }
   list.style.setProperty('--tab-indicator-left', `${item.offsetLeft}px`);
-  list.style.setProperty('--tab-indicator-width', item.offsetWidth);
+  list.style.setProperty('--tab-indicator-width', width);
 }
-window.addEventListener('resize', syncTabIndicator);
+const tabIndicatorObserver = new ResizeObserver(entries => {
+  // Observing the newly selected tab also delivers an initial notification.
+  // Keep the switch animation if that notification finds the same geometry.
+  const list = $('tab-list'), item = selectedTab?.parentElement;
+  if (entries.some(entry => entry.target === list) || list.style.getPropertyValue('--tab-indicator-left') !== `${item?.offsetLeft}px`
+    || Number(list.style.getPropertyValue('--tab-indicator-width')) !== item?.offsetWidth) syncTabIndicator(true);
+});
+tabIndicatorObserver.observe($('tab-list'));
+window.addEventListener('resize', () => syncTabIndicator(true));
 function animateTabPositions(before, list) {
   if (reducedMotion.matches) return;
   for (const child of list.children) {

@@ -267,6 +267,7 @@ function syncDocumentMode() {
   $('lock-document').setAttribute('aria-pressed', String(documentReadOnly || protectedFile));
   $('lock-document').setAttribute('aria-label', 'Open as read-only');
   $('lock-document').title = 'Prevent modifications in every mode';
+  $('lock-document').querySelector('use')?.setAttribute('href', locked ? '#i-lock' : '#i-unlock');
   const guideToolbar = $('reading-guide-toolbar');
   const guideHidden = !current.active;
   if (guideToolbar && guideToolbar.hidden !== guideHidden) {
@@ -458,6 +459,7 @@ const preferenceRanges = {
 };
 let preferenceFrame = 0, preferenceThemeFrame = 0;
 const pendingPreferenceRanges = new Map();
+const uncommittedPreferenceRanges = new Set();
 
 function preferenceNumber(key, fallback, min, max) {
   const stored = preferences.get(key, null), value = Number(stored);
@@ -586,6 +588,14 @@ function closePreferencesPanel(returnFocus = false) {
   if (menu.hidden) return;
   const restore = returnFocus && menu.contains(document.activeElement);
   menu.hidden = true;
+  if (uncommittedPreferenceRanges.size) {
+    if (uncommittedPreferenceRanges.has('preference-font-size')) {
+      const { key, fallback, min, max } = preferenceRanges['preference-font-size'];
+      applyPreferenceRange('preference-font-size', preferenceNumber(key, fallback, min, max));
+    }
+    applyDocumentPreferences();
+    uncommittedPreferenceRanges.clear();
+  }
   preferencesOrigin?.setAttribute('aria-expanded', 'false');
   syncMenuMachine();
   if (restore) {
@@ -633,12 +643,15 @@ function initializePreferencesPanel() {
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
     input.addEventListener('input', () => {
+      uncommittedPreferenceRanges.add(id);
       paintPreferenceRange(id);
       schedulePreferenceRange(id, Number(input.value));
     });
     input.addEventListener('change', () => {
       const value = Number(input.value);
+      uncommittedPreferenceRanges.delete(id);
       pendingPreferenceRanges.delete(id);
+      paintPreferenceRange(id);
       applyPreferenceRange(id, value);
       preferences.set(spec.key, value);
       if (id === 'preference-font-size') status(`Document text: ${fontSize} px`);

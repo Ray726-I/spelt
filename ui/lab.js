@@ -38,13 +38,14 @@ function activateReadingGuide() {
 const guideMarker = $('reading-guide-marker');
 const controller = new AbortController(), signal = controller.signal;
 let guideTimer = 0;
-let guideParagraph = null, guideFrame = 0, guideFollowScroll = false, guideProgrammaticScroll = false;
+let guideParagraph = null, guideFrame = 0, guideFollowScroll = false, guideProgrammaticScroll = false, guideAnimate = false;
 function guideEnabled() {
   return document.body.classList.contains('lab-reading-guide') && root.dataset.documentMode === 'reading' && current.active && focusedPane !== 'companion';
 }
 let guideBlocks = null;
 function guideParagraphs() {
-  return guideBlocks ??= [...$('preview').querySelectorAll('p')].filter(node => node.textContent.trim() && node.getClientRects().length);
+  return guideBlocks ??= [...$('preview').querySelectorAll('p')].filter(node =>
+    node.textContent.trim() && !node.closest('[hidden], details:not([open])'));
 }
 function scheduleGuide(followScroll = false) {
   guideFollowScroll ||= followScroll;
@@ -53,7 +54,12 @@ function scheduleGuide(followScroll = false) {
 function updateReadingGuide() {
   guideFrame = 0;
   const followScroll = guideFollowScroll; guideFollowScroll = false;
-  if (!guideEnabled()) { guideMarker.hidden = true; return; }
+  const animate = guideAnimate; guideAnimate = false;
+  if (!guideEnabled()) {
+    guideMarker.hidden = true;
+    $('reading-guide-previous').disabled = $('reading-guide-next').disabled = true;
+    return;
+  }
   const blocks = guideParagraphs();
   const reader = guideReader.getBoundingClientRect();
   if (!blocks.includes(guideParagraph) || followScroll) {
@@ -73,10 +79,12 @@ function updateReadingGuide() {
   if (!guideParagraph) { guideMarker.hidden = true; return; }
   const box = guideParagraph.getBoundingClientRect();
   const top = Math.max(box.top, reader.top), bottom = Math.min(box.bottom, reader.bottom);
+  guideMarker.toggleAttribute('data-guide-animate', animate && !followScroll && !guideMarker.hidden);
   guideMarker.hidden = bottom <= top;
   Object.assign(guideMarker.style, { left: '0', top: '0', transform: `translate3d(${Math.max(reader.left, box.left - 12)}px, ${top}px, 0)`, width: `${Math.min(reader.right, box.right + 12) - Math.max(reader.left, box.left - 12)}px`, height: `${Math.max(0, bottom - top)}px` });
 }
 function moveReadingGuide(delta) {
+  if (!guideEnabled()) return;
   const blocks = guideParagraphs();
   const index = blocks.indexOf(guideParagraph);
   guideParagraph = blocks[Math.max(0, Math.min(blocks.length - 1, index + delta))] || null;
@@ -87,7 +95,7 @@ function moveReadingGuide(delta) {
       guideParagraph.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       clearTimeout(guideTimer);
       guideTimer = setTimeout(() => { guideProgrammaticScroll = false; }, 150);
-    }
+    } else guideAnimate = true;
   }
   scheduleGuide();
 }
@@ -103,15 +111,19 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   moveReadingGuide(event.key === 'ArrowDown' ? 1 : -1);
 }, { signal });
-guideReader.addEventListener('scroll', () => scheduleGuide(!guideProgrammaticScroll), { passive: true, signal });
+guideReader.addEventListener('scroll', () => {
+  guideAnimate = false;
+  guideMarker.removeAttribute('data-guide-animate');
+  scheduleGuide(!guideProgrammaticScroll);
+}, { passive: true, signal });
 window.addEventListener('resize', () => scheduleGuide(), { signal });
 const resizeObserver = new ResizeObserver(() => scheduleGuide());
 resizeObserver.observe(guideReader);
 const invalidateGuide = () => { guideBlocks = null; scheduleGuide(); };
 const previewObserver = new MutationObserver(invalidateGuide);
-$('preview').addEventListener('toggle', invalidateGuide, { capture: true, signal });
-previewObserver.observe($('preview'), { childList: true, subtree: true });
-const rootObserver = new MutationObserver(() => scheduleGuide());
+guideReader.addEventListener('toggle', invalidateGuide, { capture: true, signal });
+previewObserver.observe(guideReader, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['id', 'hidden'] });
+const rootObserver = new MutationObserver(invalidateGuide);
 rootObserver.observe(root, { attributes: true, attributeFilter: ['data-document-mode', 'data-theme', 'data-reading-font', 'data-document-width'] });
 const paneObserver = new MutationObserver(() => scheduleGuide());
 paneObserver.observe($('document-view'), { attributes: true, attributeFilter: ['data-focused-pane'] });

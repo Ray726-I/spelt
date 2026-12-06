@@ -152,10 +152,10 @@ function editableRunIndex(runs, step, patch) {
   return -1;
 }
 
-function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline) {
-  if (runsOrdered(previous.ledger, 'pm') === false) return null;
+function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline, editedRun) {
+  if (!runsOrdered(previous.ledger, 'pm')) return null;
   const currentRuns = previous.ledger.runs;
-  const editedRun = editableRunIndex(currentRuns, step, patch);
+  editedRun ??= editableRunIndex(currentRuns, step, patch);
   if (editedRun < 0) return null;
   let base = previous, origin = textShifts.get(previous.ledger);
   let depth = origin?.depth || 1;
@@ -254,8 +254,8 @@ function lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInli
 // Rebuild the derived structures for a single in-run text edit without
 // re-parsing. Returns null whenever any invariant cannot be re-established,
 // which sends the caller down the full-parse path.
-function shiftModel(previous, step, patch, insert, intendedDoc, verifiedInline = false) {
-  const lazy = lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline);
+function shiftModel(previous, step, patch, insert, intendedDoc, verifiedInline = false, editedRunIndex) {
+  const lazy = lazyShiftModel(previous, step, patch, insert, intendedDoc, verifiedInline, editedRunIndex);
   if (lazy) return lazy;
   const { ledger, segments, gaps, prefix } = previous;
   const sourceDelta = insert.length - (patch.to - patch.from);
@@ -431,15 +431,12 @@ const listMarker = /^\d{1,9}[.)](?:[ \t]|$)/;
 const ordinaryText = /^[\p{L}\p{M}\p{N} ]*$/u;
 const fenceLine = /^ {0,3}(?:`{3,}|~{3,})/m;
 
-function verifiedTextReplacement(model, owner, segment, step, patch, insert, intendedDoc) {
+function verifiedTextReplacement(model, owner, segment, step, patch, insert, intendedDoc, run) {
   const { node, contentFrom, contentTo, pmContentFrom } = owner;
   if (!Number.isInteger(contentFrom) || !Number.isInteger(contentTo) || !Number.isInteger(pmContentFrom) ||
       patch.from < contentFrom || patch.to > contentTo) return null;
-  const runs = model.ledger.runs;
-  const run = runsOrdered(model.ledger, 'pm') ? runs[editableRunIndex(runs, step, patch)] : null;
   if (!run || run.pmTo - run.pmFrom <= step.to - step.from - insert.length) return null;
   const { text: body } = run;
-  if (model.source.slice(run.sourceFrom, run.sourceTo) !== body) return null;
   const localFrom = step.from - pmContentFrom, localTo = step.to - pmContentFrom;
   const $from = node.resolve(localFrom);
   const text = node.maybeChild($from.index());
@@ -457,16 +454,19 @@ function verifiedTextReplacement(model, owner, segment, step, patch, insert, int
     if (fenceLine.test(before) || fenceLine.test(after)) return null;
   } else {
     const from = patch.from - run.sourceFrom, to = patch.to - run.sourceFrom;
-    const nextBody = body.slice(0, from) + insert + body.slice(to);
     if (node.childCount === 1 && !leaf.marks.length) {
+      if (run.sourceFrom !== contentFrom || run.sourceTo !== contentTo) return null;
+      const nextBody = body.slice(0, from) + insert + body.slice(to);
       if (!plainLine.test(body) || !plainLine.test(nextBody) || linkDot.test(body) || linkDot.test(nextBody) ||
           listMarker.test(body) || listMarker.test(nextBody)) return null;
     } else {
       // Stay strictly within this literal run so Markdown delimiter flanking,
       // URL recognition and surrounding syntax cannot change.
       if (from <= 0 || to >= body.length || !ordinaryText.test(body) || !ordinaryText.test(insert)) return null;
+      if (body.startsWith(' ') && body.endsWith(' ') && leaf.marks.some(mark => mark.type.name === 'code')) return null;
     }
   }
+  if (model.source.slice(run.sourceFrom, run.sourceTo) !== body) return null;
   try {
     const slice = insert ? new Slice(Fragment.from(node.type.schema.text(insert, leaf.marks)), 0, 0) : Slice.empty;
     if (!intendedDoc) return model.doc.replace(step.from, step.to, slice);
@@ -497,9 +497,10 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
     if (/[\r\n]/.test(insert)) return fail('insert-newline');
     if (/[\r\n]/.test(previousModel.source.slice(patch.from, patch.to))) return fail('patch-newline');
   }
-  const textCandidate = verifiedTextReplacement(previousModel, owner, segment, step, patch, insert, intendedDoc);
+  const runIndex = runsOrdered(ledger, 'pm') ? editableRunIndex(ledger.runs, step, patch) : -1;
+  const textCandidate = verifiedTextReplacement(previousModel, owner, segment, step, patch, insert, intendedDoc, ledger.runs[runIndex]);
   if (textCandidate) {
-    const next = shiftModel(previousModel, step, patch, insert, textCandidate, true);
+    const next = shiftModel(previousModel, step, patch, insert, textCandidate, true, runIndex);
     if (next) return next;
   }
   const ownerRaw = previousModel.source.slice(owner.sourceFrom, owner.sourceTo);
@@ -514,7 +515,7 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
   if (local.doc.childCount !== 1) return fail('local-block-count');
   if (intendedDoc && !local.doc.firstChild.eq(intendedDoc.child(index))) return fail('local-doc-mismatch');
   if (!intendedDoc) intendedDoc = previousModel.doc.copy(previousModel.doc.content.replaceChild(index, local.doc.firstChild));
-  const next = shiftModel(previousModel, step, patch, insert, intendedDoc);
+  const next = shiftModel(previousModel, step, patch, insert, intendedDoc, false, runIndex);
   if (!next) { if (!editDebug.reason) editDebug.reason = 'shift-model'; return null; }
   // A splice may preserve the rich document yet change the number/boundaries
   // of ledger runs (entities, merged marked runs, soft breaks, etc.). Keep the

@@ -597,17 +597,21 @@ fn scan_folder_while(
     limits: EnumerationLimits,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<FolderScan, String> {
+    struct ScanContext<'a> {
+        root: &'a Path,
+        limits: EnumerationLimits,
+        cancelled: &'a dyn Fn() -> bool,
+    }
     fn visit(
-        root: &Path,
+        context: &ScanContext<'_>,
         directory: &Path,
         depth: usize,
         entries: &mut Vec<FolderEntry>,
         truncated: &mut bool,
         skipped: &mut usize,
-        limits: EnumerationLimits,
-        cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if cancelled() {
+        let limits = context.limits;
+        if (context.cancelled)() {
             return Ok(());
         }
         if entries.len() >= limits.output {
@@ -626,7 +630,7 @@ fn scan_folder_while(
             }
         };
         for (inspected, child) in read_dir.enumerate() {
-            if cancelled() {
+            if (context.cancelled)() {
                 return Ok(());
             }
             if inspected >= limits.inspected {
@@ -640,7 +644,7 @@ fn scan_folder_while(
         }
         children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
         for child in children {
-            if cancelled() {
+            if (context.cancelled)() {
                 return Ok(());
             }
             if entries.len() >= limits.output {
@@ -670,20 +674,11 @@ fn scan_folder_while(
                     directory: true,
                 });
                 if depth < limits.depth {
-                    visit(
-                        root,
-                        &path,
-                        depth + 1,
-                        entries,
-                        truncated,
-                        skipped,
-                        limits,
-                        cancelled,
-                    )?;
+                    visit(context, &path, depth + 1, entries, truncated, skipped)?;
                 } else {
                     *truncated = true;
                 }
-            } else if metadata.is_file() && is_markdown(&path) && path.starts_with(root) {
+            } else if metadata.is_file() && is_markdown(&path) && path.starts_with(context.root) {
                 entries.push(FolderEntry {
                     path: path.to_string_lossy().into(),
                     name,
@@ -697,15 +692,18 @@ fn scan_folder_while(
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut skipped = 0;
-    visit(
+    let context = ScanContext {
         root,
+        limits,
+        cancelled,
+    };
+    visit(
+        &context,
         root,
         0,
         &mut entries,
         &mut truncated,
         &mut skipped,
-        limits,
-        cancelled,
     )?;
     Ok((entries, truncated, skipped))
 }
@@ -853,16 +851,18 @@ async fn open_folder(
         let (entries, truncated, skipped) = scan.as_ref();
         let scope = Arc::new(file_operations::Scope::new(&path)?);
         let mut folders = state.window_folders.lock_or_recover();
-        let previous = folders.insert(
-            webview.label().into(),
-            (path.clone(), scope),
-        );
+        let previous = folders.insert(webview.label().into(), (path.clone(), scope));
         let mut searches = state.folder_searches.lock_or_recover();
         let search = searches.entry(webview.label().into()).or_default();
         if previous.as_ref().map(|(root, _)| root) != Some(&path) {
             search.epoch.fetch_add(1, Ordering::Relaxed);
         }
-        search.scan = Some((path.clone(), Instant::now(), scan_revision, Arc::clone(&scan)));
+        search.scan = Some((
+            path.clone(),
+            Instant::now(),
+            scan_revision,
+            Arc::clone(&scan),
+        ));
         drop(searches);
         drop(folders);
         Ok(FolderListing {
@@ -1552,6 +1552,8 @@ fn import_document_image(
 #[derive(Serialize)]
 struct RenderedMarkdown {
     html: String,
+    #[serde(rename = "namespacedIds")]
+    namespaced_ids: bool,
 }
 
 #[tauri::command]
@@ -1559,6 +1561,7 @@ async fn render_markdown(
     document_id: Option<String>,
     content: String,
     remote_images: bool,
+    companion: Option<bool>,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<RenderedMarkdown, String> {
@@ -1571,17 +1574,25 @@ async fn render_markdown(
     // Comrak, syntect, ammonia, and base64 encoding are all synchronous; keep
     // them off the async runtime so the renderer stays responsive.
     tauri::async_runtime::spawn_blocking(move || {
-        let html = match markdown::render_with_blocks_checked(
-            &content,
-            path.as_deref().and_then(Path::parent),
-            remote_images,
-            &markdown::DEFAULT_RENDER_LIMITS,
-            false,
-        ) {
-            Ok((html, _)) => html,
-            Err(error) => markdown::preview_limit_html(&error),
+        let base = path.as_deref().and_then(Path::parent);
+        let namespaced_ids = companion.unwrap_or(false);
+        let rendered = if namespaced_ids {
+            markdown::render_companion(&content, base, remote_images)
+        } else {
+            markdown::render_with_blocks_checked(
+                &content,
+                base,
+                remote_images,
+                &markdown::DEFAULT_RENDER_LIMITS,
+                false,
+            )
+            .map(|(html, _)| html)
         };
-        Ok(RenderedMarkdown { html })
+        let html = rendered.unwrap_or_else(|error| markdown::preview_limit_html(&error));
+        Ok(RenderedMarkdown {
+            html,
+            namespaced_ids,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1646,6 +1657,34 @@ async fn highlight_code(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[derive(serde::Deserialize)]
+struct CodeHighlightJob {
+    code: String,
+    language: Option<String>,
+}
+
+#[tauri::command]
+async fn highlight_code_batch(
+    jobs: Vec<CodeHighlightJob>,
+    webview: tauri::Webview,
+) -> Result<Vec<HighlightedCode>, String> {
+    renderer::ensure_main(webview.label())?;
+    if jobs.len() > 16
+        || jobs.iter().map(|job| job.code.len()).sum::<usize>() > MAX_HIGHLIGHT_CODE_BYTES
+    {
+        return Err("The code highlighting batch is too large.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        jobs.into_iter()
+            .map(|job| HighlightedCode {
+                html: markdown::highlight_code(&job.code, job.language.as_deref()),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Serialize)]
@@ -2229,7 +2268,10 @@ struct SearchResults {
 
 impl SearchResults {
     fn cancelled() -> Self {
-        Self { cancelled: true, ..Self::default() }
+        Self {
+            cancelled: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -2304,7 +2346,7 @@ fn search_folder_entries(
             return SearchResults::cancelled();
         }
         let relative = Path::new(&entry.path)
-            .strip_prefix(&path)
+            .strip_prefix(path)
             .unwrap_or(Path::new(&entry.path))
             .to_string_lossy()
             .replace('\\', "/");
@@ -2318,7 +2360,7 @@ fn search_folder_entries(
             break;
         }
         let candidate = match Path::new(&entry.path).canonicalize() {
-            Ok(candidate) if candidate.starts_with(&path) => candidate,
+            Ok(candidate) if candidate.starts_with(path) => candidate,
             _ => {
                 result.truncated = true;
                 continue;
@@ -2439,11 +2481,18 @@ async fn search_folder(
         if query.is_empty() {
             return Ok(SearchResults::default());
         }
-        let path = folders.get(&window)
+        let path = folders
+            .get(&window)
             .map(|(path, _)| path.clone())
             .ok_or("Open a folder to search files.")?;
-        let cached = entry.scan.as_ref()
-            .filter(|(root, time, revision, _)| root == &path && *revision == scan_revision && time.elapsed() < Duration::from_secs(2))
+        let cached = entry
+            .scan
+            .as_ref()
+            .filter(|(root, time, revision, _)| {
+                root == &path
+                    && *revision == scan_revision
+                    && time.elapsed() < Duration::from_secs(2)
+            })
             .map(|(_, _, _, scan)| Arc::clone(scan));
         (Arc::clone(&entry.epoch), epoch, path, cached)
     };
@@ -2466,7 +2515,12 @@ async fn search_folder(
                 }
                 if let Some(entry) = state.folder_searches.lock_or_recover().get_mut(&window) {
                     if !cancelled() {
-                        entry.scan = Some((path.clone(), Instant::now(), scan_revision, Arc::clone(&scan)));
+                        entry.scan = Some((
+                            path.clone(),
+                            Instant::now(),
+                            scan_revision,
+                            Arc::clone(&scan),
+                        ));
                     }
                 }
                 scan
@@ -2480,7 +2534,11 @@ async fn search_folder(
             exclude.as_deref().unwrap_or(""),
             &cancelled,
         );
-        Ok(if cancelled() { SearchResults::cancelled() } else { results })
+        Ok(if cancelled() {
+            SearchResults::cancelled()
+        } else {
+            results
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -3915,6 +3973,7 @@ fn main() {
             render_markdown,
             resolve_document_image,
             highlight_code,
+            highlight_code_batch,
             preview_check,
             ready,
             set_window_zoom,
@@ -3993,7 +4052,11 @@ mod document_action_tests {
     fn folder_search_rejects_late_cancellation_and_matches_whitespace() {
         let mut search = FolderSearch::default();
         let active = search.begin(3).unwrap();
-        assert_eq!(search.begin(2), None, "late cancellation leaves request 3 active");
+        assert_eq!(
+            search.begin(2),
+            None,
+            "late cancellation leaves request 3 active"
+        );
         assert_eq!(search.epoch.load(Ordering::Relaxed), active);
         assert_ne!(search.begin(4), Some(active));
 

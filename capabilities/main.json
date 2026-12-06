@@ -40,6 +40,7 @@
       "allow-render-markdown",
       "allow-resolve-document-image",
       "allow-highlight-code",
+      "allow-highlight-code-batch",
       "allow-preview-check",
       "allow-ready",
       "allow-set-window-zoom",

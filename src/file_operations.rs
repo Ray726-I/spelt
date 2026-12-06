@@ -746,9 +746,11 @@ impl Scope {
                     } else {
                         use std::io::Read;
                         let max = crate::document::MAX_DOCUMENT_BYTES;
-                        let written =
-                            std::io::copy(&mut std::io::Read::by_ref(&mut original).take(max + 1), &mut copy)
-                                .map_err(error)?;
+                        let written = std::io::copy(
+                            &mut std::io::Read::by_ref(&mut original).take(max + 1),
+                            &mut copy,
+                        )
+                        .map_err(error)?;
                         if written > max {
                             return Err("The copy exceeds the document size limit.".into());
                         }
@@ -870,9 +872,15 @@ mod tests {
             .unwrap();
         drop(file);
         let destination = root.path().join("copy.md");
-        let failure = perform(root.path(), "duplicate", &oversized, Some(&destination), None)
-            .err()
-            .unwrap();
+        let failure = perform(
+            root.path(),
+            "duplicate",
+            &oversized,
+            Some(&destination),
+            None,
+        )
+        .err()
+        .unwrap();
         assert!(failure.contains("size limit"), "{failure}");
         assert!(!destination.exists());
     }

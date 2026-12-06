@@ -253,7 +253,17 @@ function initializeDocumentAffordances() {
   const scheduleProgress=()=>{if(!progressFrame)progressFrame=requestAnimationFrame(()=>{progressFrame=0;updateProgress();});};
   for(const id of ['reader-scroll','companion-scroll'])$(id).addEventListener('scroll',scheduleProgress,{passive:true});
   const progressObserver = new ResizeObserver(scheduleProgress);
-  for (const id of ['preview', 'companion-preview', 'reader-scroll', 'companion-scroll']) progressObserver.observe($(id));
+  for (const id of ['companion-preview', 'reader-scroll', 'companion-scroll']) progressObserver.observe($(id));
+  let observedPreview = $('preview');
+  progressObserver.observe(observedPreview);
+  new MutationObserver(() => {
+    const preview = $('preview');
+    if (preview === observedPreview) return;
+    progressObserver.unobserve(observedPreview);
+    observedPreview = preview;
+    if (preview) progressObserver.observe(preview);
+    scheduleProgress();
+  }).observe($('reader-scroll'), { childList: true });
   $('document-view').addEventListener('focusin', scheduleProgress);
   updateProgress();
   // Chrome is never part of document selection. During cross-pane drags the

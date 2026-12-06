@@ -18,6 +18,7 @@ function syncPreviewRetry(content) {
 // open_document and ends after the replacement editor has mounted (or failed).
 let transitionLocked = false;
 function setTransitionLocked(next) {
+  if (transitionLocked === Boolean(next)) return;
   if (next && !transitionLocked) finishEditorComposition();
   transitionLocked = Boolean(next);
   editor?.setTransitionLocked(transitionLocked);
@@ -291,10 +292,27 @@ function showSourceFallback(reason, failed = false) {
 window.addEventListener('beforeprint', () => {
   // Source can start without a formatted view. Print CSS displays the
   // formatted projection, so prepare it from the current buffer on demand.
-  if (editorDocument === current && documentMode === 'source') editor?.syncRich();
+  if (editorDocument === current) void editor?.preparePrint();
   const printed = $('preview').querySelector('pre.document-over-limit');
   if (printed) printed.textContent = current.content;
 });
+async function printDocument() {
+  const owner = current;
+  let timeout;
+  try {
+    if (editorDocument === owner && editor) {
+      // Allow a newly built source projection to register its raw widgets.
+      editor.syncRich();
+      await Promise.resolve();
+      const ready = Promise.resolve(editor.preparePrint()).then(() => {
+        if (current !== owner) return;
+        return Promise.allSettled([...$('preview').querySelectorAll('img')].map(image => image.decode?.()));
+      });
+      await Promise.race([ready, new Promise(resolve => { timeout = setTimeout(resolve, 8000); })]);
+    }
+  } finally { clearTimeout(timeout); }
+  if (current === owner) window.print();
+}
 $('retry-preview').onclick = () => enqueue(async () => {
   const owner = current;
   const anchor = documentViewportAnchor();
@@ -310,6 +328,33 @@ $('retry-preview').onclick = () => enqueue(async () => {
 });
 const parkedEditors = new Map(), previewChecks = new WeakMap(), codeHighlightCache = new Map();
 const MAX_PARKED_EDITORS = 3, MAX_PARKED_SOURCE_UNITS = 768 * 1024;
+let highlightQueue = [], highlightQueueUnits = 0, highlightBatchTimer = 0;
+function flushCodeHighlights() {
+  clearTimeout(highlightBatchTimer); highlightBatchTimer = 0;
+  const batch = highlightQueue;
+  highlightQueue = []; highlightQueueUnits = 0;
+  if (!batch.length) return;
+  const jobs = batch.map(item => item.job);
+  const results = jobs.length === 1
+    ? invoke('highlight_code', jobs[0]).then(result => [result])
+    : invoke('highlight_code_batch', { jobs });
+  results.then(items => {
+    for (let index = 0; index < batch.length; index++) {
+      const item = items?.[index];
+      batch[index].resolve(typeof item === 'string' ? item : item?.html || '');
+    }
+  }, error => { for (const item of batch) item.reject(error); });
+}
+function queueCodeHighlight(job) {
+  // UTF-8 may use up to three bytes per UTF-16 code unit. Stay within
+  // the native byte budget without encoding a second copy of every job.
+  if (highlightQueue.length >= 16 || highlightQueueUnits + job.code.length > 340 * 1024) flushCodeHighlights();
+  return new Promise((resolve, reject) => {
+    highlightQueue.push({ job, resolve, reject });
+    highlightQueueUnits += job.code.length;
+    if (!highlightBatchTimer) highlightBatchTimer = setTimeout(flushCodeHighlights, 0);
+  });
+}
 let editorMediaRevision = 0;
 function discardParkedEditor(owner, item) {
   item.editor.destroy();
@@ -406,7 +451,6 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     previewMachine.send('READY');
     $('folder-empty').hidden = true;
     await refreshEditorOutline();
-    renderNavigationDock();
     return;
   }
   $('preview').replaceChildren();
@@ -450,7 +494,8 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   const editorOptions = {
     content: documentBuffer(current), transitionLocked, sourceOnly: documentMode === 'source', richParent: $('preview'), scroller: $('reader-scroll'),
     onChange(content) { if (current !== documentAtOpen) return; current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
-    onPresentation: editorPresentation, message: toast, loadKatex, remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
+    onPresentation: editorPresentation, message: toast, loadKatex, katexReady: () => katexStylesLoaded && window.katex,
+    remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
     revealSource: (from, to) => revealSourceForEdit(from, to), editValue, editClipboard,
     openLink(href) { const anchor = document.createElement('a'); anchor.setAttribute('href', href); followPreviewLink(anchor); },
     async renderExtension(source, frame = null) {
@@ -517,8 +562,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       const key = `${language}\u0000${code}`;
       if (codeHighlightCache.has(key)) return codeHighlightCache.get(key);
       const lang = /^[a-z0-9_+#.-]*$/i.test(language) ? language : null;
-      const pending = invoke('highlight_code', { code, language: lang })
-        .then(result => typeof result === 'string' ? result : result?.html || '');
+      const pending = queueCodeHighlight({ code, language: lang });
       if (key.length < 100000) {
         codeHighlightCache.set(key, pending);
         if (codeHighlightCache.size > 100) codeHighlightCache.delete(codeHighlightCache.keys().next().value);

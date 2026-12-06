@@ -278,7 +278,7 @@
   transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease
 }
 
-.markdown .task-item:has(>input:checked)::before {
+.markdown .task-item[data-task-checked]::before {
   border-color:color-mix(in srgb,var(--accent) 76%,#fff);
   background:var(--task-check-bg)
 }
@@ -288,7 +288,7 @@
   background:color-mix(in srgb,var(--accent) 12%,transparent)
 }
 
-.markdown .task-item:has(>input:checked:not(:disabled):hover)::before {
+.markdown .task-item[data-task-checked]:has(>input:not(:disabled):hover)::before {
   border-color:color-mix(in srgb,var(--accent) 88%,#fff);
   background:var(--task-check-bg)
 }
@@ -317,11 +317,11 @@
   transition:opacity .1s ease
 }
 
-.markdown .task-item:has(>input:checked)::after {
+.markdown .task-item[data-task-checked]::after {
   opacity:1
 }
 
-.markdown .task-item:has(>input:checked:disabled)::after {
+.markdown .task-item[data-task-checked]:has(>input:disabled)::after {
   opacity:.5
 }
 
@@ -329,13 +329,13 @@
    own completion state and must not inherit a parent's strike-through.
    Completed text rests in the theme's muted tone so checked rows recede
    while staying legible; the checkbox artwork above is untouched. */
-.markdown .task-item:has(>input:checked) > .list-content > :not(ul):not(ol) {
+.markdown .task-item > input:checked + .list-content > :not(ul):not(ol) {
   color:var(--muted);
   text-decoration:line-through;
   text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);
   text-decoration-thickness:1px
 }
-.markdown .task-item:has(>input:checked) > .list-content > :not(ul):not(ol) :is(a,strong,b,em,code) {
+.markdown .task-item > input:checked + .list-content > :not(ul):not(ol) :is(a,strong,b,em,code) {
   color:inherit
 }
 
@@ -943,7 +943,7 @@ kbd {
 /* The editor surface spans the whole reader so a drag can start anywhere in
    the empty side margins. The text column itself keeps the configured reading
    width through symmetric padding; full-width mode drops that cap. */
-.document-preview.markdown { max-width:none }
+:root .document-preview.markdown { max-width:none }
 .document-preview>.ProseMirror {
   box-sizing:border-box;
   padding-left:max(var(--gutter),calc((100% - var(--preferred-reading-width,var(--reading-width)) + var(--gutter) * 2) / 2));
@@ -960,9 +960,9 @@ kbd {
   padding:0;
   overflow:hidden;
   content-visibility:hidden;
-  visibility:hidden;
   pointer-events:none;
 }
+@supports not (content-visibility:hidden) { .parked-preview { display:none; } }
 @media print { .parked-preview { display:none!important; } }
 
 .markdown>:first-child {
@@ -5029,6 +5029,8 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
       content-visibility: auto;
       contain-intrinsic-block-size: auto 28px;
     }
+    .outline-row { contain-intrinsic-block-size: auto 32px; }
+    @media (pointer:coarse) { .outline-row { contain-intrinsic-block-size: auto 44px; } }
     #companion-preview > :is(p, pre, blockquote, ul, ol, table):not(.companion-find-current, :has(.companion-find-current)) {
       content-visibility: auto;
       contain-intrinsic-block-size: auto 3lh;
@@ -5086,9 +5088,9 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   transform:scale(.55);
   transition:opacity var(--dur-fast) var(--ease-out), transform var(--dur-base) var(--ease-out);
 }
-.markdown .task-item:has(>input:checked)::after { transform:scale(1); }
+.markdown .task-item[data-task-checked]::after { transform:scale(1); }
 @media (prefers-reduced-motion: no-preference) {
-  .markdown .task-item::before { transition:transform var(--dur-fast) var(--ease-out); }
+  .markdown .task-item::before { transition:transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
   .markdown .task-item:has(>input:not(:disabled):active)::before { transform:scale(.92); }
   .sidebar-resizer::after { transition:scale var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
   .sidebar-resizer:hover::after { scale:1.2 1; }

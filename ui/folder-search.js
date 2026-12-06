@@ -1,10 +1,22 @@
 'use strict';
 // Folder contents search owns its sidebar; Ctrl+F keeps its document-only scope.
 let grepEpoch = 0, grepTimer, grepResultsFolder = null, grepPending = null;
+// Native request ordering lasts for the window, including webview reloads.
+const grepRequestKey = 'folio.folderSearchRequest';
+let grepRequestId = Math.floor(performance.timeOrigin * 1000);
+try {
+  const previous = Number(sessionStorage.getItem(grepRequestKey));
+  if (Number.isSafeInteger(previous) && previous < Number.MAX_SAFE_INTEGER) grepRequestId = Math.max(grepRequestId, previous);
+} catch {}
+function nextFolderSearchRequest() {
+  const id = ++grepRequestId;
+  try { sessionStorage.setItem(grepRequestKey, String(id)); } catch {}
+  return id;
+}
 function cancelPendingFolderSearch() {
   if (grepPending === null) return;
   grepPending = null;
-  invoke('search_folder', { query: '', requestId: grepEpoch }).catch(() => {});
+  invoke('search_folder', { query: '', requestId: nextFolderSearchRequest() }).catch(() => {});
 }
 function focusFolderMatch(matches, index) {
   const match = matches[index];
@@ -65,7 +77,7 @@ async function searchFolderContents(restoreMatch = null) {
   grepResultsFolder = folder; status.textContent = 'Searching…';
   try {
     grepPending = epoch;
-    const response = await invoke('search_folder', { query, include, exclude, requestId: epoch }).finally(() => {
+    const response = await invoke('search_folder', { query, include, exclude, requestId: nextFolderSearchRequest() }).finally(() => {
       if (grepPending === epoch) grepPending = null;
     });
     if (epoch !== grepEpoch || activeFolder?.path !== folder) return;

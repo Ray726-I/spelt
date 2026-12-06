@@ -39,6 +39,7 @@ fn main() {
             "render_markdown",
             "resolve_document_image",
             "highlight_code",
+            "highlight_code_batch",
             "preview_check",
             "ready",
             "set_window_zoom",

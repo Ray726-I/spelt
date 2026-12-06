@@ -1,6 +1,6 @@
 (() => {
-  const reader = document.getElementById('reader-scroll');
-  if (!reader) return;
+  const primary = document.getElementById('reader-scroll') || document.getElementById('preview');
+  if (!primary) return;
   let dialog, viewport, canvas, zoomStatus, zoomIn, zoomOut, title, fitButton, closeButton;
   let origin = null, returnFocus = null, drawing = null, size = null, originalImage = null, originalImageSrc = null;
   let scale = 1, fitting = true, sequence = 0, viewerKind = 'diagram', mathFontSize = 16, nativePinch = null;
@@ -422,7 +422,7 @@
     observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'class', 'src'] });
     for (const host of surface.querySelectorAll(hostSelector)) enhance(host);
   }
-  attachSurface(reader);
+  attachSurface(primary);
   const companion = document.getElementById('companion-preview');
   if (companion) attachSurface(companion);
   else {

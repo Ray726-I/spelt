@@ -15,7 +15,12 @@ async function openEditor(source, viewport = { width: 1180, height: 900 }, optio
   const fixture = process.env.FOLIO_FIXTURE || path.resolve('target/debug/examples', process.platform === 'win32' ? 'editor-fixture.exe' : 'editor-fixture');
   await page.exposeFunction('realRender', args => {
     const input = path.join(scratch, 'input.md'); fs.writeFileSync(input, args.content);
-    return JSON.parse(execFileSync(fixture, [input, ...(args.remoteImages ? ['--allow-remote'] : []), ...(args.resolveImage ? ['--resolve-image'] : [])], { encoding: 'utf8', maxBuffer: 80 * 1024 * 1024 }));
+    const flags = [];
+    if (args.remoteImages) flags.push('--allow-remote');
+    if (args.resolveImage) flags.push('--resolve-image');
+    if (args.companion) flags.push('--companion');
+    if (args.highlightCode) flags.push('--highlight-code', args.language || '');
+    return JSON.parse(execFileSync(fixture, [input, ...flags], { encoding: 'utf8', maxBuffer: 80 * 1024 * 1024 }));
   });
   await page.addInitScript(source => {
     window.documentSource = source; window.savedContent = null; window.calls = []; window.listeners = {}; window.imageCommandCalls = [];
@@ -141,13 +146,9 @@ async function openEditor(source, viewport = { width: 1180, height: 900 }, optio
       }
       if (command === 'render_markdown') return window.realRender(args);
       if (command === 'resolve_document_image') return window.realRender({ resolveImage: true, content: args.destination, remoteImages: args.remoteImages });
-      if (command === 'highlight_code') {
-        const fence = '```' + (args.language || '') + '\n' + args.code + '\n```\n';
-        const result = await window.realRender({ content: fence, remoteImages: false });
-        const html = typeof result === 'string' ? result : result?.html || '';
-        const parsed = new DOMParser().parseFromString(html, 'text/html');
-        const node = parsed.querySelector('pre code');
-        return { html: node ? node.innerHTML : '' };
+      if (command === 'highlight_code' || command === 'highlight_code_batch') {
+        const highlight = job => window.realRender({ content: job.code, highlightCode: true, language: job.language });
+        return command === 'highlight_code' ? highlight(args) : Promise.all(args.jobs.map(highlight));
       }
       if (command === 'save_document') { window.savedContent = args.content; return { path: '/tmp/test.md', name: 'test.md' }; }
       if (command === 'save_pasted_image' || command === 'import_document_image') {

@@ -221,12 +221,14 @@ function goHome() {
 }
 const narrowDrawers = () => window.matchMedia('(max-width:980px)').matches;
 let dockAutoClosed = false, dockAutoClosedTab = null;
-function syncDocumentChrome() {
+function syncDocumentChrome(force = false) {
+  if (!force && outlineFollowSuspended) return;
   const view = document.getElementById('document-view');
   const reader = document.getElementById('reader-scroll');
   if (!view || !reader || !reader.parentElement) return;
   const height = Math.max(0, reader.getBoundingClientRect().top - view.getBoundingClientRect().top);
-  view.style.setProperty('--document-chrome-height', `${Math.ceil(height)}px`);
+  const size = `${Math.ceil(height)}px`;
+  if (view.style.getPropertyValue('--document-chrome-height') !== size) view.style.setProperty('--document-chrome-height', size);
 }
 function syncDockForViewport() {
   const narrow = narrowDrawers();
@@ -283,6 +285,7 @@ function renderNavigationDock() {
   syncFindControl();
 }
 function syncDockIndicator() {
+  if (outlineFollowSuspended) return;
   const rail = document.querySelector('.rail-dock');
   const active = rail.querySelector('[data-dock-tab][aria-pressed="true"]');
   const height = active?.offsetHeight ?? 0;

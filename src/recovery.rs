@@ -320,9 +320,7 @@ impl Store {
             let mut linked = false;
             for _ in 0..16 {
                 let seq = QUARANTINE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let quarantine = self
-                    .root
-                    .join(format!("{id}.damaged-{kind}-{nonce}-{seq}"));
+                let quarantine = self.root.join(format!("{id}.damaged-{kind}-{nonce}-{seq}"));
                 match fs::hard_link(&original, &quarantine) {
                     Ok(()) => {
                         linked = true;

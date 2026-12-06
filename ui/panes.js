@@ -3,6 +3,7 @@
 let companionDocument = null, companionFollows = false, focusedPane = 'main', companionTimer = 0, companionGeneration = 0;
 let paneComposing = false, workspaceWindowLabel = 'main', companionAbort = null, companionMaxTimer = 0;
 let companionSyncFrame = 0, companionSyncPositions = [], companionSyncLineStarts = [], companionSyncContent = null;
+let sourceLineHeight = 24, sourceLineHeightSize = null;
 function focusedDocument() { return focusedPane === 'companion' && companionDocument ? companionDocument : current; }
 function focusPane(pane) {
   focusedPane = pane; $('document-view').dataset.focusedPane = pane;
@@ -119,7 +120,7 @@ async function renderReadingCompanion() {
   const valid = () => generation === companionGeneration && companionDocument === doc && doc.revision === revision && doc.content === content && theme === diagramThemeRevision;
   companionAbort?.abort(); companionAbort = new AbortController(); const signal = companionAbort.signal;
   cancelMermaidPending('companion');
-  const result = await invoke('render_markdown', {documentId:doc.documentId,content,remoteImages});
+  const result = await invoke('render_markdown', { documentId: doc.documentId, content, remoteImages, companion: true });
   if (!valid()) return;
   const root = $('companion-preview'), scroll = $('companion-scroll');
   const viewportTop = scroll.getBoundingClientRect().top;
@@ -135,7 +136,8 @@ async function renderReadingCompanion() {
     if (!reusableDiagrams.has(source)) reusableDiagrams.set(source, []);
     reusableDiagrams.get(source).push(host);
   }
-  root.innerHTML = typeof result === 'string' ? result : result.html || ''; prefixCompanionIds(root);
+  root.innerHTML = typeof result === 'string' ? result : result.html || '';
+  if (!result?.namespacedIds) prefixCompanionIds(root);
   companionSyncPositions = [...root.querySelectorAll('p[data-sourcepos],h1[data-sourcepos],h2[data-sourcepos],h3[data-sourcepos],h4[data-sourcepos],h5[data-sourcepos],h6[data-sourcepos],pre[data-sourcepos],li[data-sourcepos],table[data-sourcepos]')].map(node => ({ node, line: parseInt(node.dataset.sourcepos, 10) })).filter(entry => Number.isFinite(entry.line)).sort((a,b) => a.line - b.line);
   $('companion-name').textContent = doc.name;
   // A pinned/following companion can switch documents while its find bar is
@@ -247,7 +249,7 @@ async function mountTransferredDocument({ token, document: captured }) {
       documentEdited(current);
       void recoveryWriter.flush(current);
     } else if (current.revision) void recoveryWriter.saved(current, current.revision);
-  } finally { setTransitionLocked(wasLocked); outlineFollowSuspended = false; updateActiveOutline({ instant: true }); }
+  } finally { setTransitionLocked(wasLocked); outlineFollowSuspended = false; syncDocumentChrome(); syncDockIndicator(); updateActiveOutline({ instant: true }); }
   if (!document.activeElement || document.activeElement === document.body) $('reader-scroll').focus({ preventScroll: true });
   scheduleAutomaticSave(current);
 }
@@ -420,8 +422,14 @@ function syncCompanionScroll() {
   const source = sourceScroller();
   let line;
   if (documentMode === 'source') {
-    const height = parseFloat(getComputedStyle(source).lineHeight) || 24;
-    line = virtualSource ? virtualSource.lineAtViewport() + 1 : Math.floor(source.scrollTop / height) + 1;
+    if (virtualSource) line = virtualSource.lineAtViewport() + 1;
+    else {
+      if (sourceLineHeightSize !== fontSize) {
+        sourceLineHeight = parseFloat(getComputedStyle(source).lineHeight) || 24;
+        sourceLineHeightSize = fontSize;
+      }
+      line = Math.floor(source.scrollTop / sourceLineHeight) + 1;
+    }
   } else {
     const bounds = main.getBoundingClientRect();
     const offset = editor?.sourceAtCoords?.({ left: bounds.left + bounds.width / 2, top: bounds.top + 16 });

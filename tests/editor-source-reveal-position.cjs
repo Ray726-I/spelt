@@ -24,9 +24,10 @@ async function measure(page) {
   const session = await openEditor(source);
   try {
     const { page } = session;
-    await page.waitForFunction(() => document.querySelector('.extension-preview')?.textContent.includes('sample'));
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(250);
+    // Offscreen projections render when they approach the viewport.
+    await page.locator('#preview .extension-block').scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => document.querySelector('.extension-preview')?.textContent.includes('sample'));
     // Park the block low in the viewport, away from the scroll limits so a
     // clamped scroll cannot mask the jump.
     await page.evaluate(() => {

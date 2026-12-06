@@ -59,13 +59,19 @@ function tokenDocType(token) {
   }
 }
 
-function plainTree(cursor) {
-  const node = { name: cursor.name, from: cursor.from, to: cursor.to, children: [] };
+const syntaxChildrenCache = new WeakMap();
+function syntaxChildren(node) {
+  // Only visit children of blocks that the rich projection actually maps.
+  // Raw extensions and unmatched tokens need only their top-level bounds.
+  if (node.children) return node.children;
+  const cached = syntaxChildrenCache.get(node);
+  if (cached) return cached;
+  const children = [], cursor = node.cursor();
   if (cursor.firstChild()) {
-    do node.children.push(plainTree(cursor)); while (cursor.nextSibling());
-    cursor.parent();
+    do children.push(cursor.node); while (cursor.nextSibling());
   }
-  return node;
+  syntaxChildrenCache.set(node, children);
+  return children;
 }
 
 function lezerBlockMatches(type, node, pmNode) {
@@ -147,7 +153,7 @@ function isLinear(charMap, sourceFrom, sourceTo, length) {
 
 function headingContentRange(source, node) {
   let from = node.from, to = node.to;
-  const marks = node.children.filter(child => child.name === 'HeaderMark');
+  const marks = syntaxChildren(node).filter(child => child.name === 'HeaderMark');
   if (node.name.startsWith('ATX')) {
     const open = marks.find(mark => mark.from === node.from);
     if (open) from = open.to;
@@ -212,10 +218,11 @@ export function buildLedger(source, doc, options = {}) {
   if (typeof source !== 'string') throw new TypeError('buildLedger requires the exact Markdown source string');
   if (!doc || typeof doc.forEach !== 'function') throw new TypeError('buildLedger requires a ProseMirror document');
   const tokenizer = options.tokenizer || defaultTokenizer;
-  const tree = plainTree(lezerParser.parse(source).cursor());
-  const topLevel = tree.children.filter(node => TOP_LEVEL_TYPES.has(node.name));
+  const tree = lezerParser.parse(source);
+  const topLevel = syntaxChildren(tree.topNode).filter(node => TOP_LEVEL_TYPES.has(node.name));
 
   const owners = [], runs = [], hints = [], unmapped = [], errors = [];
+  const descendants = new WeakMap();
   let nextOwnerId = 0;
 
   const ctx = {
@@ -387,7 +394,7 @@ export function buildLedger(source, doc, options = {}) {
   // ---- Inline collection ------------------------------------------------
   function collectInline(node, start, end, names, out) {
     let pos = Math.max(start, node.from);
-    const children = node.children || [];
+    const children = syntaxChildren(node);
     for (const child of children) {
       if (child.to <= pos || child.from >= end) continue;
       const from = Math.max(child.from, pos), to = Math.min(child.to, end);
@@ -473,14 +480,14 @@ export function buildLedger(source, doc, options = {}) {
       case 'Strikethrough':
         collectInline(node, from, to, [...names, 'strike'], out); return;
       case 'Link': {
-        const labelStart = node.children.find(child => child.name === 'LinkMark' && source.slice(child.from, child.to) === '[')?.to;
-        const close = [...node.children].reverse().find(child => child.name === 'LinkMark' && source.slice(child.from, child.to) === ']' && child.from >= (labelStart ?? from));
+        const labelStart = syntaxChildren(node).find(child => child.name === 'LinkMark' && source.slice(child.from, child.to) === '[')?.to;
+        const close = [...syntaxChildren(node)].reverse().find(child => child.name === 'LinkMark' && source.slice(child.from, child.to) === ']' && child.from >= (labelStart ?? from));
         if (labelStart == null || !close) { unsupportedInline(node, from, to, out); return; }
         collectInline(node, labelStart, close.from, [...names, 'link'], out);
         return;
       }
       case 'Autolink': {
-        const url = node.children.find(child => child.name === 'URL');
+        const url = syntaxChildren(node).find(child => child.name === 'URL');
         if (!url) { unsupportedInline(node, from, to, out); return; }
         out.push(mappedLeaf(source.slice(url.from, url.to), url.from, url.to, [...names, 'link'], null, { link: true }));
         return;
@@ -501,7 +508,7 @@ export function buildLedger(source, doc, options = {}) {
         return;
       }
       case 'InlineCode': {
-        const marks = node.children.filter(child => child.name === 'CodeMark');
+        const marks = syntaxChildren(node).filter(child => child.name === 'CodeMark');
         const open = marks[0], close = marks[marks.length - 1];
         if (!open || !close || close === open) { unsupportedInline(node, from, to, out); return; }
         const chars = normaliseCode(source.slice(open.to, close.from));
@@ -521,11 +528,11 @@ export function buildLedger(source, doc, options = {}) {
         out.push({ kind: 'hardbreak', text: '', sourceFrom: from, sourceTo: to, marks: names, marksKey: marksKey(names) });
         return;
       case 'Image': {
-        const url = node.children.find(child => child.name === 'URL');
-        const marks = node.children.filter(child => child.name === 'LinkMark');
+        const url = syntaxChildren(node).find(child => child.name === 'URL');
+        const marks = syntaxChildren(node).filter(child => child.name === 'LinkMark');
         const open = marks.find(child => source.slice(child.from, child.to) === '![');
         const close = [...marks].reverse().find(child => source.slice(child.from, child.to) === ']' && child.from >= (open?.to ?? from));
-        const title = node.children.find(child => child.name === 'LinkTitle');
+        const title = syntaxChildren(node).find(child => child.name === 'LinkTitle');
         if (!url) { unsupportedInline(node, from, to, out); return; }
         out.push({
           kind: 'image', text: '', sourceFrom: from, sourceTo: to,
@@ -689,7 +696,7 @@ export function buildLedger(source, doc, options = {}) {
 
   function mapHeading(pmNode, pmFrom, lezerNode, owner) {
     const range = headingContentRange(source, lezerNode);
-    const marks = lezerNode.children.filter(child => child.name === 'HeaderMark');
+    const marks = syntaxChildren(lezerNode).filter(child => child.name === 'HeaderMark');
     for (const mark of marks) ctx.addHint(mark.from, mark.to, 'syntax');
     mapTextBlock(pmNode, pmFrom, lezerNode, owner, range);
     if (pmNode.attrs.level && !lezerNode.name.endsWith(String(pmNode.attrs.level))) {
@@ -705,7 +712,7 @@ export function buildLedger(source, doc, options = {}) {
     const codeNodes = [];
     const visit = node => {
       if (node.name === 'CodeText') codeNodes.push(node);
-      for (const child of node.children) visit(child);
+      for (const child of syntaxChildren(node)) visit(child);
     };
     visit(lezerNode);
     const leaves = codeNodes.map(node => textLeaf(source.slice(node.from, node.to), node.from, []));
@@ -715,14 +722,14 @@ export function buildLedger(source, doc, options = {}) {
     } else {
       owner.contentFrom = owner.contentTo = lezerNode.to;
     }
-    for (const node of lezerNode.children) {
+    for (const node of syntaxChildren(lezerNode)) {
       if (node.name === 'CodeMark' || node.name === 'CodeInfo') ctx.addHint(node.from, node.to, 'syntax');
     }
     pairInline(owner, pmNode, leaves);
   }
 
   function mapBlockquote(pmNode, pmFrom, lezerNode, owner) {
-    const candidates = lezerNode.children.filter(child => !['QuoteMark'].includes(child.name));
+    const candidates = syntaxChildren(lezerNode).filter(child => !['QuoteMark'].includes(child.name));
     let index = 0;
     const children = [];
     pmNode.forEach((child, offset) => children.push({ child, pmFrom: pmFrom + 1 + offset }));
@@ -735,12 +742,12 @@ export function buildLedger(source, doc, options = {}) {
       index = matchIndex + 1;
       mapBlockNode(child, childPm, candidates[matchIndex], null);
     }
-    for (const node of lezerNode.children) if (node.name === 'QuoteMark') ctx.addHint(node.from, node.to, 'syntax');
+    for (const node of syntaxChildren(lezerNode)) if (node.name === 'QuoteMark') ctx.addHint(node.from, node.to, 'syntax');
     aggregate(owner);
   }
 
   function mapList(pmNode, pmFrom, lezerNode, owner) {
-    const items = lezerNode.children.filter(child => child.name === 'ListItem');
+    const items = syntaxChildren(lezerNode).filter(child => child.name === 'ListItem');
     let index = 0;
     pmNode.forEach((child, offset) => {
       const childPm = pmFrom + 1 + offset;
@@ -755,10 +762,10 @@ export function buildLedger(source, doc, options = {}) {
 
   function mapListItem(pmNode, pmFrom, item) {
     const owner = ctx.addOwner('list_item', pmNode, pmFrom, item.from, item.to);
-    const listMark = item.children.find(child => child.name === 'ListMark');
+    const listMark = syntaxChildren(item).find(child => child.name === 'ListMark');
     if (listMark) ctx.addHint(listMark.from, listMark.to, 'prefix');
-    const task = item.children.find(child => child.name === 'Task');
-    const taskMarker = task?.children.find(child => child.name === 'TaskMarker');
+    const task = syntaxChildren(item).find(child => child.name === 'Task');
+    const taskMarker = task && syntaxChildren(task).find(child => child.name === 'TaskMarker');
     let taskUsed = false;
     if (taskMarker) {
       ctx.addHint(taskMarker.from, taskMarker.to, 'prefix');
@@ -769,15 +776,22 @@ export function buildLedger(source, doc, options = {}) {
         owner.mismatch = true;
       }
     }
-    const candidates = item.children.filter(child => !['ListMark', 'TaskMarker'].includes(child.name));
+    const candidates = syntaxChildren(item).filter(child => !['ListMark', 'TaskMarker'].includes(child.name));
     let index = 0;
+    function nextMatch(start, predicate) {
+      for (let i = start; i < candidates.length; i++) {
+        if (predicate(candidates[i])) return i;
+      }
+      return -1;
+    }
     const children = [];
     pmNode.forEach((child, offset) => children.push({ child, pmFrom: pmFrom + 1 + offset }));
     for (const { child, pmFrom: childPm } of children) {
       if (child.type.name === 'paragraph') {
-        const paragraphNode = candidates.slice(index).find(node => node.name === 'Paragraph');
-        if (paragraphNode) {
-          index = candidates.indexOf(paragraphNode) + 1;
+        const matchIndex = nextMatch(index, node => node.name === 'Paragraph');
+        if (matchIndex >= 0) {
+          const paragraphNode = candidates[matchIndex];
+          index = matchIndex + 1;
           const paragraphOwner = ctx.addOwner('paragraph', child, childPm, paragraphNode.from, paragraphNode.to);
           mapParagraph(child, childPm, paragraphNode, paragraphOwner);
           continue;
@@ -785,7 +799,7 @@ export function buildLedger(source, doc, options = {}) {
         if (task && !taskUsed) {
           taskUsed = true;
           const contentFrom = taskMarker && source[taskMarker.to] === ' ' ? taskMarker.to + 1 : (taskMarker?.to ?? task.from);
-          const pseudo = { name: 'Paragraph', from: contentFrom, to: task.to, children: task.children.filter(node => node.name !== 'TaskMarker') };
+          const pseudo = { name: 'Paragraph', from: contentFrom, to: task.to, children: syntaxChildren(task).filter(node => node.name !== 'TaskMarker') };
           index = candidates.indexOf(task) + 1;
           const paragraphOwner = ctx.addOwner('paragraph', child, childPm, contentFrom, task.to);
           mapParagraph(child, childPm, pseudo, paragraphOwner, { from: contentFrom, to: task.to });
@@ -794,10 +808,10 @@ export function buildLedger(source, doc, options = {}) {
         markNodeUnmapped(child, childPm, ctx, 'List item paragraph has no structural source match');
         continue;
       }
-      const match = candidates.slice(index).find(node => lezerBlockMatches(child.type.name, node, child));
-      if (!match) { markNodeUnmapped(child, childPm, ctx, 'Nested list block has no structural source match'); continue; }
-      index = candidates.indexOf(match) + 1;
-      mapBlockNode(child, childPm, match, null);
+      const matchIndex = nextMatch(index, node => lezerBlockMatches(child.type.name, node, child));
+      if (matchIndex < 0) { markNodeUnmapped(child, childPm, ctx, 'Nested list block has no structural source match'); continue; }
+      index = matchIndex + 1;
+      mapBlockNode(child, childPm, candidates[matchIndex], null);
     }
     aggregate(owner);
     if (owner.mismatch) {
@@ -807,7 +821,7 @@ export function buildLedger(source, doc, options = {}) {
   }
 
   function mapTable(pmNode, pmFrom, lezerNode, owner) {
-    const rows = lezerNode.children.filter(child => child.name === 'TableHeader' || child.name === 'TableRow');
+    const rows = syntaxChildren(lezerNode).filter(child => child.name === 'TableHeader' || child.name === 'TableRow');
     let index = 0;
     pmNode.forEach((child, offset) => {
       const childPm = pmFrom + 1 + offset;
@@ -822,8 +836,8 @@ export function buildLedger(source, doc, options = {}) {
 
   function mapTableRow(pmNode, pmFrom, row) {
     const owner = ctx.addOwner('table_row', pmNode, pmFrom, row.from, row.to, 'exact');
-    const delimiters = row.children.filter(child => child.name === 'TableDelimiter');
-    const sourceCells = row.children.filter(child => child.name === 'TableCell');
+    const delimiters = syntaxChildren(row).filter(child => child.name === 'TableDelimiter');
+    const sourceCells = syntaxChildren(row).filter(child => child.name === 'TableCell');
     const ranges = [];
     let start = row.from, index = 0;
     if (delimiters.length && delimiters[0].from === row.from) { start = delimiters[0].to; index = 1; }
@@ -866,7 +880,7 @@ export function buildLedger(source, doc, options = {}) {
         const paragraphOwner = ctx.addOwner('paragraph', child, childPm, range.from, range.to);
         const pseudo = {
           name: 'Paragraph', from: range.from, to: range.to,
-          children: sourceCell ? sourceCell.children : []
+          children: sourceCell ? syntaxChildren(sourceCell) : []
         };
         mapParagraph(child, childPm, pseudo, paragraphOwner, range);
       } else {
@@ -939,19 +953,26 @@ export function buildLedger(source, doc, options = {}) {
   }
 
   function aggregate(owner) {
-    const children = owners.slice(owner.childStart + 1);
-    if (!children.length) {
+    const start = owner.childStart + 1;
+    if (start === owners.length) {
       if (owner.confidence !== 'unmapped') owner.confidence = 'unmapped';
       owner.supported = false;
       if (!owner.reason) owner.reason = 'Container has no mapped content';
       return;
     }
-    const exact = children.every(child => child.confidence === 'exact');
-    const mappedAny = children.some(child => child.confidence !== 'unmapped');
+    let exact = true, mappedAny = false, reason = null;
+    for (let i = start; i < owners.length;) {
+      const child = owners[i], nested = descendants.get(child);
+      exact &&= child.confidence === 'exact' && (nested?.exact ?? true);
+      mappedAny ||= child.confidence !== 'unmapped' || Boolean(nested?.mappedAny);
+      reason ||= child.reason || nested?.reason;
+      i = nested?.end ?? i + 1;
+    }
+    descendants.set(owner, { end: owners.length, exact, mappedAny, reason });
     owner.confidence = exact ? 'exact' : mappedAny ? 'partial' : 'unmapped';
     owner.supported = owner.confidence !== 'unmapped';
     if (owner.confidence !== 'exact') {
-      owner.reason = owner.reason || children.find(child => child.reason)?.reason || 'Some content in this container is unmapped';
+      owner.reason = owner.reason || reason || 'Some content in this container is unmapped';
     }
   }
 
@@ -1048,17 +1069,16 @@ export function buildLedger(source, doc, options = {}) {
     }
     return matched;
   };
-  const hintAt = (from, to) => {
-    let best = null;
-    for (const hint of hintsAround(from, to)) {
-      if (!best || hint.to - hint.from > best.to - best.from) best = hint;
-    }
-    return best;
-  };
   const addGap = (from, to) => {
     if (to <= from) return;
+    const matching = hintsAround(from, to);
+    if (!matching.length) {
+      const text = source.slice(from, to);
+      gaps.push({ sourceFrom: from, sourceTo: to, text, kind: isWhitespace(text) ? 'whitespace' : 'syntax' });
+      return;
+    }
     const points = new Set([from, to]);
-    for (const hint of hintsAround(from, to)) {
+    for (const hint of matching) {
       points.add(Math.max(from, hint.from));
       points.add(Math.min(to, hint.to));
     }
@@ -1070,8 +1090,12 @@ export function buildLedger(source, doc, options = {}) {
       let kind = 'syntax';
       if (isWhitespace(text)) kind = 'whitespace';
       else {
-        const hint = hintAt(gapFrom, gapTo);
-        if (hint) kind = hint.kind;
+        let best = null;
+        for (const hint of matching) {
+          if (hint.from >= gapTo) break;
+          if (hint.to > gapFrom && (!best || hint.to - hint.from > best.to - best.from)) best = hint;
+        }
+        if (best) kind = best.kind;
       }
       gaps.push({ sourceFrom: gapFrom, sourceTo: gapTo, text, kind });
     }

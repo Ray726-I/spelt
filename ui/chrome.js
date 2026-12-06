@@ -880,7 +880,7 @@ function runAppAction(action) {
     duplicate: () => { const entry = workspaceEntry(current.path); if (entry) return enqueue(() => performTreeOperation('duplicate', entry)); return enqueue(async () => { const path = await invoke('duplicate_document', { documentId: current.documentId, content: current.content }); if (path) status(`Duplicated to ${path}`); }); },
     html: () => enqueue(exportDocumentHtml),
     'source-snapshot': () => openSourceSnapshot(),
-    pdf: () => { status('Choose a PDF destination in the print dialog'); window.print(); }
+    pdf: () => { status('Choose a PDF destination in the print dialog'); return printDocument(); }
   };
   try { Promise.resolve(actions[action]?.()).catch(toast); } catch (error) { toast(error); }
 }

@@ -101,32 +101,38 @@ async function activateDocument(doc, capture = true) {
   setLineEnding(doc.lineEnding || null); showDocument();
   saveStatus = doc.view?.saveStatus || null;
   await refreshEditorSurface();
-  for (const entry of outlineEntries) if (doc.view?.outline?.includes(entry.offset)) toggleOutlineEntry(entry, false);
+  if (outlineStateDocument === doc && doc.view?.outline?.length) {
+    const collapsed = new Set(doc.view.outline);
+    outlineCollapsed = new Set(outlineEntries.filter(entry => entry.children.length && collapsed.has(entry.offset))
+      .map(entry => entry.key || entry.id));
+    applyOutlineVisibility();
+  }
   const findOpen = Boolean(doc.view?.findOpen || doc.view?.replaceOpen);
   $('find-input').value = doc.view?.find || ''; $('find-bar').hidden = !findOpen; $('replace-bar').hidden = !doc.view?.replaceOpen;
   $('replace-input').value = doc.view?.replacement || '';
   for (const id of ['find-case', 'find-word', 'find-regex']) $(id)?.setAttribute('aria-pressed', String(Boolean(doc.view?.findOptions?.includes(id))));
   if (findOpen) { updateFind(doc.view?.findIndex, { reveal: false }); }
-  syncDocumentChrome(); syncFindMachine(); syncCompanionMachine();
-  focusPane('main'); updateTitle();
+  syncFindMachine(); syncCompanionMachine();
+  if (focusedPane !== 'main') focusPane('main');
+  updateTitle();
   renderTabs(); persistWorkspace(); scheduleCompanionRender();
   focusReaderAfterOpen();
   activated = true; return true;
   } finally {
     setTransitionLocked(wasLocked);
+    syncDocumentChrome(true);
     const restoredAnchor = activated && current === doc && restoreWorkspacePosition(doc);
     // The rebuild above passes through cleared content at scroll 0; any spy
     // frame queued in between must not paint that transient state. Resume
     // only once the saved offset is back, then sync the highlight to the
     // settled position instead of waiting for the next scroll event.
     outlineFollowSuspended = false;
+    syncDockIndicator();
     if (!activated) $('reader-scroll').removeAttribute('data-restoring-scroll');
     if (activated && current === doc) {
       outlineSuppressUntil = 0;
       updateActiveOutline({ instant: true });
-      if (Number.isFinite(doc.view?.outlineScroll)) {
-        $('outline-items').scrollTo({ top: doc.view.outlineScroll, behavior: 'instant' });
-      }
+      $('outline-items').scrollTo({ top: doc.view?.outlineScroll || 0, behavior: 'instant' });
       // Restoring while async media (images, diagrams) still settles can
       // clamp short. Re-assert on the next frame so a tall document still
       // lands on its saved offset.
@@ -150,10 +156,11 @@ $('reader-scroll').addEventListener('blur', clearReaderStartupFocus);
 
 function rememberWorkspacePosition(precise = true) {
   if (restoringWorkspace || !current.path || !current.documentId || transitionLocked || $('document-view').hidden) return;
+  const scroll = $('reader-scroll').scrollTop, sourceScroll = sourceScroller().scrollTop;
+  const atTop = (documentMode === 'source' ? sourceScroll : scroll) === 0;
   current.workspacePosition = {
-    mode: documentMode, scroll: $('reader-scroll').scrollTop,
-    sourceScroll: sourceScroller().scrollTop,
-    anchor: (precise || documentMode !== 'source' || virtualSource) ? documentViewportAnchor() : null
+    mode: documentMode, scroll, sourceScroll,
+    anchor: !atTop && (precise || documentMode !== 'source' || virtualSource) ? documentViewportAnchor() : null
   };
   persistWorkspace();
 }
@@ -171,12 +178,10 @@ for (const event of ['wheel', 'pointerdown', 'keydown']) {
 }
 window.addEventListener('pagehide', () => rememberWorkspacePosition());
 function restoreWorkspacePosition(doc) {
-  for (const [element, top] of [[$('reader-scroll'), doc.view?.scroll], [sourceScroller(), doc.view?.sourceScroll]]) {
-    const behavior = element.style.scrollBehavior;
-    element.style.scrollBehavior = 'auto';
-    element.scrollTop = top || 0;
-    element.style.scrollBehavior = behavior;
-  }
+  const source = documentMode === 'source';
+  const element = source ? sourceScroller() : $('reader-scroll');
+  const top = source ? doc.view?.sourceScroll : doc.view?.scroll;
+  element.scrollTo({ top: top || 0, behavior: 'instant' });
   return Number.isFinite(doc.view?.anchor) && typeof restoreDocumentViewportAnchor === 'function' && restoreDocumentViewportAnchor(doc.view.anchor);
 }
 function persistWorkspace() {

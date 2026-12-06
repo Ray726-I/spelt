@@ -219,6 +219,7 @@ export function create(options) {
       richStale = true;
     },
     syncRich,
+    preparePrint() { syncRich(); return richEditor?.preparePrint(); },
     setLocked(next) {
       // Transition protection is temporary and owned by the app. An unlock
       // attempt while a document is being replaced must not clear either the
@@ -228,6 +229,7 @@ export function create(options) {
       locked = Boolean(next); groupTime = 0; richEditor?.setLocked(locked); options.onPresentation?.(false, locked, false);
     },
     setTransitionLocked(next) {
+      if (Boolean(next) === transitionLocked) return;
       if (next && !transitionLocked) finishComposition();
       transitionLocked = Boolean(next); groupTime = 0; richEditor?.setTransitionLocked?.();
     },

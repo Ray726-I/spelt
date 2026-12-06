@@ -82,6 +82,10 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.keyboard.press('Control+Shift+f');
   await page.waitForFunction(()=>!$('folder-search').hidden);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'folder-search-input','folder search opens the folder surface from Home');
+  const requestBeforeReload = await page.evaluate(() => nextFolderSearchRequest());
+  await page.reload();
+  assert.ok(await page.evaluate(previous => nextFolderSearchRequest() > previous, requestBeforeReload),
+    'native folder-search request IDs remain ordered across a webview reload');
   assert.deepEqual(session.errors,[]);
   console.log('PASS: dedicated content-search sidebar, independent Ctrl+F, match navigation and no-folder fallback');
  }finally{await session.close()}

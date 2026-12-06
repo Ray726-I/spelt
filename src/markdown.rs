@@ -618,6 +618,40 @@ pub fn render_with_blocks_checked(
     limits: &RenderLimits,
     include_blocks: bool,
 ) -> Result<(String, Vec<EditBlock>), PreviewLimitError> {
+    render_projection(
+        source,
+        base,
+        allow_remote_images,
+        limits,
+        include_blocks,
+        "",
+    )
+}
+
+pub fn render_companion(
+    source: &str,
+    base: Option<&Path>,
+    allow_remote_images: bool,
+) -> Result<String, PreviewLimitError> {
+    render_projection(
+        source,
+        base,
+        allow_remote_images,
+        &DEFAULT_RENDER_LIMITS,
+        false,
+        "companion-",
+    )
+    .map(|(html, _)| html)
+}
+
+fn render_projection(
+    source: &str,
+    base: Option<&Path>,
+    allow_remote_images: bool,
+    limits: &RenderLimits,
+    include_blocks: bool,
+    id_prefix: &'static str,
+) -> Result<(String, Vec<EditBlock>), PreviewLimitError> {
     preflight(source, limits)?;
     let mut options = markdown_options();
     options.render.r#unsafe = true;
@@ -656,7 +690,9 @@ pub fn render_with_blocks_checked(
     {
         return Err(html_limit_error(limits));
     }
-    let sanitized = sanitize(&writer.output, allow_remote_images, fragment_ids);
+    let sanitized = sanitizer_builder(allow_remote_images, fragment_ids, id_prefix)
+        .clean(&writer.output)
+        .to_string();
     images::account_images(&sanitized, limits)?;
     let html = decorate_alert_titles(patch_task_items(&sanitized, &task_indices));
     if html.len() > limits.max_html_bytes {
@@ -1062,7 +1098,7 @@ fn is_finite_number(value: &str) -> bool {
 }
 
 fn sanitize(html: &str, allow_remote_images: bool, fragment_ids: HashSet<String>) -> String {
-    sanitizer_builder(allow_remote_images, fragment_ids)
+    sanitizer_builder(allow_remote_images, fragment_ids, "")
         .clean(html)
         .to_string()
 }
@@ -1070,6 +1106,7 @@ fn sanitize(html: &str, allow_remote_images: bool, fragment_ids: HashSet<String>
 fn sanitizer_builder(
     allow_remote_images: bool,
     fragment_ids: HashSet<String>,
+    id_prefix: &'static str,
 ) -> ammonia::Builder<'static> {
     let mut sanitizer = ammonia::Builder::default();
     sanitizer
@@ -1123,7 +1160,10 @@ fn sanitizer_builder(
                     }
                 }
                 "href" if is_data_url(value) => None,
-                "id" if !value.starts_with("doc-") => Some(Cow::Owned(format!("doc-{value}"))),
+                "id" if !value.starts_with("doc-") => {
+                    Some(Cow::Owned(format!("{id_prefix}doc-{value}")))
+                }
+                "id" if !id_prefix.is_empty() => Some(Cow::Owned(format!("{id_prefix}{value}"))),
                 "id" => Some(Cow::Borrowed(value)),
                 "href" if value.starts_with('#') => {
                     let fragment = &value[1..];
@@ -1133,10 +1173,19 @@ fn sanitizer_builder(
                         // Prefer an exact target. Also accept a heading's
                         // unprefixed slug when its text begins with "Doc".
                         if fragment_ids.contains(slug) || !fragment_ids.contains(decoded.as_ref()) {
-                            return Some(Cow::Borrowed(value));
+                            return if id_prefix.is_empty() {
+                                Some(Cow::Borrowed(value))
+                            } else {
+                                Some(Cow::Owned(format!("#{id_prefix}{decoded}")))
+                            };
                         }
                     }
-                    Some(Cow::Owned(format!("#doc-{fragment}")))
+                    let fragment = if id_prefix.is_empty() {
+                        fragment
+                    } else {
+                        decoded.as_ref()
+                    };
+                    Some(Cow::Owned(format!("#{id_prefix}doc-{fragment}")))
                 }
                 "open" if element == "details" => Some(Cow::Borrowed("")),
                 "align"
@@ -1181,6 +1230,21 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn companion_namespaces_fragment_targets_and_references_together() {
+        let html = render_companion(
+            "# Café\n\n[Jump](#caf%C3%A9)\n\nNote[^x]\n\n[^x]: Text.",
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(html.contains("id=\"companion-doc-café\""), "{html}");
+        assert!(html.contains("href=\"#companion-doc-café\""), "{html}");
+        assert!(html.contains("id=\"companion-doc-fn-x\""), "{html}");
+        assert!(html.contains("href=\"#companion-doc-fn-x\""), "{html}");
+        assert!(!html.contains("id=\"doc-"), "{html}");
+    }
+
+    #[test]
     fn editor_image_resolves_against_a_canonical_base_and_respects_remote_consent() {
         let root = tempfile::tempdir().unwrap();
         let nested = root.path().join("nested");
@@ -1193,9 +1257,18 @@ mod tests {
         assert!(!resolve_editor_image("../image.png", Some(&nested), false)
             .unwrap()
             .starts_with("data:image/png;base64,"));
-        assert_ne!(resolve_editor_image("https://example.test/a.png", None, false).as_deref(), Some("https://example.test/a.png"));
-        assert_eq!(resolve_editor_image("//example.test/a.png", None, true).as_deref(), Some("https://example.test/a.png"));
-        assert_eq!(resolve_editor_image("https://user@example.test/a.png", None, true), None);
+        assert_ne!(
+            resolve_editor_image("https://example.test/a.png", None, false).as_deref(),
+            Some("https://example.test/a.png")
+        );
+        assert_eq!(
+            resolve_editor_image("//example.test/a.png", None, true).as_deref(),
+            Some("https://example.test/a.png")
+        );
+        assert_eq!(
+            resolve_editor_image("https://user@example.test/a.png", None, true),
+            None
+        );
     }
 
     #[test]

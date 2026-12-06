@@ -34,6 +34,10 @@ const fixtures = [
     path: path.join(fixtureRoot, 'malformed.md'),
     content: '# Malformed diagram\n\n```mermaid\nnot a diagram\n```',
     html: '<h1 id="doc-malformed">Malformed diagram</h1><pre><code class="language-mermaid">not a diagram</code></pre>'
+  },
+  {
+    path: path.join(fixtureRoot, 'distant.md'),
+    content: '# Distant diagram\n\n' + 'A paragraph above the fold.\n\n'.repeat(100) + '```mermaid\ngraph TD;\nAbove-->Below;\n```',
   }
 ];
 
@@ -165,6 +169,14 @@ async function installMock(page, bridgeFail = null) {
     assert.equal(await page.locator('#preview .mermaid-host svg').count(), 0, 'failed renders insert no SVG');
     assert.equal((await bridgeRequests()).length, 3, 'showing a source fallback must not recreate the node or loop render requests');
     assert.equal(await page.locator('#preview h1').textContent(), 'Malformed diagram', 'the preview should remain usable after a syntax error');
+
+    await page.evaluate(path => requestOpenLocation(path), fixtures[4].path);
+    await page.waitForFunction(() => !busy && document.querySelector('#preview h1')?.textContent === 'Distant diagram');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal((await bridgeRequests()).length, 3, 'offscreen diagrams wait for the viewport');
+    await page.evaluate(() => editor.preparePrint());
+    assert.equal((await bridgeRequests()).length, 4, 'preparing to print flushes the offscreen render');
+    assert.equal(await page.locator('#preview .mermaid-host svg').count(), 1);
 
     // Failed loads must leave the math and diagram source readable instead of breaking the document.
     const fallbackPage = await browser.newPage({ viewport: { width: 1120, height: 800 } });

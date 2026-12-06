@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const esbuild = require('esbuild');
 const outfile = path.resolve('target/editor-source-card-incremental.cjs');
-esbuild.buildSync({ stdin: { contents: `import * as edits from './ui/editor/source-edits.js'; export const trySourceCardEdit = edits['trySourceCardEdit']; export { parseSource, resetEditorStats, editorStats } from './ui/editor/model.js'; export { mapSource, mapRich } from './ui/editor/source-ledger.js';`, resolveDir: process.cwd(), sourcefile: 'source-card-test.js' }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
-const { trySourceCardEdit, parseSource, resetEditorStats, editorStats, mapSource, mapRich } = require(outfile);
+esbuild.buildSync({ stdin: { contents: `import * as edits from './ui/editor/source-edits.js'; export const trySourceCardEdit = edits['trySourceCardEdit']; export { parseSource, trySourceCardProjection, resetEditorStats, editorStats } from './ui/editor/model.js'; export { mapSource, mapRich } from './ui/editor/source-ledger.js';`, resolveDir: process.cwd(), sourcefile: 'source-card-test.js' }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
+const { trySourceCardEdit, trySourceCardProjection, parseSource, resetEditorStats, editorStats, mapSource, mapRich } = require(outfile);
 assert.equal(typeof trySourceCardEdit, 'function', 'source-card edits need an incremental path');
 function projection(model, edit) {
   const delta = edit.insert.length - (edit.to - edit.from), range = model.sourceEdit;
@@ -154,3 +154,21 @@ for (const [open, close] of [['$$', '$$'], ['\\[', '\\]']]) {
 }
 assert.ok(fast > 100 && fallback > 0, 'focused and random edits exercise incremental validation and canonical fallback');
 console.log(`PASS: source-card incremental parse budget, exact models/ledgers/mappings and undo snapshots (${fast} fast, ${fallback} fallback edits).`);
+
+// Opening and closing a card retain the original neighbors and parse only the local window.
+{
+  const source = 'One paragraph.\n\n'.repeat(600) + '# Card\n\n' + 'Another paragraph.\n\n'.repeat(600);
+  const base = parseSource(source);
+  const index = 600, { from, to } = base.segments[index];
+  resetEditorStats();
+  const opened = trySourceCardProjection(base, index, true);
+  assert.ok(opened);
+  assert.equal(trySourceCardProjection(opened, index + 10, true), null, 'opening a second card must close the first');
+  const closed = trySourceCardProjection(opened, index, false);
+  assert.ok(closed);
+  assert.ok(editorStats().sourceParseBytes < 200);
+  assert.equal(opened.doc.firstChild, base.doc.firstChild);
+  assert.equal(closed.doc.lastChild, base.doc.lastChild);
+  compare(opened, parseSource(source, { from, to }), false);
+  assert.equal(snapshot(closed), snapshot(base));
+}

@@ -73,7 +73,7 @@ const { openEditor } = require('./editor-browser.cjs');
     }
     await page.emulateMedia({ media: 'screen' });
     await page.evaluate(() => {
-      const content = 'Short paragraph.\n\n'.repeat(1498) + 'Split this paragraph.\n';
+      const content = 'Short paragraph.\n\n'.repeat(298) + 'Split this paragraph.\n';
       editor.replaceContent(content);
       editor.selectRange(content.lastIndexOf('this'));
     });

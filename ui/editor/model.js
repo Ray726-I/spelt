@@ -286,6 +286,55 @@ export function parseSource(source, sourceEdit = null) {
     ledger: buildLedger(source, doc, { tokens, segments }) };
 }
 
+export function trySourceCardProjection(model, index, reveal) {
+  const { source, segments, doc, ledger, syntaxFacts } = model;
+  const card = segments[index];
+  if (!card || !ledger?.complete || syntaxFacts?.hasReferences !== false || segments.length !== doc.childCount ||
+      (reveal && model.sourceEdit)) return null;
+  const first = Math.max(0, index - 1), last = Math.min(index + 1, segments.length - 1);
+  const from = first ? segments[first].from : 0;
+  const to = segments[last + 1]?.from ?? source.length;
+  if (to - from > 64 * 1024) return null;
+  const localFrom = card.from - from, localTo = card.to - from;
+  const local = parseSource(source.slice(from, to), reveal ? { from: localFrom, to: localTo } : null);
+  if (!local.ledger.complete || local.syntaxFacts.hasReferences) return null;
+  const left = index > first ? 1 : 0, right = index < last ? 1 : 0;
+  const stop = local.segments.length - right;
+  if (stop <= left || local.segments[left].from !== localFrom || local.segments[stop - 1].to !== localTo) return null;
+  if (reveal && (local.sourceEdit?.from !== localFrom || local.sourceEdit?.to !== localTo)) return null;
+  for (const [previous, next] of [[left ? segments[first] : null, local.segments[0]],
+    [right ? segments[last] : null, local.segments.at(-1)]]) {
+    if (previous && (previous.from !== next.from + from || previous.to !== next.to + from || !previous.node.eq(next.node))) return null;
+  }
+  const nodes = local.segments.map(segment => segment.node);
+  if (left) nodes[0] = segments[first].node;
+  if (right) nodes[nodes.length - 1] = segments[last].node;
+  const attached = attachModel(local, doc.copy(Fragment.fromArray(nodes)));
+  if (!attached.ledger?.complete) return null;
+  let pmFrom = 0, oldPmTo = 0;
+  for (let i = 0; i <= last; i++) {
+    const size = segments[i].node.nodeSize;
+    if (i < first) pmFrom += size;
+    oldPmTo += size;
+  }
+  const nextDoc = doc.copy(doc.content.cut(0, pmFrom).append(attached.doc.content).append(doc.content.cut(oldPmTo)));
+  const nextSegments = segments.slice(0, index).concat(
+    attached.segments.slice(left, stop).map(segment => ({ ...segment, from: segment.from + from, to: segment.to + from })),
+    segments.slice(index + 1)
+  );
+  let cursor = 0;
+  const gaps = nextSegments.map(segment => {
+    const gap = source.slice(cursor, segment.from);
+    cursor = segment.to;
+    return gap;
+  });
+  gaps.push(source.slice(cursor));
+  const nextLedger = spliceVerifiedLedger(ledger, attached.ledger, nextDoc, source,
+    { sourceFrom: from, oldSourceTo: to, newSourceTo: to, pmFrom, oldPmTo });
+  return { ...model, doc: nextDoc, segments: nextSegments, gaps, ledger: nextLedger,
+    sourceEdit: reveal ? { from: card.from, to: card.to } : null };
+}
+
 const previousLedgers = new WeakMap();
 const independentBlock = segment => ['paragraph', 'heading'].includes(segment.node.type.name) &&
   !/[<>`$\[\]]|\\[\[\]]/.test(segment.raw);

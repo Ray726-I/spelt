@@ -53,11 +53,12 @@ function renderOutlineRows(entries, onToggle, prefix = 'outline-row-') {
 function buildOutlineTree(previousEntries = []) {
   const list = $('outline-items'), focused = previousEntries.find(entry => entry.row?.contains(document.activeElement));
   const focusedIndex = previousEntries.indexOf(focused), focusToggle = focused?.toggle === document.activeElement;
-  let scrollTop = list.scrollTop;
-  if (outlineStateDocument !== current) {
+  const switching = outlineStateDocument !== current;
+  const scrollTop = switching ? 0 : list.scrollTop;
+  if (switching) {
     outlineStateDocument = current;
     outlineCollapsed = new Set();
-    outlineContextEntry = null; outlineTabEntry = null; scrollTop = 0;
+    outlineContextEntry = null; outlineTabEntry = null;
   }
   const liveKeys = new Set(outlineEntries.map(entry => entry.key || entry.id));
   outlineCollapsed = new Set([...outlineCollapsed].filter(key => liveKeys.has(key)));
@@ -70,7 +71,7 @@ function buildOutlineTree(previousEntries = []) {
     if (!target) target = outlineEntries.find(entry => !entry.row.hidden);
     (focusToggle && target?.toggle ? target.toggle : target?.button)?.focus({ preventScroll: true });
   }
-  list.scrollTop = scrollTop;
+  if (!outlineFollowSuspended) list.scrollTop = scrollTop;
 }
 
 function toggleOutlineEntry(entry, expand = outlineCollapsed.has(entry.key || entry.id)) {
@@ -127,6 +128,10 @@ function syncOutlineContext(options) {
 
 function syncOutlineIndicator({ instant = false } = {}) {
   const list = $('outline-items');
+  if (outlineFollowSuspended) {
+    delete list.dataset.outlineIndicator;
+    return;
+  }
   const companion = typeof focusedPane !== 'undefined' && focusedPane === 'companion';
   const row = companion
     ? list.querySelector('.outline-row.is-active, .outline-row.is-active-ancestor')

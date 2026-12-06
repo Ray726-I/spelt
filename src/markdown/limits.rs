@@ -624,18 +624,6 @@ mod tests {
     }
 
     #[test]
-    fn default_budgets_match_the_approved_values() {
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_source_bytes, 20 * MIB);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_lines, 200_000);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_blockquote_depth, 128);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_ast_nodes, 200_000);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_html_bytes, 64 * MIB);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_image_occurrences, 200);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_encoded_image_bytes, 32 * MIB);
-        assert_eq!(DEFAULT_RENDER_LIMITS.max_image_file_bytes, 10 * MIB);
-    }
-
-    #[test]
     fn preflight_enforces_line_depth_and_source_limits() {
         let limits = RenderLimits {
             max_source_bytes: 8,

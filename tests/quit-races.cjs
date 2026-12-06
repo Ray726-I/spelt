@@ -35,13 +35,11 @@ async function sessionWithDocument(id, content, saved) {
       await page.evaluate(() => { calls.length = 0; });
 
       await page.evaluate(() => newDocument());
-      await page.waitForTimeout(80);
       assert.equal(await page.evaluate(() => calls.some(call => call.command === 'new_document')), false, 'New document is blocked during quit close');
       assert.equal(await page.evaluate(() => transitionLocked), true, 'New document must not unlock the quit review');
       assert.equal(await page.evaluate(() => quitCloseState?.token), 81);
 
       await page.evaluate(() => requestOpenLocation('/tmp/blocked-quit.md'));
-      await page.waitForTimeout(80);
       assert.equal(await page.evaluate(() => calls.some(call => call.command === 'open_document')), false, 'Open is blocked during quit close');
       assert.equal(await page.evaluate(() => transitionLocked), true);
 
@@ -64,7 +62,6 @@ async function sessionWithDocument(id, content, saved) {
       assert.equal(await page.evaluate(() => transitionLocked), true);
       await page.evaluate(() => { calls.length = 0; });
       await page.keyboard.press('Control+n');
-      await page.waitForTimeout(80);
       assert.equal(await page.evaluate(() => calls.some(call => call.command === 'new_document')), false, 'Ctrl+N cannot create unreviewed work during quit');
       assert.equal(await page.evaluate(() => transitionLocked), true, 'Ctrl+N cannot release the quit lock');
       assert.equal(await page.evaluate(() => current.documentId), 'discard-doc', 'the reviewed document remains active');
@@ -95,6 +92,7 @@ async function sessionWithDocument(id, content, saved) {
     const session = await sessionWithDocument('normal-close', 'normal dirty', 'normal saved');
     try {
       const { page } = session;
+      await page.clock.install();
       await page.evaluate(() => {
         preferences.set('autoSaveFiles', true);
         scheduleAutomaticSave(current);
@@ -111,9 +109,8 @@ async function sessionWithDocument(id, content, saved) {
       assert.equal(await page.evaluate(() => windowCloseOwned), true);
       await page.evaluate(() => { calls.length = 0; });
       await page.evaluate(() => newDocument());
-      await page.waitForTimeout(80);
       assert.equal(await page.evaluate(() => calls.some(call => call.command === 'new_document')), false, 'new work is blocked while destruction is pending');
-      await page.waitForTimeout(1300);
+      await page.clock.runFor(1300);
       assert.equal(await page.evaluate(() => calls.some(call => call.command === 'save_document')), false, 'autosave is suppressed while destruction is pending');
     } finally { await session.close(); }
   }

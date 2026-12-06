@@ -46,6 +46,7 @@ const { DocumentSessionRegistry } = require('../ui/document-sessions.js');
   const session = await openEditor('# Initial\n\nOriginal body\n', { width: 1000, height: 700 });
   const { page } = session;
   try {
+    await page.clock.install();
     await page.evaluate(() => {
       preferences.set('autoSaveFiles', true);
       if (!current.documentId) {
@@ -91,7 +92,7 @@ const { DocumentSessionRegistry } = require('../ui/document-sessions.js');
     await page.waitForFunction(() => current.content === window.externalContent && !$('confirm-dialog').open);
 
     // Wait past the 1000ms autosave window to ensure no stale timer fires or reschedules.
-    await page.waitForTimeout(1300);
+    await page.clock.runFor(1300);
 
     const outcome = await page.evaluate(() => ({
       content: current.content,
@@ -116,10 +117,10 @@ const { DocumentSessionRegistry } = require('../ui/document-sessions.js');
     await page.getByRole('button', { name: 'Discard', exact: true }).click();
     await page.waitForFunction(() => Boolean(openGateState('/tmp/test.md')?.pending));
     // Hold open long enough for the 1000ms window to pass if anything were still armed.
-    await page.waitForTimeout(1150);
+    await page.clock.runFor(1150);
     await page.evaluate(() => releaseOpen('/tmp/test.md'));
     await page.waitForFunction(() => current.content === '# Second external\n');
-    await page.waitForTimeout(1150);
+    await page.clock.runFor(1150);
 
     const lockedOutcome = await page.evaluate(() => ({
       content: current.content,

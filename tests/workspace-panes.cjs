@@ -13,13 +13,17 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.waitForSelector('#companion-preview h1');
   assert.equal(await page.locator('#companion-preview [contenteditable]').count(), 0);
   assert.match(await page.locator('#companion-preview h1').getAttribute('id'), /^companion-/);
-  const renderedDuringBurst = await page.evaluate(async()=>{
-   const before=calls.filter(c=>c.command==='render_markdown').length;
-   const burst=setInterval(()=>scheduleCompanionRender(),40);
-   await new Promise(resolve=>setTimeout(resolve,1250));clearInterval(burst);
-   return calls.filter(c=>c.command==='render_markdown').length>before;
-  });
-  assert.equal(renderedDuringBurst,true,'continuous updates have a bounded preview delay');
+   await page.clock.install();
+   const rendersBeforeBurst = await page.evaluate(() => {
+    window.companionBurst = setInterval(() => scheduleCompanionRender(), 40);
+    return calls.filter(c => c.command === 'render_markdown').length;
+   });
+   await page.clock.runFor(1250);
+   const rendersDuringBurst = await page.evaluate(() => {
+    clearInterval(window.companionBurst);
+    return calls.filter(c => c.command === 'render_markdown').length;
+   });
+   assert.ok(rendersDuringBurst > rendersBeforeBurst, 'continuous updates have a bounded preview delay');
   await page.evaluate(() => editor.replaceContent('# Changed\n'));
   await page.locator('#companion-scroll').focus();
   await page.evaluate(() => { const before=current.content; undoRedo(); window.companionUndoPreserved=current.content===before; });
@@ -46,10 +50,12 @@ await page.evaluate(()=>{const original=window.__TAURI__.core.invoke;window.__TA
   await page.locator('#companion-scroll').focus(); await page.keyboard.press('Control+w');
   assert.equal(await page.locator('#reading-companion').isVisible(), false);
   assert.equal(await page.evaluate(() => documents.has('a')), true);
-  await page.evaluate(() => { preferences.set('autoSaveFiles', true); editor.replaceContent('automatic\n'); });
-  await page.waitForFunction(() => window.savedContent === 'automatic\n');
-  await page.evaluate(() => { current.path = null; window.savedContent = null; editor.replaceContent('unnamed\n'); });
-  await page.waitForTimeout(1300); assert.equal(await page.evaluate(() => window.savedContent), null);
+   await page.evaluate(() => { preferences.set('autoSaveFiles', true); editor.replaceContent('automatic\n'); });
+   await page.clock.runFor(1300);
+   await page.waitForFunction(() => window.savedContent === 'automatic\n');
+   await page.evaluate(() => { current.path = null; window.savedContent = null; editor.replaceContent('unnamed\n'); });
+   await page.clock.runFor(1300);
+   assert.equal(await page.evaluate(() => window.savedContent), null);
   await page.evaluate(async () => {
    const original=window.__TAURI__.core.invoke;
    window.__TAURI__.core.invoke=(cmd,args)=>cmd==='new_window'?Promise.reject(Error('destination failed')):original(cmd,args);
@@ -62,10 +68,12 @@ await page.evaluate(()=>{const original=window.__TAURI__.core.invoke;window.__TA
    const original=window.__TAURI__.core.invoke; window.saveAttempts=0;
    window.__TAURI__.core.invoke=(cmd,args)=> { if(cmd==='save_document') { ++window.saveAttempts; return Promise.reject({code:'file_changed',message:'changed externally'}); } return original(cmd,args); };
    editor.replaceContent('conflict'); window.restoreSaveInvoke=()=>{window.__TAURI__.core.invoke=original;};
-  });
-  await page.waitForFunction(()=>current.autoSavePaused===true);
+   });
+   await page.clock.runFor(1200);
+   await page.waitForFunction(()=>current.autoSavePaused===true);
   assert.equal(await page.locator('#confirm-dialog').evaluate(n=>n.open),false,'automatic conflicts never open a dialog');
-  await page.evaluate(()=>editor.replaceContent('later conflict'));await page.waitForTimeout(1200);
+   await page.evaluate(()=>editor.replaceContent('later conflict'));
+   await page.clock.runFor(1200);
   assert.equal(await page.evaluate(()=>window.saveAttempts),1,'conflict pauses later automatic writes');
   await page.evaluate(async()=>{window.restoreSaveInvoke();await requestSave();current.path=null;editor.replaceContent('unnamed\n');});
   const moved = await page.evaluate(async () => {

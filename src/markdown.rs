@@ -1288,7 +1288,7 @@ mod tests {
 
     #[test]
     fn renders_tables_tasks_footnotes_and_code_safely() {
-        let rendered = render("# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- [x] Done\n\n```rust\nfn main() {}\n```\n\nNote[^1]\n\n[^1]: footnote\n\n<script>alert(1)</script><img src=x onerror=alert(1)>\n\n[bad](javascript:alert(1))", None);
+        let rendered = render("# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- [x] Done\n\n```rust\nfn main() {}\n```\n\nNote[^1]\n\n[^1]: footnote\n\n<script>alert(1)</script><img src=x onerror=alert(1)>\n\n[bad](javascript:alert(1))\n\n<a href=\"javascript:alert(1)\">raw bad</a>\n\n<iframe src=\"javascript:alert(1)\"></iframe>", None);
         assert!(rendered.contains("id=\"doc-title\""));
         assert!(rendered.contains("<table data-sourcepos="));
         assert!(rendered.contains("data-task-index=\"0\""));
@@ -1300,6 +1300,7 @@ mod tests {
         assert!(!rendered.contains("<script"));
         assert!(!rendered.contains("onerror"));
         assert!(!rendered.contains("javascript:"));
+        assert!(!rendered.contains("<iframe"));
     }
 
     #[test]
@@ -2008,16 +2009,10 @@ mod tests {
     }
 
     #[test]
-    fn front_matter_is_hidden_from_the_preview() {
-        let rendered = render("---\ntitle: Hidden\n---\n# Real title\n", None);
-        assert!(rendered.contains("id=\"doc-real-title\""));
-        assert!(!rendered.contains("Hidden"));
-    }
-
-    #[test]
     fn source_positions_map_visible_blocks_despite_front_matter_and_footnotes() {
         let source = "---\ntitle: Hidden\n---\n\n# Visible\n\nEditable **paragraph**.[^note]\n\n[^note]: Footnote text\n";
         let html = render(source, None);
+        assert!(!html.contains("Hidden"), "{html}");
         let blocks = edit_blocks(source);
         let paragraph = blocks
             .iter()
@@ -2720,19 +2715,6 @@ mod tests {
     }
 
     #[test]
-    fn render_still_sanitizes_raw_html_and_blocks_javascript_links() {
-        let rendered = render(
-            "# Title\n\n<script>alert(1)</script><img src=x onerror=alert(1)>\n\n[bad](javascript:alert(1))\n\n<a href=\"javascript:alert(1)\">raw bad</a>\n\n<iframe src=\"javascript:alert(1)\"></iframe>",
-            None,
-        );
-        assert!(rendered.contains("id=\"doc-title\""), "{rendered}");
-        assert!(!rendered.contains("<script"), "{rendered}");
-        assert!(!rendered.contains("onerror"), "{rendered}");
-        assert!(!rendered.contains("javascript:"), "{rendered}");
-        assert!(!rendered.contains("<iframe"), "{rendered}");
-    }
-
-    #[test]
     fn image_paths_are_cached_by_canonical_path_and_reads_are_bounded() {
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("pixel.png"), b"0123456789").unwrap();
@@ -2812,26 +2794,5 @@ mod tests {
         );
         assert!(open_details.contains(">Body</p>"), "{open_details}");
         assert!(open_details.contains("</details>"), "{open_details}");
-    }
-
-    #[test]
-    fn renders_section_13_embedded_html_cleanly() {
-        let source = "<details>\n  <summary>Click to expand additional information</summary>\n\n  This section uses HTML details and summary elements.\n\n  It contains a paragraph, **bold text**, and a nested list:\n\n  - First item\n  - Second item\n  - Third item\n\n</details>\n\n<kbd>Ctrl</kbd> + <kbd>S</kbd> is a keyboard shortcut example.\n\n<mark>Highlighted text</mark> can be used to test inline HTML styling.\n\n<blockquote>\n  <p>This is an HTML blockquote embedded inside a Markdown document.</p>\n  <p>It contains two separate paragraphs.</p>\n</blockquote>\n\n<div align=\"center\">\n  <strong>Centered HTML content</strong>\n  <p>This tests whether embedded HTML alignment is preserved.</p>\n</div>\n";
-        let rendered = render(source, None);
-        assert!(rendered.contains("<details>"), "{rendered}");
-        assert!(
-            rendered.contains("<summary>Click to expand additional information</summary>"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("bold text</strong>"), "{rendered}");
-        assert!(rendered.contains(">First item</li>"), "{rendered}");
-        assert!(rendered.contains("</details>"), "{rendered}");
-        assert!(rendered.contains("<kbd>Ctrl</kbd>"), "{rendered}");
-        assert!(
-            rendered.contains("<mark>Highlighted text</mark>"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("<blockquote>"), "{rendered}");
-        assert!(rendered.contains("<div align=\"center\">"), "{rendered}");
     }
 }

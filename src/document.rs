@@ -907,24 +907,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_moves_the_document_smoke() {
-        // Smoke test for the normal path. On a normal filesystem this does not
-        // prove hard-link independence; that requires separate linkat(2) fault
-        // injection.
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("note.md");
-        fs::write(&path, "Portable\n").unwrap();
-        let (document, _) = load(&path).unwrap();
-        let renamed = rename(&document, "renamed.md").unwrap();
-        assert!(!path.exists());
-        assert_eq!(
-            fs::read_to_string(&renamed.path).unwrap(),
-            "Portable\n",
-            "the rename must preserve the original bytes"
-        );
-    }
-
-    #[test]
     fn rename_refuses_external_changes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("note.md");

@@ -93,10 +93,8 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.getByRole('menuitem', { name: 'Keyboard shortcuts', exact: true }).click();
     await page.locator('#help-dialog').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(300);
-    assert.equal(await page.evaluate(() => document.activeElement?.id), 'menu-help-button', 'closing a menu-opened dialog returns focus to its menu trigger');
+    await page.locator('#menu-help-button:focus').waitFor();
     assert.deepEqual(session.errors, []);
-    await page.screenshot({ path: '/tmp/folio-application-menus.png' });
     console.log('PASS: application menus, Reading default, shared source history, permission guard, replace, preferences and document actions');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

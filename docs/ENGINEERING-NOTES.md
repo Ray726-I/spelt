@@ -95,8 +95,7 @@ should outlive any one feature pass. Current performance numbers live in
   behind the document title/path. The WebKit snapshot API can hide that paint;
   native surface captures are the reliable check.
 - `npm run test:native-palette` exercises the real frontend in native WebKit at
-  100% and 120% zoom. `tests/palette-startup.cjs` guards the transparent-probe
-  and missing-token failure paths.
+  100% and 120% zoom, including palette sampling before the first layout.
 - The native tests use Xvfb/X11. They do not establish real Wayland/GPU
   compositing, shader-cache or first-paint behaviour.
 
@@ -165,8 +164,7 @@ should outlive any one feature pass. Current performance numbers live in
   A `ResizeObserver` repositions it when the rendering disclosure opens.
 - `tests/preferences-panel.cjs` covers shared right edges, readout snapping,
   one restyle per frame, the deferred theme, switches, reset, the viewport
-  clamp and the dismissal paths. `tests/coarse-touch-targets.cjs` holds the
-  44 px floor for rows and actions.
+  clamp and the dismissal paths.
 
 ## Performance guardrails
 

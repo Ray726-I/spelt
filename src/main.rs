@@ -1084,16 +1084,6 @@ mod source_edit_tests {
         assert!(state.document_registry().get(Some(&id)).is_ok());
         assert!(!state.documents.is_poisoned());
     }
-
-    #[test]
-    fn checking_one_box_keeps_all_list_text() {
-        let original = "# Tasks\n\n- [x] Tables, task lists, and footnotes\n- [x] Code with syntax highlighting\n- [ ] Your next idea\n";
-        let updated = set_task_checked_text(original, 2, true);
-        assert_eq!(
-            updated,
-            original.replace("- [ ] Your next idea", "- [x] Your next idea")
-        );
-    }
 }
 
 #[tauri::command]

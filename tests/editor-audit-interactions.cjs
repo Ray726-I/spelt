@@ -146,7 +146,9 @@ const { openEditor } = require('./editor-browser.cjs');
       await page.evaluate(() => {
         setDocumentMode('source');
         openReplace();
-        document.querySelector('#find-input').value = 'one';
+        const find = document.querySelector('#find-input');
+        find.value = 'one';
+        find.dispatchEvent(new Event('input', { bubbles: true }));
         document.querySelector('#replace-input').value = 'changed';
         document.querySelector('#replace-all').click();
       });

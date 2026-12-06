@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Spelt</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="markdown-quotes.css">
   <link rel="stylesheet" href="diagram-viewer.css">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/inter-latin-wght-normal.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/source-serif-4-latin-wght-normal.woff2">
@@ -142,7 +143,8 @@
       </div>
     </section>
 
-    <div id="recovery-warning" role="alert" hidden></div>
+    <div id="recovery-warning" class="workspace-warning" role="alert" hidden></div>
+    <section id="autosave-warning" aria-label="Automatic save warnings" hidden></section>
     <div id="document-tabs" class="document-tabs" hidden><div class="top-rail"><button type="button" data-rail-action="find" aria-label="Search document" aria-controls="find-bar" aria-pressed="false" title="Search document (Ctrl+F)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button></div><div id="tab-list" role="tablist" aria-label="Open documents"></div><button id="new-tab" class="icon-button tab-new" type="button" aria-label="New document" title="New document (Ctrl+N)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><header class="headerbar">
     <div class="header-start"><svg class="icon document-emblem" aria-hidden="true"><use href="#i-file"/></svg></div>
     <div class="window-title"><div class="window-title-line"><span id="document-name">Spelt</span><span id="dirty-dot" class="dirty-dot" aria-label="Unsaved changes" hidden></span></div><div id="document-location" class="subtitle">Markdown, one file at a time</div></div>
@@ -379,6 +381,7 @@
   <dialog id="editor-action-dialog" class="source-dialog" aria-labelledby="editor-action-title">
     <form id="editor-action-form"><h2 id="editor-action-title">Edit</h2>
       <textarea id="editor-action-value" aria-labelledby="editor-action-title" spellcheck="false" required></textarea>
+      <input id="editor-action-url" type="text" inputmode="url" aria-label="Link URL" spellcheck="false" autocomplete="off" required hidden disabled>
       <div class="source-dialog-head"><button id="editor-action-cancel" type="button" class="button">Cancel</button><button id="editor-action-open" type="button" class="button" hidden>Open link</button><button type="submit" class="button suggested">Apply</button></div>
     </form>
   </dialog>

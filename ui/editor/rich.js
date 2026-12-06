@@ -2,10 +2,10 @@ import { Fragment } from 'prosemirror-model';
 import { EditorState, Plugin, TextSelection, NodeSelection, Selection, AllSelection } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet, __endComposition } from 'prosemirror-view';
 import { keymap } from 'prosemirror-keymap';
-import { baseKeymap, toggleMark, setBlockType, wrapIn, chainCommands, exitCode } from 'prosemirror-commands';
+import { baseKeymap, toggleMark, setBlockType, wrapIn, lift, chainCommands, exitCode } from 'prosemirror-commands';
 import { splitListItem, sinkListItem, liftListItem, wrapInList } from 'prosemirror-schema-list';
 import { fixTables, goToNextCell, addRowAfter, addRowBefore, addColumnAfter, addColumnBefore, deleteRow, deleteColumn, deleteTable, TableView, TableMap, findCell, CellSelection, selectedRect, moveTableColumn, isInTable, cellAround, nextCell } from 'prosemirror-tables';
-import { tableOperation, moveTableRowTo } from './table-operations.js';
+import { tableOperation, moveTableRowTo, pasteTableCells } from './table-operations.js';
 import { inputRules, wrappingInputRule, textblockTypeInputRule, InputRule } from 'prosemirror-inputrules';
 import MarkdownIt from 'markdown-it';
 import { decodeHTML, decodeHTMLAttribute } from 'entities';
@@ -24,6 +24,36 @@ const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'C
 // text of its own, so Find must offer the exact-source presentation for a hit
 // inside one.
 const SOURCE_ONLY_ATOMS = new Set(['math_inline', 'math_block']);
+
+function clipboardTable(data, text) {
+  const tsv = data.getData('text/tab-separated-values') || (text.includes('\t') ? text : '');
+  if (tsv) {
+    const normalized = tsv.replace(/\r\n?/g, '\n');
+    const field = /"((?:[^"]|"")*)"(?=[\t\n]|$)|([^\t\n]*)/gy;
+    const rows = [];
+    let row = [];
+    for (;;) {
+      const match = field.exec(normalized);
+      row.push(match[1] === undefined ? match[2] : match[1].replace(/""/g, '"'));
+      const separator = normalized[field.lastIndex++];
+      if (separator !== '\t') { rows.push(row); row = []; }
+      if (!separator || separator === '\n' && field.lastIndex === normalized.length) return rows;
+    }
+  }
+  const html = data.getData('text/html');
+  if (!/<table[\s>]/i.test(html)) return null;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const tables = template.content.querySelectorAll('table');
+  if (tables.length !== 1) return [];
+  const rows = Array.from(tables[0].rows);
+  if (rows.some(row => Array.from(row.cells).some(cell => cell.rowSpan !== 1 || cell.colSpan !== 1))) return [];
+  return rows.map(row => Array.from(row.cells, cell => {
+    for (const hidden of cell.querySelectorAll('script,style,template')) hidden.remove();
+    for (const br of cell.querySelectorAll('br')) br.replaceWith('\n');
+    return cell.textContent;
+  }));
+}
 
 // Slash-menu catalogue. Each leaf carries the exact Markdown a block needs and
 // the source offsets to select after insertion, so the picker never has to
@@ -57,13 +87,13 @@ const SLASH_BLOCKS = [
     { id: 'task', label: 'Task list', icon: 'task', keywords: 'todo checklist checkbox tasks', meta: '[ ]', snippet: '- [ ] ' }
   ] },
   { id: 'quote', label: 'Quote', icon: 'quote', keywords: 'blockquote citation', meta: '>', snippet: '> ' },
-  { id: 'code', label: 'Code block', icon: 'code', keywords: 'fence snippet code', snippet: '```\n\n```', select: [4, 4] },
-  { id: 'table', label: 'Table', icon: 'table', keywords: 'grid rows columns cells', meta: '2×2', snippet: '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', select: [2, 10] },
+  { id: 'code', label: 'Code block', icon: 'code', keywords: 'fence snippet code', standalone: true, snippet: '```\n\n```', select: [4, 4] },
+  { id: 'table', label: 'Table', icon: 'table', keywords: 'grid rows columns cells', meta: '2×2', standalone: true, snippet: '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', select: [2, 10] },
   { id: 'more', label: 'More', icon: 'more', title: 'More blocks', children: [
-    { id: 'divider', label: 'Divider', icon: 'divider', keywords: 'horizontal rule line hr separator', meta: '---', snippet: '---' },
-    { id: 'image', label: 'Image', icon: 'image', keywords: 'picture photo media', meta: '![]()', snippet: '![alt](image.png)', select: [7, 16] },
-    { id: 'math', label: 'Math block', icon: 'math', keywords: 'formula latex equation tex katex', meta: '$$', snippet: '$$\nx\n$$', select: [3, 4] },
-    { id: 'mermaid', label: 'Mermaid diagram', icon: 'mermaid', keywords: 'chart graph flow diagram mermaid', meta: 'mermaid', snippet: `\`\`\`mermaid\n${SLASH_MERMAID_BODY}\n\`\`\`` }
+    { id: 'divider', label: 'Divider', icon: 'divider', keywords: 'horizontal rule line hr separator', meta: '---', standalone: true, snippet: '---' },
+    { id: 'image', label: 'Image', icon: 'image', keywords: 'picture photo media', meta: '![]()', standalone: true, snippet: '![alt](image.png)', select: [7, 16] },
+    { id: 'math', label: 'Math block', icon: 'math', keywords: 'formula latex equation tex katex', meta: '$$', standalone: true, snippet: '$$\nx\n$$', select: [3, 4] },
+    { id: 'mermaid', label: 'Mermaid diagram', icon: 'mermaid', keywords: 'chart graph flow diagram mermaid', meta: 'mermaid', standalone: true, snippet: `\`\`\`mermaid\n${SLASH_MERMAID_BODY}\n\`\`\`` }
   ] }
 ];
 const SLASH_LEAVES = SLASH_BLOCKS.flatMap(item => item.children
@@ -332,9 +362,28 @@ export function createRichEditor(parent, options) {
   }, { root: parent.closest('.reader-scroll'), rootMargin: '60px' }) : null;
   function tableView(node) {
     const table = new TableView(node, 80);
+    const updateDeferredLayout = node => {
+      const simple = node.childCount <= 8 && node.content.content.every(row =>
+        row.childCount <= 6 && row.content.content.every(cell => {
+          const paragraph = cell.firstChild;
+          return cell.childCount === 1 && paragraph.type === schema.nodes.paragraph && paragraph.content.size <= 60 &&
+            paragraph.content.content.every(child => child.isText);
+        }));
+      table.dom.classList.toggle('folio-deferred-table', simple);
+      if (simple) table.dom.style.setProperty('--estimated-table-rows', node.childCount);
+      else table.dom.style.removeProperty('--estimated-table-rows');
+    };
+    updateDeferredLayout(node);
+    const update = table.update.bind(table);
+    table.update = next => {
+      if (!update(next)) return false;
+      updateDeferredLayout(next);
+      return true;
+    };
     const ignoreMutation = table.ignoreMutation.bind(table);
     table.ignoreMutation = mutation => {
       if (mutation.target === table.dom && mutation.type === 'childList' && [...mutation.addedNodes, ...mutation.removedNodes].every(node => node.nodeType === 1 && node.classList.contains('diagram-expand'))) return true;
+      if (mutation.target === table.dom && mutation.type === 'attributes' && ['class', 'style'].includes(mutation.attributeName)) return true;
       if (mutation.target instanceof Element && mutation.target.closest('.diagram-expand')) return true;
       return ignoreMutation(mutation);
     };
@@ -620,30 +669,59 @@ export function createRichEditor(parent, options) {
     if (!text || /\s/.test(text) || !safeDestination(text)) return false;
     return /^(?:[a-z][a-z\d+.-]*:\S+|\/\/\S+|\/{1,2}\S*|\.{1,2}\/\S+|[\w.-]+\/[\w./-]*)$/i.test(text);
   }
-  function insertCommandSyntax(name, arg) {
+  function markdownLinkDestination(url) {
+    return url.replace(/[\\\s<>|]/g, encodeURIComponent).replace(/&/g, '&amp;');
+  }
+  async function editLink() {
+    if (options.isLocked() || !options.editValue || model.sourceEdit) return;
+    captureDOMSelection();
+    const { $from, $to } = view.state.selection;
+    if (!$from.sameParent($to) || !$from.parent.inlineContent || $from.parent.type.spec.code) return;
+    const activeLink = schema.marks.link.isInSet($from.marks());
+    const destination = activeLink && linkDestinationAt($from.pos, activeLink.attrs.href);
+    if (activeLink && !destination) {
+      options.message?.('Use Edit Markdown to change this link.');
+      return;
+    }
+    const atTail = pendingTail && $from.parent.content.size === 0 && view.state.selection.empty;
+    const range = destination || (atTail || !model.source
+      ? { from: model.source.length, to: model.source.length }
+      : commandSourceRange());
+    if (!range) { options.message?.('Place the caret or select text within a single paragraph.'); return; }
+    const source = model.source, atRevision = revision;
+    const selected = source.slice(range.from, range.to);
+    const value = await options.editValue({
+      title: destination ? 'Edit link' : 'Insert link',
+      value: destination ? activeLink.attrs.href : looksLikeDestination(selected) ? selected : '',
+      placeholder: 'https://example.org', validateUrl: safeDestination
+    });
+    if (suspended || view.isDestroyed || options.isLocked() || revision !== atRevision || model.source !== source) return;
+    if (!value || destination && value === activeLink.attrs.href) { view.focus(); return; }
+    const url = markdownLinkDestination(value);
+    const address = /[()]/.test(url) ? '<' + url + '>' : url;
+    let insert = address;
+    if (destination) {
+      // The existing angle brackets, when present, are outside the edit range.
+      if (source[range.from - 1] === '<') insert = url;
+    } else {
+      const plainLabel = text => text.replace(/[\\\[\]\x60*_~|<>]/g, '\\$&');
+      const wrap = label => '[' + label + '](' + address + ')';
+      insert = wrap(selected || plainLabel(value));
+      const tokens = rawTaskTokenizer.parseInline(insert, {})[0].children;
+      if (tokens[0]?.type !== 'link_open' || tokens.at(-1)?.type !== 'link_close' || tokens.filter(token => token.type === 'link_open').length !== 1) {
+        insert = wrap(plainLabel($from.parent.textBetween($from.parentOffset, $to.parentOffset) || value));
+      }
+    }
+    if (atTail && source && !source.endsWith('\n\n')) insert = (source.endsWith('\n') ? '\n' : '\n\n') + insert;
+    if (replaceLogicalSelection(insert, 'command', range).committed) pendingTail = false;
+    view.focus();
+  }
+  function insertCommandSyntax(name) {
     const range = commandSourceRange();
     if (!range) return false;
     const selected = model.source.slice(range.from, range.to);
-    // Rich view hides a link destination, so a selection parked there has no
-    // visible DOM range (the toolbar would vanish). Callers that need a
-    // visible selection pass { select: 'label' }.
-    const selectLabel = name === 'link' && arg?.select === 'label';
     let insert, anchor, head;
-    if (name === 'link') {
-      if (selected && looksLikeDestination(selected)) {
-        insert = `[${selected}](${selected})`;
-        if (selectLabel) { anchor = 1; head = 1 + selected.length; }
-        else { const start = insert.lastIndexOf(`(${selected})`) + 1; anchor = start; head = start + selected.length; }
-      } else if (selected) {
-        insert = `[${selected}](https://example.com)`;
-        if (selectLabel) { anchor = 1; head = 1 + selected.length; }
-        else { const start = insert.indexOf('https://example.com'); anchor = start; head = start + 'https://example.com'.length; }
-      } else {
-        insert = '[text](https://example.com)';
-        if (selectLabel) { anchor = 1; head = 1 + 'text'.length; }
-        else { anchor = insert.indexOf('https://example.com'); head = anchor + 'https://example.com'.length; }
-      }
-    } else if (name === 'image') {
+    if (name === 'image') {
       if (selected && looksLikeDestination(selected)) {
         insert = `![image](${selected})`;
         anchor = 2; head = 2 + 'image'.length;
@@ -2399,6 +2477,13 @@ export function createRichEditor(parent, options) {
     if (current.eq(next)) return;
     view.dispatch(view.state.tr.setSelection(next));
   }
+  function inBlockquote(selection) {
+    return selection.$from.blockRange(selection.$to)?.parent.type === schema.nodes.blockquote;
+  }
+  function toggleBlockquote(state, dispatch, editor) {
+    const command = inBlockquote(state.selection) ? lift : wrapIn(schema.nodes.blockquote);
+    return command(state, dispatch, editor);
+  }
   function currentContext(state) {
     const $from = state.selection.$from;
     let heading = null;
@@ -2430,14 +2515,13 @@ export function createRichEditor(parent, options) {
         (everywhere ? marks : mixed).push(name);
       }
     }
-    let listKind = null, quote = false;
+    let listKind = null;
     for (let depth = $from.depth; depth > 0; depth--) {
       const type = $from.node(depth).type;
       if (!listKind && type === schema.nodes.bullet_list) listKind = 'bullet';
       if (!listKind && type === schema.nodes.ordered_list) listKind = 'numbered';
-      if (type === schema.nodes.blockquote) quote = true;
     }
-    return { table: isInTable(state), heading, code: $from.parent.type.spec.code === true, marks, mixed, list: listKind, quote };
+    return { table: isInTable(state), heading, code: $from.parent.type.spec.code === true, marks, mixed, list: listKind, quote: inBlockquote(selection) };
   }
   let activePopup = null;
   function closePopup(restore = false) {
@@ -2634,13 +2718,23 @@ export function createRichEditor(parent, options) {
       const next = select
         ? { anchor: select[0], head: select[1] }
         : { anchor: snippet.length, head: snippet.length };
-      // Attached insertions are block-level: insert the block prefix at the
-      // start of the line holding the selection instead of replacing the
-      // selected words. Slash insertions replace the typed "/" query in place.
       const selection = sourceSelection(view.state);
       const lineStart = model.source.lastIndexOf('\n', Math.min(selection.anchor, selection.head) - 1) + 1;
-      const insertFrom = attached ? lineStart : start;
-      const insertTo = attached ? lineStart : context.head;
+      let insertFrom = attached ? lineStart : start;
+      let insertTo = attached ? lineStart : context.head;
+      if (attached && item.standalone) {
+        // A fence, table, or other complete block needs its own lines. Use
+        // the containing top-level block so a multiline paragraph or list is
+        // kept together and the insertion cannot consume its existing text.
+        const segment = model.segments[view.state.selection.$from.index(0)];
+        if (!segment) { closePopup(); return; }
+        insertFrom = insertTo = segment.from;
+        const preceding = model.source.slice(Math.max(0, insertFrom - 2), insertFrom);
+        const leading = !insertFrom || preceding.endsWith('\n\n') ? '' : preceding.endsWith('\n') ? '\n' : '\n\n';
+        next.anchor += leading.length;
+        next.head += leading.length;
+        snippet = leading + snippet + (insertTo < model.source.length ? '\n\n' : '');
+      }
       closePopup();
       const outcome = replaceLogicalSelection(snippet, 'command',
         { from: insertFrom, to: insertTo, all: false, collapsed: insertTo === insertFrom }, next);
@@ -3048,7 +3142,7 @@ export function createRichEditor(parent, options) {
     if (!view.dom.classList.contains('folio-many-blocks')) return view.coordsAtPos(pos);
     const $pos = view.state.doc.resolve(pos);
     const block = $pos.depth ? view.nodeDOM($pos.before(1)) : view.nodeDOM(pos);
-    if (!(block instanceof HTMLElement) || !block.hasAttribute('data-folio-lines')
+    if (!(block instanceof HTMLElement) || !(block.hasAttribute('data-folio-lines') || block.classList.contains('folio-deferred-table'))
         || getComputedStyle(block).contentVisibility !== 'auto') return view.coordsAtPos(pos);
 
     const scroller = view.dom.closest('#reader-scroll');
@@ -3060,7 +3154,7 @@ export function createRichEditor(parent, options) {
     }
 
     // A skipped block has an intrinsic box, while the text rect may be zero
-    // or estimated. Activate this paragraph through the scroll that follows.
+    // or estimated. Activate this block through the scroll that follows.
     let saved = savedContentVisibility.get(block);
     if (!saved) {
       saved = { previous: block.style.contentVisibility, frame: 0 };
@@ -3312,6 +3406,21 @@ export function createRichEditor(parent, options) {
       // schema dropped fenced-code info strings, rewrote list spacing and
       // mangled TeX. HTML remains the fallback only when no text is offered.
       let text = data.getData('text/plain');
+      if (isInTable(editor.state) && (editor.state.selection instanceof CellSelection || !crossesTableCells(editor.state))) {
+        const values = clipboardTable(data, text);
+        if (values) {
+          event.preventDefault();
+          if (options.isLocked()) return true;
+          let overBudget = false;
+          const applied = pasteTableCells(editor.state, tr => {
+            if (!budget.allows(updateSource(tr.doc, model).source)) { overBudget = true; return; }
+            editor.dispatch(tr.setMeta('folio-action', true).scrollIntoView());
+          }, values);
+          if (overBudget) options.message?.(budget.message);
+          else if (!applied) options.message?.('Paste a smaller rectangular range into a Markdown table.');
+          return true;
+        }
+      }
       if (!text) return false;
       if (crossesTableCells(editor.state)) {
         event.preventDefault();
@@ -4818,6 +4927,30 @@ export function createRichEditor(parent, options) {
   // replaced (see revealSourceBlock).
   let sourceCardMargins = null;
   let sourcePress = null;
+  let pressedRenderedBlock = null;
+  function renderedBlockAt(element) {
+    const block = element?.closest?.('.extension-block,.math-block,.mermaid-host,.code-container');
+    if (!block || !view.dom.contains(block)) return null;
+    const fence = block.closest('.code-container');
+    if (!fence) return block;
+    return fence.classList.contains('mermaid-host') || fence.querySelector(':scope > .math-formula') ? fence : null;
+  }
+  function renderedBlockEditAction() {
+    if (suspended || options.isLocked() || model.sourceEdit) return null;
+    const focus = document.activeElement;
+    const selection = view.state.selection;
+    const target = renderedBlockAt(focus) || (view.dom === focus || focus === document.body
+      ? renderedBlockAt(pressedRenderedBlock) || (selection instanceof NodeSelection ? renderedBlockAt(view.nodeDOM(selection.from)) : null)
+      : null);
+    if (!target) return null;
+    const atRevision = revision;
+    return () => {
+      if (!view.isDestroyed && !suspended && revision === atRevision && view.dom.contains(target)) {
+        return revealSourceBlock(target);
+      }
+      return false;
+    };
+  }
   view.dom.addEventListener('mousedown', event => {
     // Rendered projections must not arm a secondary-button selection: its
     // later mouseup would steal focus from the context menu.
@@ -4826,6 +4959,7 @@ export function createRichEditor(parent, options) {
       return;
     }
     sourcePress = event.button === 0 ? { x:event.clientX, y:event.clientY } : null;
+    if (event.button === 0) pressedRenderedBlock = renderedBlockAt(event.target);
   }, true);
   const sourceGesture = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return;
@@ -4873,6 +5007,9 @@ export function createRichEditor(parent, options) {
     }
   }, true);
   view.dom.addEventListener('keydown', event => {
+    if (!event.ctrlKey && !event.metaKey && (NAVIGATION_KEYS.has(event.key) || event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete')) {
+      pressedRenderedBlock = null;
+    }
     const anchor = event.target.closest?.('a[href]');
     if (event.isComposing || view.composing || event.keyCode === 229) return;
     if (event.key === 'Enter' && anchor) {
@@ -4931,6 +5068,7 @@ export function createRichEditor(parent, options) {
     if (tableChromeFrame) cancelAnimationFrame(tableChromeFrame);
     hoverRaf = tableChromeFrame = 0;
     hoverPending = hoverAnchor = null;
+    pressedRenderedBlock = null;
     selectionGuarded = false;
     view.domObserver.stop();
     applyFolioRanges([]);
@@ -4967,6 +5105,7 @@ export function createRichEditor(parent, options) {
     headings: () => headingMetadata.read(model),
     context: () => currentContext(view.state),
     openBlockMenu(anchor, trigger, focusMenu = true) { openSlashMenu(trigger || view.dom, { attached: true, anchor, focusMenu }); },
+    renderedBlockEditAction,
     closePopups() { closePopup(); },
     finishComposition,
     captureSelection() {
@@ -5090,7 +5229,7 @@ export function createRichEditor(parent, options) {
         bold: toggleMark(schema.marks.strong), italic: toggleMark(schema.marks.em), code: toggleMark(schema.marks.code), strike: toggleMark(schema.marks.strike),
         paragraph: setBlockType(schema.nodes.paragraph),
         heading: setBlockType(schema.nodes.heading, { level: Math.min(6, Math.max(1, Number(arg?.level) || 2)) }),
-        bullet: wrapInList(schema.nodes.bullet_list), numbered: wrapInList(schema.nodes.ordered_list), quote: wrapIn(schema.nodes.blockquote),
+        bullet: wrapInList(schema.nodes.bullet_list), numbered: wrapInList(schema.nodes.ordered_list), quote: toggleBlockquote,
         task: taskListCommand,
         row: addRowAfter, column: addColumnAfter, 'delete-row': deleteRow, 'delete-column': deleteColumn, 'delete-table': deleteTable,
         'insert-row-above': addRowBefore, 'insert-row-below': addRowAfter,
@@ -5131,12 +5270,15 @@ export function createRichEditor(parent, options) {
           if (tableFrom >= 0) tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(tableFrom + 3, tr.doc.content.size)), 1));
         } catch {}
         view.dispatch(tr.scrollIntoView());
-      } else if (name === 'math' || name === 'link' || name === 'image') {
+      } else if (name === 'link') {
+        void editLink();
+        return true;
+      } else if (name === 'math' || name === 'image') {
         // Author real Markdown syntax at the exact source selection. This is
         // what makes the toolbar buttons usable rather than only exposing an
         // empty source range: the selected text becomes the label/TeX/src when
         // it fits, and a placeholder stays selected for direct typing.
-        if (!insertCommandSyntax(name, arg)) revealCurrentSelection();
+        if (!insertCommandSyntax(name)) revealCurrentSelection();
         view.focus();
         return true;
       } else {

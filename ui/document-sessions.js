@@ -83,24 +83,27 @@ class DocumentSessionRegistry {
   }
 
   scheduleAutoSave(doc, { delay = 1000, canSchedule, canRun, runSave }) {
-    if (!doc?.documentId) return;
-    this.cancelAutoSave(doc.documentId);
-    if (!this.isLive(doc) || !canSchedule(doc)) return;
+    if (!doc?.documentId || !this.isLive(doc)) return;
     const id = doc.documentId;
+    this.cancelAutoSave(id);
+    if (!canSchedule(doc)) return;
     const generation = this.generationOf(doc);
+    const defer = () => this.scheduleAutoSave(doc, { delay, canSchedule, canRun, runSave });
     const timer = this.timers.setTimeout(() => {
       if (this.autoSaveTimers.get(id) === timer) this.autoSaveTimers.delete(id);
       if (!this.isLive(doc, generation)) return;
       const status = canRun(doc);
-      if (status === 'defer') {
-        this.scheduleAutoSave(doc, { delay, canSchedule, canRun, runSave });
+      if (status === 'defer' || (status === true && this.pendingSaves.has(id))) {
+        defer();
         return;
       }
       if (status !== true) return;
       void this.enqueueSave(
         doc,
         () => {
-          if (!this.isLive(doc, generation) || canRun(doc) !== true) return false;
+          const status = canRun(doc);
+          if (status === 'defer') defer();
+          if (status !== true) return false;
           return runSave(doc);
         },
         { expectedGeneration: generation }

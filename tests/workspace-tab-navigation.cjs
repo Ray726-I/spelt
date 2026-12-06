@@ -171,6 +171,38 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.waitForFunction(() => $('find-result').textContent === '750 / 750');
     assert.equal(await page.evaluate(() => matches[findIndex].from), large.lastIndexOf('A short paragraph'));
   }
-  console.log('PASS: tab switching preserves scroll and tabs can be reordered');
+  await page.evaluate(async () => {
+    const base = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args = {}) => {
+      if (command === 'activate_document' && args.documentId === window.delayedTab) {
+        window.delayedTab = null;
+        await new Promise(resolve => { window.finishTabActivation = resolve; });
+      }
+      return base(command, args);
+    };
+    for (const name of ['first', 'second', 'third', 'fourth', 'fifth']) await requestOpen('/focus-' + name + '.md');
+    const focusTabs = [...documents.values()].filter(doc => doc.path?.startsWith('/focus-'));
+    await activateDocument(focusTabs[0]);
+    window.delayedTab = focusTabs[1].documentId;
+    document.getElementById('tab-' + focusTabs[0].documentId).focus();
+  });
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => typeof window.finishTabActivation === 'function');
+  await page.keyboard.press('ArrowRight');
+  await page.evaluate(() => window.finishTabActivation());
+  await page.waitForFunction(() => !busy);
+  assert.deepEqual(await page.evaluate(() => [current.path, document.activeElement?.getAttribute('aria-selected')]),
+    ['/focus-third.md', 'true'], 'two arrows move through two tabs even while the first activation is pending');
+  await page.keyboard.press('Tab');
+  assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /Close focus-third/);
+  await page.keyboard.press('Tab');
+  assert.ok(await page.evaluate(() => !document.activeElement.classList.contains('tab-close')),
+    'tabbing across the strip skips the inactive close buttons');
+  await page.getByRole('button', { name: 'Close focus-third.md', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !busy);
+  assert.deepEqual(await page.evaluate(() => [current.path, document.activeElement?.getAttribute('aria-selected')]),
+    ['/focus-fourth.md', 'true'], 'close focuses and shows the neighboring tab');
+  console.log('PASS: tab switching preserves scroll, focus and keyboard navigation');
  } finally { await s.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

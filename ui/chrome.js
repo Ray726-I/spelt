@@ -280,7 +280,7 @@ function syncDocumentMode() {
     if (typeof syncDocumentChrome === 'function') syncDocumentChrome();
   }
   $('editor-lock-note').textContent = 'Read-only · You can select, copy, follow links and inspect the source. Turn off read-only to make changes.';
-  $('replace-one').disabled = $('replace-all').disabled = !documentWritable() || documentMode === 'reading' || (!editor && !documentLimited);
+  syncFindReplaceControls();
   document.querySelectorAll('[data-app-action]').forEach(button => {
     const action = button.dataset.appAction;
     if (['save', 'save-as', 'close', 'copy-path', 'rename', 'reveal', 'duplicate', 'html', 'pdf', 'find', 'replace', 'heading', 'top', 'bottom', 'reading', 'focus', 'outline', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'].includes(action)) button.disabled = !current.active;
@@ -369,6 +369,7 @@ function toggleDocumentReadOnly() {
   syncModeMachine();
   if (!modeMachine.send('TOGGLE_LOCK', { source: 'user' })) return;
   syncDocumentMode();
+  scheduleAutomaticSave(current);
 }
 function resetDocumentPresentation(next) {
   clearDocumentViewportState();
@@ -699,7 +700,7 @@ function showHelp(shortcuts = false) {
     const nativeMacMenu = mac && $('app-menubar').hidden;
     const mod = mac ? 'Command' : 'Ctrl';
     let table;
-    for (const [label, key] of [['Open file', `${mod}+O`], ['Settings', `${mod}+,`], ['Open folder', `${mod}+Shift+O`], ['Quick open folder file', `${mod}+P`], ['New document', `${mod}+N / ${mod}+T`], ['Reopen closed tab', `${mod}+Shift+T`], ['Save / Save as', `${mod}+S / ${mod}+Shift+S`], ['Undo / Redo', `${mod}+Z / ${mod}+Shift+Z / ${mod}+Y`], ['Cut / Copy / Paste', `${mod}+X / ${mod}+C / ${mod}+V`], ['Select all', `${mod}+A`], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', `${mod}+Shift+F`], ['File explorer', `${mod}+B`], ['Bold / italic in Edit mode', `${mod}+B / ${mod}+I (in document)`], ['Read / Edit / Source', `${mod}+1 / ${mod}+2 / ${mod}+3`], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', `${mod}+\\`], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', `${mod}+Shift+P`], ['All documents (search open tabs)', `${mod}+Shift+A`], ['Fullscreen', 'F11'], ['Zoom in / out / reset', `${mod}++ / ${mod}+- / ${mod}+0`], ['Document text size', `${mod}+Shift++ / ${mod}+Shift+- / ${mod}+Shift+0`], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
+    for (const [label, key] of [['Open file', `${mod}+O`], ['Settings', `${mod}+,`], ['Open folder', `${mod}+Shift+O`], ['Quick open folder file', `${mod}+P`], ['New document', `${mod}+N / ${mod}+T`], ['Reopen closed tab', `${mod}+Shift+T`], ['Save / Save as', `${mod}+S / ${mod}+Shift+S`], ['Undo / Redo', `${mod}+Z / ${mod}+Shift+Z / ${mod}+Y`], ['Cut / Copy / Paste', `${mod}+X / ${mod}+C / ${mod}+V`], ['Select all', `${mod}+A`], ['Find / replace', mac ? 'Ctrl+F / Edit menu for replace' : 'Ctrl+F / Ctrl+H'], ['Search folder contents', `${mod}+Shift+F`], ['File explorer', `${mod}+B`], ['Bold / italic in Edit mode', `${mod}+B / ${mod}+I (in document)`], ['Insert or edit link in Edit mode', `${mod}+K`], ['Read / Edit / Source', `${mod}+1 / ${mod}+2 / ${mod}+3`], ['Next / previous tab', mac ? 'Control+Tab / Control+Shift+Tab' : 'Ctrl+Tab / Ctrl+Shift+Tab'], ['Toggle reading companion', `${mod}+\\`], ['Switch reading panes', 'F6'], ['Table navigation / next row', 'Tab / Shift+Tab / Enter'], ['Command window', `${mod}+Shift+P`], ['All documents (search open tabs)', `${mod}+Shift+A`], ['Fullscreen', 'F11'], ['Zoom in / out / reset', `${mod}++ / ${mod}+- / ${mod}+0`], ['Document text size', `${mod}+Shift++ / ${mod}+Shift+- / ${mod}+Shift+0`], ['Close file / Quit', mac ? (nativeMacMenu ? 'File menu / Command+Q' : 'File menu (Close file / Quit)') : 'Ctrl+W / Ctrl+Q']]) {
       const group = label === 'Open file' ? 'Files' : label === 'Undo / Redo' ? 'Editing' : label === 'File explorer' ? 'Navigation and view' : null;
       if(group){const heading=document.createElement('h3');heading.textContent=group;table=document.createElement('table');content.append(heading,table);}
       const row = table.insertRow(); row.insertCell().textContent = label; row.insertCell().textContent = key;
@@ -748,48 +749,84 @@ async function editClipboard(action) {
   editor?.focus();
   if (action === 'select-all') { editor?.selectAll(); return; }
   if (action === 'paste') {
-    const owner = current, text = await navigator.clipboard.readText();
-    if (owner !== current || !documentWritable() || documentMode !== 'edit') return;
-    const surface = $('preview').querySelector('.ProseMirror');
-    if (!surface || !text) return;
-    editor?.focus();
+    if (!editor || !documentWritable() || documentMode !== 'edit') return;
+    const owner = current, mounted = editor, buffer = documentBuffer(owner);
+    mounted.captureSelection();
+    const selection = mounted.getSelection(), clipboard = navigator.clipboard;
     const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', text);
+    let text;
+    if (mounted.context()?.table && typeof clipboard.read === 'function') {
+      try {
+        const [item] = await clipboard.read();
+        if (item) {
+          const read = async type => item.types.includes(type) ? (await item.getType(type)).text() : '';
+          text = await read('text/plain');
+          const tsv = await read('text/tab-separated-values');
+          const html = await read('text/html');
+          if (tsv) clipboardData.setData('text/tab-separated-values', tsv);
+          if (/<table[\s>]/i.test(html)) clipboardData.setData('text/html', html);
+        }
+      } catch {}
+    }
+    if (text === undefined) text = await clipboard.readText();
+    if (owner !== current || mounted !== editor || buffer !== documentBuffer(owner) || !documentWritable() || documentMode !== 'edit') return;
+    const live = mounted.getSelection();
+    if (live.anchor !== selection.anchor || live.head !== selection.head) return;
+    const surface = $('preview').querySelector('.ProseMirror');
+    if (!surface || !text && !clipboardData.types.length) return;
+    mounted.focus();
+    if (text) clipboardData.setData('text/plain', text);
     surface.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   } else document.execCommand(action);
 }
 function openReplace() { if (focusedPane === 'companion') return openCompanionFind(); if (!current.active) return; openFind(); findMachine.send('REPLACE'); $('replace-bar').hidden = false; syncDocumentChrome(); syncDocumentMode(); syncFindMachine(); }
+function findReplaceAllowed() {
+  return !$('replace-bar').hidden && documentWritable() && documentMode !== 'reading' && Boolean(editor || documentLimited);
+}
+function syncFindReplaceControls() {
+  const disabled = !findReplaceAllowed() || !activeFindMatch();
+  $('replace-one').disabled = $('replace-all').disabled = disabled;
+}
 function replaceMatches(all) {
-  clearTimeout(findRefreshTimer);
-  if (!documentWritable() || documentMode === 'reading' || (!editor && !documentLimited)) return;
-  const query = $('find-input').value, replacement = $('replace-input').value;
+  if (!findReplaceAllowed() || findQueryTimer) return;
+  const request = findRequest(), { owner, query, regex } = request;
+  const replacement = $('replace-input').value;
   if (!query) return;
+  clearTimeout(findRefreshTimer);
+  const stillReplacing = version => version === findVersion && findRequestIsCurrent(request) && findReplaceAllowed();
   let next;
-  if (all && $('find-regex').getAttribute('aria-pressed') === 'true') {
-    let pattern; try { pattern = documentSearchPattern(query); } catch { updateFind(); return; }
+  if (all && regex) {
+    let pattern; try { pattern = documentSearchPattern(request); } catch { updateFind(); return; }
     cancelFindSearch();
-    const owner = current, source = current.content, version = findVersion;
+    const source = owner.content, version = findVersion;
+    clearHighlights();
     $('find-result').textContent = 'Replacing…';
+    syncFindMachine();
     return regexSearch.run({ source, pattern: pattern.source, flags: pattern.flags, replacement }).then(result => {
-      if (!result || current !== owner || current.content !== source || findVersion !== version || !documentWritable()) return;
-      if (result.error) { $('find-result').textContent = result.error; return; }
+      if (!result || version !== findVersion || !findRequestIsCurrent(request)) return;
+      if (!findReplaceAllowed()) return updateFind(findIndex, { reveal: false });
+      if (result.error) { $('find-result').textContent = result.error; syncFindMachine(); return; }
       replaceFindContent(result.content); syncDocumentMode(); updateFind();
     });
   }
-  if (findPending) {
-    const owner = current, source = current.content;
-    return findPending.then(found => { if (found && current === owner && current.content === source) replaceMatches(all); });
+  if (findRequestIsCurrent(findPending?.request)) {
+    const version = findVersion;
+    return findPending.promise.then(found => {
+      if (found && stillReplacing(version) && $('replace-input').value === replacement) replaceMatches(all);
+    });
   }
-  if (all) { try { next = current.content.replace(documentSearchPattern(query), () => replacement); } catch { updateFind(); return; } }
+  if (all) { try { next = owner.content.replace(documentSearchPattern(request), () => replacement); } catch { updateFind(); return; } }
   else {
-    if (findSource !== current.content) {
+    if (!findRequestIsCurrent(findResultsFor)) {
       const refreshed = updateFind();
       if (refreshed instanceof Promise) {
-        const version = findVersion, owner = current, source = current.content;
-        return refreshed.then(() => { if (findVersion === version && current === owner && current.content === source && findSource === source) replaceMatches(false); });
+        const version = findVersion;
+        return refreshed.then(() => {
+          if (stillReplacing(version) && activeFindMatch() && $('replace-input').value === replacement) replaceMatches(false);
+        });
       }
     }
-    const match = matches[Math.max(0, findIndex)]; if (!match) return;
+    const match = activeFindMatch(); if (!match) return;
     if (documentMode === 'source' && (!editor || virtualSource)) {
       replaceSourceText(match.from, match.to, replacement); syncDocumentMode(); updateFind(); return;
     }
@@ -808,14 +845,13 @@ function jumpToSource(offset, end = offset) {
 // Standalone exports render math and diagrams with the same local assets as
 // the preview, but never by scraping preview DOM. Native returns the exact job
 // list; each asset is validated again before it is written into the file.
-async function exportDocumentHtml() {
-  const content = current.content;
+async function exportDocumentHtml(documentId, content) {
   // Freeze both representations before any await. The native document and
   // Mermaid requests can take time; a theme switch in between must not mix
   // palettes inside one exported file.
   const theme = exportThemeSnapshot();
   const mermaidTheme = { variables: mermaidThemeVariables(), css: mermaidThemeCSS() };
-  const plan = await invoke('prepare_html_export', { documentId: current.documentId, content });
+  const plan = await invoke('prepare_html_export', { documentId, content });
   const jobs = Array.isArray(plan?.jobs) ? plan.jobs : [];
   const limit = Number.isInteger(plan?.maxAssets) ? Math.max(0, plan.maxAssets) : jobs.length;
   const assets = [];
@@ -849,7 +885,7 @@ async function exportDocumentHtml() {
     }
   }
   const path = await invoke('export_html', {
-    documentId: current.documentId,
+    documentId,
     content,
     assets,
     theme
@@ -878,9 +914,14 @@ function runAppAction(action) {
     'copy-path': () => navigator.clipboard.writeText(current.path).then(() => status('Document path copied')),
     reveal: () => invoke('reveal_document', { documentId: current.documentId }), rename: renameDocument,
     duplicate: () => { const entry = workspaceEntry(current.path); if (entry) return enqueue(() => performTreeOperation('duplicate', entry)); return enqueue(async () => { const path = await invoke('duplicate_document', { documentId: current.documentId, content: current.content }); if (path) status(`Duplicated to ${path}`); }); },
-    html: () => enqueue(exportDocumentHtml),
+    html: () => {
+      const owner = focusedDocument();
+      if (!owner.active || !owner.documentId) return;
+      const { documentId, content } = owner;
+      return enqueue(() => exportDocumentHtml(documentId, content));
+    },
     'source-snapshot': () => openSourceSnapshot(),
-    pdf: () => { status('Choose a PDF destination in the print dialog'); return printDocument(); }
+    pdf: printDocument
   };
   try { Promise.resolve(actions[action]?.()).catch(toast); } catch (error) { toast(error); }
 }

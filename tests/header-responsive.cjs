@@ -44,6 +44,18 @@ const { openEditor } = require('./editor-browser.cjs');
     const menuBox = await page.locator('#document-more-menu').boundingBox();
     assert.ok(menuBox.y + menuBox.height <= 440, 'the document actions menu stays inside the minimum window height');
     await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 300, height: 220 });
+    await page.keyboard.press('Control+h');
+    await page.locator('#find-input').fill('Text');
+    const findControls = await page.locator('#find-bar > :visible, #replace-bar > :visible').evaluateAll(controls =>
+      controls.map(control => {
+        const { left, right, width } = control.getBoundingClientRect();
+        return { id: control.id, left, right, width };
+      }));
+    assert.ok(findControls.some(control => control.id === 'find-close'), 'Find is open at a 200% zoom-equivalent width');
+    assert.ok(findControls.every(control => control.left >= 0 && control.right <= 300), JSON.stringify(findControls));
+    assert.ok(findControls.find(control => control.id === 'find-input').width >= 80, 'the search input remains usable');
+    await page.locator('#find-close').click();
     await page.setViewportSize({ width: 1180, height: 800 });
 
     await page.evaluate(() => goHome());

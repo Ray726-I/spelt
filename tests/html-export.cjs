@@ -19,7 +19,7 @@ const fixture = process.env.FOLIO_EXPORT_FIXTURE
   || path.join(root, 'target', 'debug', 'examples', process.platform === 'win32' ? 'export-fixture.exe' : 'export-fixture');
 if (!fs.existsSync(fixture)) throw new Error(`Build the export fixture first: cargo build --example export-fixture (${fixture})`);
 
-const source = `# Export\n\nInline $\\sqrt{x}$ and display $$y^2$$.\n\n\`\`\`math\nz^2\n\`\`\`\n\nInline $w^2$ too.\n\nInline $\\text{a url(x) b}$.\n\n![local](pixel.png)\n\n<img src="pixel.png" alt="raw">\n\n![remote](https://example.com/remote.png)\n\n\`\`\`mermaid\ngraph TD;\nA-->B;\n\`\`\`\n\n\`\`\`mermaid\nnot a diagram\n\`\`\`\n\n\`\`\`mermaid\ngraph TD;\nC-->D;\n\`\`\`\n`;
+const source = `# Export\n\nInline $\\sqrt{x}$ and display $$y^2$$.\n\n\`\`\`math\nz^2\n\`\`\`\n\nInline $w^2$ too.\n\nInline $\\text{a url(x) b}$.\n\n![local](pixel.png)\n\n<img src="pixel.png" alt="raw">\n\n![remote](https://example.com/remote.png)\n\n\`\`\`mermaid\ngraph TD;\nA-->B;\n\`\`\`\n\n\`\`\`mermaid\nnot a diagram\n\`\`\`\n\n\`\`\`mermaid\ngraph TD;\nC-->D;\n\`\`\`\n\n> Outer quote\n>\n> > Nested quote\n`;
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ5WQAAAABJRU5ErkJggg==',
@@ -51,7 +51,7 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
           invoke: async (command, args = {}) => {
             const state = window.__export;
             if (command === 'bootstrap') return { paths: [], platform: 'linux', theme: null };
-            if (command === 'open_document') return { path: '/tmp/export.md', name: 'export.md', content: source, lineEnding: 'LF' };
+            if (command === 'open_document') return { documentId: 'export-doc', path: '/tmp/export.md', name: 'export.md', content: source, lineEnding: 'LF' };
             if (command === 'render_markdown') return { html: '<p>preview</p>' };
             if (command === 'preview_check') return { limited: null };
             if (command === 'document_changed') return false;
@@ -223,6 +223,15 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
     assert.equal(rendered.marker, false, 'no render markers leak into the file');
     assert.equal(rendered.hostile, false, 'no hostile markup or URL survives');
     assert.deepEqual(offlineRequests, [], 'viewing the export makes no network requests');
+    const quotes = await offline.evaluate(() => {
+      const outer = getComputedStyle(document.querySelector('.markdown > blockquote'));
+      const nested = getComputedStyle(document.querySelector('blockquote blockquote'));
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = 'color-mix(in srgb,var(--accent) 10%,transparent)';
+      document.body.append(probe);
+      return [outer.backgroundColor, getComputedStyle(probe).backgroundColor, outer.borderStartStartRadius, nested.backgroundColor];
+    });
+    assert.deepEqual(quotes, [quotes[1], quotes[1], '0px', 'rgba(0, 0, 0, 0)'], 'Quiet Tint follows the exported accent and nests without another wash');
 
     // Real bundled-KaTeX corpus roundtrip. This catches presentation
     // attributes/styles that the native sanitizer must support without

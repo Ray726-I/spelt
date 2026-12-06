@@ -2,10 +2,12 @@
 // A reading companion owns DOM and render jobs, never an editor or document history.
 let companionDocument = null, companionFollows = false, focusedPane = 'main', companionTimer = 0, companionGeneration = 0;
 let paneComposing = false, workspaceWindowLabel = 'main', companionAbort = null, companionMaxTimer = 0;
+let companionRenderTask = null, companionProjectedGeneration = -1;
 let companionSyncFrame = 0, companionSyncPositions = [], companionSyncLineStarts = [], companionSyncContent = null;
 let sourceLineHeight = 24, sourceLineHeightSize = null;
 function focusedDocument() { return focusedPane === 'companion' && companionDocument ? companionDocument : current; }
 function focusPane(pane) {
+  if (focusedPane !== pane) cancelPrintPreparation();
   focusedPane = pane; $('document-view').dataset.focusedPane = pane;
   companionMachine.update({ focused: pane === 'companion' }, 'focus');
   $('reading-companion').setAttribute('aria-label', `Reading companion${pane === 'companion' ? ', focused' : ''}`);
@@ -64,6 +66,7 @@ function refreshCompanionOutline() {
 }
 function showReadingCompanion(doc = current, follows = doc === current) {
   if (!doc.active) return;
+  if (focusedPane === 'companion' && companionDocument !== doc) cancelPrintPreparation();
   if (typeof closeEditorPopups === 'function') closeEditorPopups();
   if ($('document-view').hidden && typeof showDocument === 'function') showDocument();
   companionDocument = doc; companionFollows = follows;
@@ -93,9 +96,19 @@ function scheduleCompanionRender(delay = 180) {
   syncCompanionMachine();
   updateCompanionSyncControl();
   ++companionGeneration;
-  const run = () => { clearTimeout(companionTimer); clearTimeout(companionMaxTimer); companionTimer = companionMaxTimer = 0; renderReadingCompanion().catch(toast); };
+  const run = () => startCompanionRender().catch(toast);
   clearTimeout(companionTimer); companionTimer = setTimeout(run, delay);
   if (!companionMaxTimer) companionMaxTimer = setTimeout(run, 1000);
+}
+function startCompanionRender() {
+  clearTimeout(companionTimer); clearTimeout(companionMaxTimer); companionTimer = companionMaxTimer = 0;
+  const ready = renderReadingCompanion();
+  companionRenderTask = { generation: companionGeneration, ready };
+  ready.catch(() => { if (companionRenderTask?.ready === ready) companionRenderTask = null; });
+  return ready;
+}
+function prepareCompanionPrint() {
+  return companionRenderTask?.generation === companionGeneration ? companionRenderTask.ready : startCompanionRender();
 }
 function prefixCompanionIds(root) {
   const ids = [...root.querySelectorAll('[id]')].map(element => element.id);
@@ -137,6 +150,7 @@ async function renderReadingCompanion() {
     reusableDiagrams.get(source).push(host);
   }
   root.innerHTML = typeof result === 'string' ? result : result.html || '';
+  companionProjectedGeneration = generation;
   if (!result?.namespacedIds) prefixCompanionIds(root);
   companionSyncPositions = [...root.querySelectorAll('p[data-sourcepos],h1[data-sourcepos],h2[data-sourcepos],h3[data-sourcepos],h4[data-sourcepos],h5[data-sourcepos],h6[data-sourcepos],pre[data-sourcepos],li[data-sourcepos],table[data-sourcepos]')].map(node => ({ node, line: parseInt(node.dataset.sourcepos, 10) })).filter(entry => Number.isFinite(entry.line)).sort((a,b) => a.line - b.line);
   $('companion-name').textContent = doc.name;
@@ -155,7 +169,18 @@ async function renderReadingCompanion() {
   scroll.scrollTop = replacement
     ? top + newRootOffset - oldRootOffset + offsetInContent(replacement, root.getBoundingClientRect().top) - oldOffset
     : top;
-  if (root.querySelector('[data-math-style]')) { await loadKatex(); if (!valid()) return; for (const node of root.querySelectorAll('[data-math-style]')) window.katex.render(node.textContent,node,{displayMode:node.dataset.mathStyle==='display',throwOnError:false}); }
+  if (root.querySelector('[data-math-style]')) {
+    let katex;
+    try { katex = await loadKatex(); } catch {}
+    if (!valid()) return;
+    for (const node of root.querySelectorAll('[data-math-style]')) {
+      const source = node.textContent;
+      try {
+        if (!katex) { node.classList.add('math-error'); continue; }
+        katex.render(source, node, { displayMode: node.dataset.mathStyle === 'display', throwOnError: true });
+      } catch { node.textContent = source; node.classList.add('math-error'); }
+    }
+  }
   for (const code of root.querySelectorAll('pre > code[class~="language-mermaid" i]')) {
     if (!valid()) return; const source = code.textContent;
     // Each occurrence owns a host, including duplicate sources. Insert reused
@@ -178,24 +203,20 @@ async function renderReadingCompanion() {
 function scheduleAutomaticSave(doc) {
   if (!doc?.documentId) return;
   const isReadOnly = target => target === current ? documentReadOnly : target.view?.readOnly;
+  // Failed writes back off from 2s to 16s; the next successful write or a
+  // new destination resets the delay. Conflicts never enter the retry loop.
+  const attempts = doc.autoSaveFailure?.attempts || 0;
+  const eligible = target => Boolean(
+    preferences.get('autoSaveFiles', false) && target.path && documentIsDirty(target) &&
+    target.writable !== false && !isReadOnly(target) && !target.autoSavePaused &&
+    !quitCloseState && !windowCloseOwned
+  );
   documentSessions.scheduleAutoSave(doc, {
-    delay: 1000,
-    canSchedule: target => Boolean(
-      preferences.get('autoSaveFiles', false) &&
-      target.path &&
-      documentIsDirty(target) &&
-      !target.autoSavePaused
-    ),
+    delay: 1000 * 2 ** Math.min(attempts, 4),
+    canSchedule: eligible,
     canRun: target => {
-      if (paneComposing || transitionLocked) return 'defer';
-      if (
-        !target.path ||
-        target.writable === false ||
-        isReadOnly(target) ||
-        target.autoSavePaused ||
-        !preferences.get('autoSaveFiles', false)
-      ) return false;
-      return true;
+      if (!eligible(target)) return false;
+      return paneComposing || transitionLocked || busy ? 'defer' : true;
     },
     runSave: target => save(false, false, target, true)
   });

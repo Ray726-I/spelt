@@ -458,6 +458,7 @@ html[data-code-nowrap] .document-source { white-space:pre; overflow-x:auto; }
 .source-dialog textarea { display:block; width:100%; box-sizing:border-box; min-height:160px; max-height:65vh; margin:12px 0; padding:14px; border:1px solid var(--line); border-radius:7px; color:var(--fg); background:var(--bg); font:13px/1.6 var(--font-mono); resize:vertical; }
 #editor-action-dialog { width:min(560px, calc(100vw - 32px)); }
 #editor-action-dialog #editor-action-value { min-height:84px; max-height:40vh; }
+#editor-action-url { width:100%; box-sizing:border-box; padding:9px 12px; border:1px solid var(--line); border-radius:7px; color:var(--fg); background:var(--bg); font:inherit; }
 #source-snapshot-copy { display:block; margin-left:auto; }
 #editor-action-form > .source-dialog-head { justify-content:flex-end; margin-top:14px; }
 #source-snapshot-text { height:55vh; }
@@ -1115,19 +1116,6 @@ kbd {
   color:var(--green)
 }
 
-.markdown blockquote {
-  margin:1.4em 0;
-  border-left:3px solid color-mix(in srgb,var(--fg) 22%,transparent);
-  padding:2px 0 2px 18px;
-  color:color-mix(in srgb,var(--read-body,var(--fg)) 80%,transparent);
-  background:transparent;
-  border-radius:0
-}
-
-.markdown blockquote>:last-child {
-  margin-bottom:0
-}
-
 .markdown .markdown-alert {
   padding:15px 18px;
   color:var(--fg)
@@ -1290,6 +1278,7 @@ kbd {
 .find-bar {
   display:flex;
   align-items:center;
+  flex-wrap:wrap;
   gap:8px;
   padding:8px 15px;
   border-bottom:1px solid var(--line);
@@ -1297,15 +1286,17 @@ kbd {
 }
 
 .find-bar input {
-  flex:1;
+  flex:1 1 80px;
   padding:7px 10px;
   background:var(--panel);
   border:1px solid var(--line);
   border-radius:6px;
-  min-width:0
+  min-width:min(100%,80px)
 }
 
 #find-result {
+  flex:none;
+  max-width:100%;
   font-size:11px;
   color:var(--muted)
 }
@@ -4601,12 +4592,16 @@ html[data-reading-font="mono"] { --font-reading:var(--font-mono); }
 .markdown { line-height:var(--document-line-height,1.7); }
 html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-reading-width,var(--reading-width)); }
 .markdown p,.markdown ul,.markdown ol { margin-bottom:var(--document-paragraph-spacing,1.15em); }
-/* Use estimated rows only for bounded prose; reuse the measured height after first layout. */
+/* Reuse measured heights after the first layout of bounded prose and tables. */
 @media screen and (min-width: 840px) {
   @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
     .ProseMirror.folio-many-blocks > p[data-folio-lines] {
       content-visibility: auto;
       contain-intrinsic-block-size: auto var(--estimated-prose-height, 1lh);
+    }
+    .ProseMirror.folio-many-blocks > .folio-deferred-table {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto calc(var(--estimated-table-rows) * (.88lh + 21px));
     }
     .folio-many-blocks > [data-folio-lines="2"] { --estimated-prose-height: 2lh; }
     .folio-many-blocks > [data-folio-lines="3"] { --estimated-prose-height: 3lh; }
@@ -4644,12 +4639,25 @@ body.focus-mode .app-menubar { display:none; }
   #view-menu { max-width:calc(100vw - 20px); }
   .app-menu-group:nth-last-child(-n+3)>.menu { left:auto; right:0; min-width:230px; }
 }
+#print-source-fallback { display:none; }
 @media print {
   body { display:block; height:auto; overflow:visible; background:white; color:black; }
-  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#toast,dialog,.folio-table-tools,.math-edit { display:none!important; }
-  #workspace,#document-view,.document-body,#reader-scroll { display:block!important; height:auto; overflow:visible; }
+  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#autosave-warning,#toast,dialog,.folio-table-tools,.math-edit,#document-tabs,#pane-divider,.companion-head,#companion-find { display:none!important; }
+  #workspace,#document-view,.document-body,.pane-layout,#reader-scroll { display:block!important; height:auto; overflow:visible; }
+  body:not([data-print-pane="companion"]) #reading-companion,
+  body:is([data-print-pane="companion"],[data-print-pane="source"]) #reader-scroll { display:none!important; }
+  body[data-print-pane="companion"] :is(#reading-companion,#companion-scroll) { display:block!important; height:auto; overflow:visible; }
+  body[data-print-pane="source"] #print-source-fallback { display:block; }
   #virtual-source,#document-source,#source-find-overlay { display:none!important; }
-  #preview { display:block!important; max-width:none; color:black; padding:0; }
+  :is(#preview,#companion-preview) { display:block!important; max-width:none; color:black; padding:0!important; }
+  .markdown .code-container.mermaid-host > .code-fence-info,
+  .markdown .code-container[data-diagram-state="rendering"] > :not(pre),
+  .markdown .code-container > .math-formula.math-error { display:none!important; }
+  .markdown .code-container[data-diagram-state]:not([data-diagram-state="rendered"]) > pre,
+  .markdown .code-container:has(> .math-formula.math-error) > pre { display:block!important; }
+  .document-over-limit,
+  .markdown .code-container[data-diagram-state]:not([data-diagram-state="rendered"]) > pre code,
+  .markdown .code-container:has(> .math-formula.math-error) > pre code { color:black; }
   .markdown { --read-body:black; --read-strong:black; }
   .markdown h1,.markdown h2,.markdown h3 { break-after:avoid; }
   .markdown pre,.markdown tr,.markdown img { break-inside:avoid; }
@@ -4775,8 +4783,9 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 .workspace-review label { display:flex; gap:12px; align-items:center; justify-content:space-between; }
 .workspace-review span { white-space:pre-line; overflow-wrap:anywhere; flex:1; font-size:13px; }
 .workspace-actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
-#recovery-warning { padding:8px 18px; color:var(--fg); background:var(--hover); border-bottom:1px solid var(--line); font-size:12px; }
-#recovery-warning:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.workspace-warning { padding:8px 18px; color:var(--fg); background:var(--hover); border-bottom:1px solid var(--line); font-size:12px; }
+.workspace-warning:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+#autosave-warning { flex-shrink:0; max-height:24vh; overflow:auto; overflow-wrap:anywhere; }
 .confirm-dialog.has-conflict-comparison { width:min(52rem, calc(100vw - 32px)); max-width:none; }
 .conflict-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:16px 0; }
 .conflict-comparison label { display:grid; gap:6px; min-width:0; }
@@ -5047,7 +5056,7 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   to { opacity:1; }
 }
 :where(.folio-link-popover, .selection-format, .tree-name-form, #find-bar, #replace-bar, #companion-find,
-       #disk-banner, #recovery-warning, #toast, #reading-companion):not([hidden]),
+       #disk-banner, #recovery-warning, #autosave-warning, #toast, #reading-companion):not([hidden]),
 :where(dialog[open]:not(#command-dialog)) {
   animation:folio-surface-in var(--dur-fast) var(--ease-out);
 }

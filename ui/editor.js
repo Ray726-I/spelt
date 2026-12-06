@@ -21,6 +21,7 @@ function setTransitionLocked(next) {
   if (transitionLocked === Boolean(next)) return;
   if (next && !transitionLocked) finishEditorComposition();
   transitionLocked = Boolean(next);
+  if (transitionLocked) cancelPrintPreparation();
   editor?.setTransitionLocked(transitionLocked);
   if (typeof current !== 'undefined') syncDocumentMode();
 }
@@ -232,13 +233,17 @@ function applyEditorOutline(headings, sourceMode) {
 // A single in-place value editor backed by the existing action dialog. Used
 // for link and image destinations so they no longer require switching the
 // document to a Markdown presentation.
-function editValue({ title, value, placeholder = '' }) {
+function editValue({ title, value, placeholder = '', validateUrl }) {
   const dialog = $('editor-action-dialog'), form = $('editor-action-form');
-  const input = $('editor-action-value'), openButton = $('editor-action-open');
-  if (dialog.open) { input.focus(); input.select(); return Promise.resolve(null); }
+  const textarea = $('editor-action-value'), url = $('editor-action-url'), openButton = $('editor-action-open');
+  if (dialog.open) { (url.hidden ? textarea : url).focus(); return Promise.resolve(null); }
+  const input = validateUrl ? url : textarea;
+  textarea.disabled = textarea.hidden = input !== textarea;
+  url.disabled = url.hidden = input !== url;
   $('editor-action-title').textContent = title || 'Edit';
   input.value = value || '';
   input.placeholder = placeholder;
+  input.setCustomValidity('');
   openButton.hidden = true;
   return new Promise(resolve => {
     let settled = false;
@@ -246,14 +251,26 @@ function editValue({ title, value, placeholder = '' }) {
       if (settled) return; settled = true;
       form.removeEventListener('submit', onSubmit); dialog.removeEventListener('cancel', onCancel);
       dialog.removeEventListener('close', onClose); $('editor-action-cancel').removeEventListener('click', onCancelClick);
+      input.removeEventListener('input', onInput);
       if (dialog.open) dialog.close();
       resolve(result);
     };
-    const onSubmit = event => { event.preventDefault(); finish(input.value); };
+    const onInput = () => input.setCustomValidity('');
+    const onSubmit = event => {
+      event.preventDefault();
+      const result = validateUrl ? input.value.trim() : input.value;
+      if (validateUrl && !validateUrl(result)) {
+        input.setCustomValidity('Enter a valid link URL or document path.');
+        input.reportValidity();
+        return;
+      }
+      finish(result);
+    };
     const onCancel = event => { event.preventDefault(); finish(null); };
     const onCancelClick = () => finish(null);
-    const onClose = () => finish(null);
+    const onClose = () => { if (!dialog.open) finish(null); };
     form.addEventListener('submit', onSubmit); dialog.addEventListener('cancel', onCancel);
+    input.addEventListener('input', onInput);
     $('editor-action-cancel').addEventListener('click', onCancelClick); dialog.addEventListener('close', onClose);
     dialog.showModal();
     input.focus(); input.select();
@@ -289,29 +306,107 @@ function showSourceFallback(reason, failed = false) {
   status('');
   return outlined;
 }
+function syncPrintSource() {
+  const printed = $('preview').querySelector('pre.document-over-limit');
+  if (printed) printed.textContent = current.content;
+}
 window.addEventListener('beforeprint', () => {
+  if (document.body.dataset.printPane) return;
   // Source can start without a formatted view. Print CSS displays the
   // formatted projection, so prepare it from the current buffer on demand.
   if (editorDocument === current) void editor?.preparePrint();
-  const printed = $('preview').querySelector('pre.document-over-limit');
-  if (printed) printed.textContent = current.content;
+  syncPrintSource();
 });
+function clearPrintProjection() {
+  delete document.body.dataset.printPane;
+  $('print-source-fallback')?.remove();
+  if ($('app-status').textContent === 'Choose a PDF destination in the print dialog') status('');
+}
+window.addEventListener('afterprint', clearPrintProjection);
+
+const PRINT_PREPARATION_TIMEOUT = 8000;
+let printPreparation = null;
+function cancelPrintPreparation() { printPreparation?.abort(); }
+window.addEventListener('pagehide', cancelPrintPreparation);
+
 async function printDocument() {
-  const owner = current;
+  if (printPreparation || document.body.dataset.printPane || transitionLocked || quitCloseState || windowCloseOwned) return;
+  const pane = focusedPane, owner = focusedDocument();
+  if (!owner.active) return;
+  if (pane === 'main') finishEditorComposition();
+  const { name, revision, path } = owner;
+  const buffer = documentBuffer(owner);
+  const theme = diagramThemeRevision, media = editorMediaRevision;
+  const controller = new AbortController(), { signal } = controller;
+  printPreparation = controller;
+  const valid = () => !signal.aborted && !quitCloseState && !windowCloseOwned &&
+    focusedPane === pane && (pane === 'companion' ? companionDocument : current) === owner &&
+    owner.revision === revision && owner.path === path && documentBuffer(owner) === buffer &&
+    diagramThemeRevision === theme && editorMediaRevision === media;
+  const projection = $(pane === 'companion' ? 'companion-preview' : 'preview');
+  const hasProjection = () => pane === 'companion'
+    ? companionProjectedGeneration === companionGeneration && !projection.querySelector('[data-preview-limit]')
+    : editorDocument === owner;
+  const preparing = `Preparing PDF for ${name}…`;
   let timeout;
+  status(preparing);
   try {
-    if (editorDocument === owner && editor) {
-      // Allow a newly built source projection to register its raw widgets.
-      editor.syncRich();
-      await Promise.resolve();
-      const ready = Promise.resolve(editor.preparePrint()).then(() => {
-        if (current !== owner) return;
-        return Promise.allSettled([...$('preview').querySelectorAll('img')].map(image => image.decode?.()));
-      });
-      await Promise.race([ready, new Promise(resolve => { timeout = setTimeout(resolve, 8000); })]);
+    const prepare = async () => {
+      let widgets;
+      if (pane === 'companion') await prepareCompanionPrint();
+      else {
+        syncPrintSource();
+        if (editorDocument === owner && editor) {
+          const activeEditor = editor;
+          activeEditor.syncRich();
+          // A Source projection registers raw widgets in a microtask.
+          await Promise.resolve();
+          if (!valid() || editor !== activeEditor) return false;
+          widgets = await activeEditor.preparePrint();
+        }
+      }
+      if (!valid() || !hasProjection()) return false;
+      const images = await Promise.allSettled([...projection.querySelectorAll('img[src]')].map(image => image.decode?.()));
+      return ![...(widgets || []), ...images].some(result => result.status === 'rejected') &&
+        !projection.querySelector('.mermaid-error, .math-error, .katex-error, .image-widget:not(:has(img, button))');
+    };
+    const bounded = new Promise(resolve => {
+      timeout = setTimeout(() => resolve(false), PRINT_PREPARATION_TIMEOUT);
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    });
+    const ready = await Promise.race([prepare().catch(() => false), bounded]);
+    clearTimeout(timeout);
+    if (!valid()) return;
+    if (!ready) {
+      let dismiss;
+      const result = await ask('PDF preparation incomplete',
+        `Some content in “${name}” is still loading or could not be rendered. Print with available content and source fallbacks?`, [
+          { label: 'Cancel', value: 'cancel' },
+          { label: 'Print with fallbacks', value: 'print' }
+        ], cancel => {
+          if (dismiss) signal.removeEventListener('abort', dismiss);
+          dismiss = cancel;
+          if (cancel && !valid()) queueMicrotask(() => dismiss?.());
+          else if (cancel) signal.addEventListener('abort', cancel, { once: true });
+        });
+      if (result !== 'print' || !valid()) return;
     }
-  } finally { clearTimeout(timeout); }
-  if (current === owner) window.print();
+    if (!hasProjection()) {
+      const source = document.createElement('pre');
+      source.id = 'print-source-fallback';
+      source.className = 'document-over-limit';
+      source.textContent = buffer.toString();
+      $('document-view').querySelector('.document-body').append(source);
+      document.body.dataset.printPane = 'source';
+    } else document.body.dataset.printPane = pane;
+    status('Choose a PDF destination in the print dialog');
+    try { window.print(); }
+    catch (error) { clearPrintProjection(); throw error; }
+  } finally {
+    clearTimeout(timeout);
+    printPreparation = null;
+    if ($('app-status').textContent === preparing) status('');
+  }
 }
 $('retry-preview').onclick = () => enqueue(async () => {
   const owner = current;

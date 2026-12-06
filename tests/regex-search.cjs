@@ -80,6 +80,33 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(largeFind.literalCount, '1 / 2', 'literal punctuation remains escaped in the worker');
     assert.equal(largeFind.nextCount, '1 / 1');
     assert.ok(largeFind.reused, 'completed searches share a worker');
+    const debounced = await page.evaluate(() => {
+      editor.replaceContent('ALPHA then BETA\n' + 'z '.repeat(34000));
+      editor.selectRange(0);
+      setDocumentMode('source');
+      $('find-input').value = 'ALPHA';
+      updateFind();
+      $('replace-input').value = 'changed';
+      $('find-input').value = 'BETA';
+      $('find-input').dispatchEvent(new Event('input', { bubbles: true }));
+      $('replace-one').click();
+      replaceMatches(false);
+      return { text: current.content.slice(0, 16), disabled: $('replace-one').disabled, count: findMachine.context.matches };
+    });
+    assert.deepEqual(debounced, { text: 'ALPHA then BETA\n', disabled: true, count: 0 },
+      'the previous offsets and controls are invalid while the new query is debounced');
+    await page.locator('#find-input').press('Enter');
+    await page.waitForFunction(() => $('find-result').textContent === '1 / 1');
+    await page.locator('#replace-one').click();
+    assert.match(await page.evaluate(() => current.content.slice(0, 19)), /^ALPHA then changed\n/);
+    const changedCase = await page.evaluate(() => {
+      $('find-input').value = 'alpha';
+      updateFind();
+      $('find-case').setAttribute('aria-pressed', 'true');
+      replaceMatches(false);
+      return current.content.slice(0, 5);
+    });
+    assert.equal(changedCase, 'ALPHA', 'Replace never uses offsets from a previous search option');
     assert.deepEqual(s.errors, []);
     console.log('PASS: bounded regex search/replace, cancellation, normal matching and Unicode empty matches');
   } finally { await s.close(); }

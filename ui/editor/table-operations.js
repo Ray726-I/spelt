@@ -152,6 +152,41 @@ function replaceTable(state, dispatch, context, rows, selection) {
   return true;
 }
 
+export function pasteTableCells(state, dispatch, values) {
+  const context = tableContext(state);
+  const columns = values[0]?.length;
+  if (!context || !context.headerRows || !columns || values.some(row => row.length !== columns)) return false;
+  const { rect: { top, left }, table, map } = context;
+  const height = Math.max(map.height, top + values.length), width = Math.max(map.width, left + columns);
+  // A cell and its paragraph already need two nodes. Reject expansions
+  // beyond the formatted document's 200,000-node budget before allocation.
+  if (height * width > 100_000) return false;
+  const nodes = state.schema.nodes;
+  const rows = Array.from({ length: height }, (_, rowIndex) => {
+    const existing = table.maybeChild(rowIndex);
+    const pasted = values[rowIndex - top];
+    if (existing && !pasted && width === map.width) return existing;
+    const type = rowIndex === 0 ? nodes.table_header : nodes.table_cell;
+    const cells = Array.from({ length: width }, (_, column) => {
+      const oldCell = existing?.maybeChild(column);
+      const value = pasted?.[column - left];
+      if (value === undefined && oldCell) return oldCell;
+      const attrs = oldCell?.attrs ?? { align: table.firstChild.maybeChild(column)?.attrs.align ?? null };
+      if (value === undefined) return type.createAndFill(attrs);
+      const content = [];
+      value.split('\n').forEach((line, index) => {
+        if (index) content.push(nodes.hard_break.create());
+        if (line) content.push(state.schema.text(line));
+      });
+      return type.create(attrs, nodes.paragraph.create(null, content));
+    });
+    return nodes.table_row.create(existing?.attrs, cells, existing?.marks);
+  });
+  return replaceTable(state, dispatch, context, rows, {
+    top, left, bottom: top + values.length - 1, right: left + columns - 1
+  });
+}
+
 // Row contents can cross the header boundary. Cell roles belong to their
 // destination row, so Markdown still has exactly one header at the top.
 function normalizeMovedRows(state, context, rows) {

@@ -92,7 +92,9 @@ const saveMachine = FolioState.define('save', {
   }
 });
 function saveStatusFor(owner) {
-  return owner === current ? saveStatus : owner?.saveStatus || owner?.view?.saveStatus;
+  const status = owner === current ? saveStatus : owner?.saveStatus || owner?.view?.saveStatus;
+  const failure = owner?.autoSaveFailure;
+  return status || (failure ? { error: failure.message } : null);
 }
 function syncSaveMachine(owner = typeof focusedDocument === 'function' ? focusedDocument() : current) {
   if (!owner) return;
@@ -140,13 +142,15 @@ function syncFindMachine() {
   const bar = $('find-bar'), replace = $('replace-bar'), input = $('find-input');
   if (!bar) return;
   const state = bar.hidden ? 'closed' : replace && !replace.hidden ? 'replace' : 'find';
-  const count = typeof matches === 'undefined' ? 0 : matches.length;
+  const valid = findRequestIsCurrent(findResultsFor);
+  const count = valid ? matches.length : 0;
   $('replace-all').textContent = count ? `Replace all (${findCountLabel(count)})` : 'Replace all';
-  if (typeof syncFindSourceHint === 'function' && typeof matches !== 'undefined') syncFindSourceHint();
+  syncFindSourceHint();
+  syncFindReplaceControls();
   findMachine.sync(state, findContext({
     query: input?.value || '',
     matches: count,
-    index: typeof findIndex === 'undefined' ? -1 : findIndex,
+    index: valid ? findIndex : -1,
     invalid: input?.getAttribute('aria-invalid') === 'true'
   }), 'render');
 }

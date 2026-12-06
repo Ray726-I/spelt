@@ -88,7 +88,7 @@ function sendTitle(name, dirty) {
 }
 let renderedTitleKey = null;
 function updateTitle() {
-  const owner = focusedDocument(), ownerStatus = owner === current ? saveStatus : owner.saveStatus || owner.view?.saveStatus;
+  const owner = focusedDocument(), ownerStatus = saveStatusFor(owner);
   const name = owner.active ? owner.name : activeFolder?.name || '';
   // Typing calls this on every keystroke. Everything below is derived from
   // these values, so when none of them changed there is nothing to write: the
@@ -552,12 +552,11 @@ async function openPath(path, confirmed = false, view = null) {
   // previous lock state so a nested reload during Save cannot release an outer
   // transition (for example while moving a file to Trash).
   const wasLocked = transitionLocked;
+  const reloading = confirmed && [...documents.values()].find(doc => samePath(doc.path, path));
+  let opened = false;
   try {
     rememberDocument();
-    if (confirmed) {
-      const reloading = [...documents.values()].find(doc => samePath(doc.path, path));
-      if (reloading) documentSessions.cancelAutoSave(reloading);
-    }
+    if (reloading) documentSessions.cancelAutoSave(reloading);
     setTransitionLocked(true);
     const document = await invoke('open_document', { path, reuseExisting: !confirmed });
     if (!document || typeof document !== 'object' || typeof document.content !== 'string' || typeof document.path !== 'string') throw new Error('The document could not be opened.');
@@ -580,9 +579,11 @@ async function openPath(path, confirmed = false, view = null) {
     // A picker/menu opener is hidden after opening; do not strand keyboard
     // focus on <body>. Leave focus alone when the user opened from the tree.
     focusReaderAfterOpen();
+    opened = true;
     return true;
   } finally {
     setTransitionLocked(wasLocked);
+    if (reloading && !opened) scheduleAutomaticSave(reloading);
   }
 }
 function requestOpen(path) { return enqueue(() => openPath(path)); }
@@ -935,12 +936,17 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     editor?.checkpoint();
   }
   const snapshot = owner.content, savedRevision = owner.revision || 0, previousPath = owner.path;
-  const setSaveStatus = value => { owner.saveStatus = value; if (owner.view) owner.view.saveStatus = value; if (owner === current) saveStatus = value; if (owner === focusedDocument()) updateTitle(); };
-  if (owner === current && !automatic) status('Saving…'); setSaveStatus('saving');
+  if (owner === current && !automatic) status('Saving…');
+  setDocumentSaveStatus(owner, 'saving');
   try {
     const saved = await invoke('save_document', { documentId: owner.documentId, content: snapshot, saveAs, force });
     if (!documentSessions.isLive(owner, sessionGeneration)) return false;
-    if (!saved || typeof saved !== 'object' || typeof saved.path !== 'string') { setSaveStatus(null); if (owner === current) status(''); return false; }
+    if (!saved || typeof saved !== 'object' || typeof saved.path !== 'string') {
+      if (automatic) throw new Error('The file could not be saved.');
+      setDocumentSaveStatus(owner, null);
+      if (owner === current) status('');
+      return false;
+    }
     const pathChanged = saved.path !== previousPath;
     if (saved.lineEnding) {
       owner.lineEnding = saved.lineEnding;
@@ -949,7 +955,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     owner.path = saved.path;
     owner.name = saved.name || basename(saved.path);
     owner.saved = snapshot;
-    owner.autoSavePaused = false;
+    clearDocumentSaveFailure(owner);
     if (saveAs) {
       owner.writable = true;
       if (owner === current) documentReadOnly = false;
@@ -958,7 +964,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     // live buffer against the new disk baseline, above any previous clean floor.
     if (owner.documentId && owner.content !== snapshot) documentEdited(owner);
     void recoveryWriter.saved(owner, savedRevision);
-    renderTabs(); persistWorkspace(); setSaveStatus(null);
+    renderTabs(); persistWorkspace(); setDocumentSaveStatus(owner, null);
     if (automatic) {
       // Background autosave must stay invisible: no status flash, recent-list
       // churn or preview rebuild while the user is typing.
@@ -977,13 +983,15 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
     return true;
   } catch (error) {
     if (!documentSessions.isLive(owner, sessionGeneration)) return false;
-    status('');
+    if (owner === current && !automatic) status('');
     const failure = commandError(error);
-    if (automatic) { owner.autoSavePaused = failure.code === 'file_changed'; setSaveStatus({error:failure.message}); if (owner.autoSavePaused) status('Automatic saving paused: file changed on disk. Save to review.'); return false; }
-    if (failure.code !== 'file_changed') { setSaveStatus({ error: failure.message }); throw new Error(failure.message); }
+    const needsConflictReview = failure.code === 'file_changed' && preferences.get('autoSaveFiles', false);
+    if (automatic || owner.autoSaveFailure || needsConflictReview) recordAutomaticSaveFailure(owner, failure, automatic);
+    if (automatic) { setDocumentSaveStatus(owner, null); return false; }
+    if (failure.code !== 'file_changed') { setDocumentSaveStatus(owner, { error: failure.message }); throw new Error(failure.message); }
     // The conflict is unresolved while the dialog is open: report unsaved
     // changes, never Saving… or Saved, until the user picks an outcome.
-    setSaveStatus(null);
+    setDocumentSaveStatus(owner, null);
     const title = 'This file changed on disk';
     const message = 'Reload discards your current edits. Overwrite replaces the disk version. Save a copy keeps your edits in a separate file.';
     const choices = [
@@ -1010,16 +1018,17 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
       if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     }
     if (choice === 'copy') {
-      const path = await invoke('duplicate_document', { documentId: owner.documentId, content: owner.content });
-      if (path) { addRecent(path); toast(`Saved a copy to ${path}`); }
+      await saveDocumentCopy(owner);
       return false;
     }
-    if (choice === 'overwrite') return save(saveAs, true, owner);
+    if (choice === 'overwrite') return await save(saveAs, true, owner);
     if (choice === 'reload') {
       const reload = () => documentSessions.isLive(owner, sessionGeneration) ? openPath(owner.path, true) : false;
       return Boolean(await (busy || quitCloseState || windowCloseOwned ? reload() : enqueue(reload)));
     }
     return false;
+  } finally {
+    if (documentSessions.isLive(owner, sessionGeneration)) scheduleAutomaticSave(owner);
   }
 }
 function requestSave(saveAs = false) {
@@ -1081,6 +1090,18 @@ function allCommands() {
     { label: 'Quit', icon: 'close', shortcut: 'Ctrl+Q', action: requestQuit }
   ];
   if (current.active) {
+    const context = documentMode === 'edit' && documentWritable() ? editor?.context?.() : null;
+    const editBlockMarkdown = context && editor?.renderedBlockEditAction?.();
+    if (editBlockMarkdown) {
+      const owner = current;
+      commands.push({ label: 'Edit block Markdown', icon: 'edit', action: () => {
+        if (current === owner && documentMode === 'edit' && documentWritable()) editBlockMarkdown();
+      } });
+    }
+    if (context && !context.table && !context.code) commands.push({
+      label: 'Insert block…', icon: 'plus', detail: 'Headings, lists, code blocks and tables',
+      action: () => { if (documentMode === 'edit' && documentWritable()) editor?.openBlockMenu(); }
+    });
     commands.push(
       { label: 'Save', icon: 'save', shortcut: 'Ctrl+S', action: () => requestSave() },
       { label: 'Save as…', icon: 'save', shortcut: 'Ctrl+Shift+S', action: () => requestSave(true) },
@@ -1354,7 +1375,7 @@ $('command-dialog').addEventListener('keydown', event => {
 $('command-dialog').addEventListener('click', event => { if (event.target === $('command-dialog')) $('command-dialog').close(); });
 $('palette-hint').addEventListener('click', () => openCommands());
 
-let matches = [], findIndex = -1, findSource = null;
+let matches = [], findIndex = -1, findResultsFor = null;
 function openFind() {
   if (focusedPane === 'companion') return openCompanionFind();
   if (!current.active) return;
@@ -1375,39 +1396,63 @@ function clearHighlights() {
   $('source-find-overlay').hidden = true;
   editor?.clearHighlight?.();
 }
-function documentSearchPattern(query) {
-  const enabled=id=>$(id)?.getAttribute('aria-pressed')==='true';
-  let pattern=enabled('find-regex')?query:query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if(enabled('find-word'))pattern=`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
-  return new RegExp(pattern,enabled('find-case')?'gmu':'gimu');
+function findRequest(query = $('find-input').value) {
+  const enabled = id => $(id)?.getAttribute('aria-pressed') === 'true';
+  return { owner: current, buffer: documentBuffer(current), query,
+    regex: enabled('find-regex'), word: enabled('find-word'), matchCase: enabled('find-case') };
+}
+function findRequestIsCurrent(request, { ignoreBuffer = false } = {}) {
+  if (!request || $('find-bar').hidden) return false;
+  const live = findRequest();
+  return request.owner === live.owner && (ignoreBuffer || request.buffer === live.buffer) &&
+    request.query === live.query && request.regex === live.regex &&
+    request.word === live.word && request.matchCase === live.matchCase;
+}
+function documentSearchPattern({ query, regex, word, matchCase }) {
+  let pattern = regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (word) pattern = `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
+  return new RegExp(pattern, matchCase ? 'gmu' : 'gimu');
 }
 const regexSearch = new RegexSearch();
 const WORKER_FIND_THRESHOLD = 128 * 1024;
-let findVersion = 0, findPending = null, findQueryTimer = 0;
+let findVersion = 0, findPending = null, findQueryTimer = 0, findRefreshTimer = 0;
 function cancelFindSearch() {
   clearTimeout(findQueryTimer); findQueryTimer = 0;
+  clearTimeout(findRefreshTimer); findRefreshTimer = 0;
   ++findVersion; regexSearch.cancel(); findPending = null;
+  findResultsFor = null;
 }
-function findMatches(query) {
+function findMatches(request) {
   cancelFindSearch();
-  const result = []; if (!query) return result;
-  let search; try { search = documentSearchPattern(query); } catch { return result; }
-  const regex = $('find-regex').getAttribute('aria-pressed') === 'true';
-  const source = current.content;
+  const { query, regex, buffer } = request;
+  const input = $('find-input'), result = [];
+  input.removeAttribute('aria-invalid');
+  if (!query) return result;
+  let search;
+  try { search = documentSearchPattern(request); }
+  catch {
+    matches = []; findIndex = -1;
+    input.setAttribute('aria-invalid', 'true');
+    $('find-result').textContent = 'Invalid regular expression';
+    clearHighlights(); syncFindMachine();
+    return null;
+  }
+  const source = buffer.toString();
   if (regex || source.length >= WORKER_FIND_THRESHOLD) {
-    const owner = current, version = findVersion;
+    const version = findVersion;
     matches = []; findIndex = -1; clearHighlights();
-    $('find-result').textContent = 'Searching…'; syncFindMachine();
-    const pending = regexSearch.run({ source, pattern: search.source, flags: search.flags, literal: !regex }).then(result => {
+    $('find-result').textContent = 'Searching…';
+    const promise = regexSearch.run({ source, pattern: search.source, flags: search.flags, literal: !regex }).then(result => {
       if (version !== findVersion) return null;
       findPending = null;
-      if (current !== owner || current.content !== source || $('find-input').value !== query) return null;
+      if (!findRequestIsCurrent(request)) return null;
       if (!result) return null;
       if (result.error) { $('find-result').textContent = result.error; syncFindMachine(); return null; }
       return result.matches;
     });
-    findPending = pending;
-    return pending;
+    findPending = { request, promise };
+    syncFindMachine();
+    return promise;
   }
   let match;
   while (result.length < 2000 && (match = search.exec(source))) {
@@ -1416,17 +1461,22 @@ function findMatches(query) {
   }
   return result;
 }
-function receiveFind(result, apply) {
-  if (result instanceof Promise) return result.then(found => { if (found) apply(found); });
-  apply(result);
+function receiveFind(request, apply) {
+  const result = findMatches(request), version = findVersion;
+  const receive = found => {
+    if (!found || version !== findVersion || !findRequestIsCurrent(request)) return;
+    matches = found;
+    findResultsFor = request;
+    apply();
+  };
+  if (result instanceof Promise) return result.then(receive);
+  receive(result);
 }
 function findCountLabel(count) { return count >= 2000 ? '2,000+' : String(count); }
 function updateFind(restoredIndex = 0, { reveal = true, last = false } = {}) {
-  clearTimeout(findRefreshTimer);
-  const query = $('find-input').value;
-  try { if(query)documentSearchPattern(query); $('find-input').removeAttribute('aria-invalid'); } catch { cancelFindSearch();matches=[];findIndex=-1;$('find-input').setAttribute('aria-invalid','true');$('find-result').textContent='Invalid regular expression';clearHighlights();syncFindMachine();return; }
-  return receiveFind(findMatches(query), found => {
-    matches = found; findIndex = -1; findSource = current.content;
+  const request = findRequest(), { query } = request;
+  return receiveFind(request, () => {
+    findIndex = -1;
     if (!query) { $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
     if (matches.length) {
       findIndex = last ? matches.length - 1
@@ -1440,8 +1490,7 @@ function refreshFindOffsets(direction) {
   // next jump instead of selecting through stale byte offsets, then resume
   // from the caret so a prefix edit lands on the nearest real hit.
   const anchor = documentMode === 'source' ? sourceCaret($('document-source')).head : Math.max(0, editor?.getSelection()?.head ?? 0);
-  return receiveFind(findMatches($('find-input').value), found => {
-    matches = found; findSource = current.content;
+  return receiveFind(findRequest(), () => {
     if (direction > 0) {
       const first = matches.findIndex(match => match.from >= anchor);
       findIndex = first < 0 ? -1 : first - 1;
@@ -1478,7 +1527,7 @@ function paintSourceFindMatch(match, reveal = false) {
   positionSourceFindOverlay();
 }
 function activeFindMatch() {
-  return !$('find-bar').hidden && findSource === current.content ? matches[findIndex] : null;
+  return findRequestIsCurrent(findResultsFor) ? matches[findIndex] : null;
 }
 function activeSourceFindMatch() {
   return documentMode === 'source' ? activeFindMatch() : null;
@@ -1501,17 +1550,16 @@ function scheduleSourceFindLayout() {
 $('document-source').addEventListener('scroll', positionSourceFindOverlay, { passive: true });
 new ResizeObserver(scheduleSourceFindLayout).observe($('document-source'));
 function syncFindSourceHint() {
-  const button = $('find-show-source'), match = matches[findIndex];
+  const button = $('find-show-source'), match = activeFindMatch();
   button.hidden = !match || documentMode === 'source' || editor?.sourceRangeVisible?.(match.from, match.to) !== false;
   if (!activeSourceFindMatch()) $('source-find-overlay').hidden = true;
 }
 $('find-show-source').onclick = () => {
-  const match = matches[findIndex];
-  if (!match || findSource !== current.content) { updateFind(findIndex); return; }
+  const match = activeFindMatch(), request = findResultsFor;
+  if (!match) return;
   setDocumentMode('source');
-  const owner = current;
   requestAnimationFrame(() => {
-    if (current !== owner || documentMode !== 'source') return;
+    if (findResultsFor !== request || activeFindMatch() !== match || documentMode !== 'source') return;
     paintSourceFindMatch(match, true);
     focusSource();
   });
@@ -1520,24 +1568,27 @@ function nextFind(direction) {
   if (findQueryTimer) return updateFind(0, { last: direction < 0 });
   const query = $('find-input').value;
   if (!query) { cancelFindSearch(); matches = []; findIndex = -1; $('find-result').textContent = ''; clearHighlights(); syncFindMachine(); return; }
-  if (findPending) {
-    const owner = current, source = current.content;
-    return findPending.then(found => { if (found && current === owner && current.content === source) nextFind(direction); });
+  if (findRequestIsCurrent(findPending?.request)) {
+    const { request, promise } = findPending;
+    const version = findVersion;
+    return promise.then(found => { if (found && version === findVersion && findResultsFor === request && findRequestIsCurrent(request)) nextFind(direction); });
   }
   clearTimeout(findRefreshTimer);
-  if (findSource !== current.content) {
+  if (!findRequestIsCurrent(findResultsFor)) {
     const refreshed = refreshFindOffsets(direction);
     if (refreshed instanceof Promise) {
-      const version = findVersion, owner = current, source = current.content;
-      return refreshed.then(() => { if (findVersion === version && current === owner && current.content === source && findSource === source) nextFind(direction); });
+      const version = findVersion, request = findPending.request;
+      return refreshed.then(() => { if (findVersion === version && findResultsFor === request && findRequestIsCurrent(request)) nextFind(direction); });
     }
   }
+  if (!findRequestIsCurrent(findResultsFor)) return;
   if (!matches.length) { findIndex = -1; $('find-result').textContent = 'No matches'; clearHighlights(); syncFindMachine(); return; }
   findIndex = (findIndex + direction + matches.length) % matches.length;
   showFindMatch(true);
 }
 function showFindMatch(reveal) {
-  const match = matches[findIndex];
+  const match = activeFindMatch();
+  if (!match) return;
   // Focus stays in the find field: the editor selection is revealed without
   // stealing the caret, and a mirrored highlight keeps the hit visible while
   // the input owns focus.
@@ -1549,15 +1600,13 @@ function showFindMatch(reveal) {
   $('find-result').textContent = `${findIndex + 1} / ${findCountLabel(matches.length)}`;
   syncFindMachine();
 }
-let findRefreshTimer = 0;
 function refreshFindAfterEdit() {
   if ($('find-bar').hidden) return;
   const query = $('find-input').value;
   if (!query) return;
-  const previous = matches[findIndex];
+  const previous = findRequestIsCurrent(findResultsFor, { ignoreBuffer: true }) ? matches[findIndex] : null;
   const anchor = previous ? previous.from : documentMode === 'source' ? sourceCaret($('document-source')).head : Math.max(0, editor?.getSelection()?.head ?? 0);
-  return receiveFind(findMatches(query), found => {
-    matches = found; findSource = current.content;
+  return receiveFind(findRequest(query), () => {
     if (!matches.length) { findIndex = -1; $('find-result').textContent = 'No matches'; clearHighlights(); syncFindMachine(); return; }
     let index = matches.findIndex(match => match.from >= anchor);
     if (index < 0) index = matches.length - 1;
@@ -1570,12 +1619,15 @@ function refreshFindAfterEdit() {
 }
 function scheduleFindRefresh() {
   if ($('find-bar').hidden) return;
+  clearHighlights();
+  if (findQueryTimer) return;
   clearTimeout(findRefreshTimer);
-  findRefreshTimer = setTimeout(refreshFindAfterEdit, 140);
+  findRefreshTimer = setTimeout(() => { findRefreshTimer = 0; refreshFindAfterEdit(); }, 140);
+  if ($('find-input').value && $('find-input').getAttribute('aria-invalid') !== 'true') $('find-result').textContent = 'Searching…';
+  syncFindMachine();
 }
 function closeFind() {
   cancelFindSearch();
-  clearTimeout(findQueryTimer); findQueryTimer = 0;
   findMachine.send('CLOSE');
   $('find-bar').hidden = true; $('replace-bar').hidden = true; syncDocumentChrome(); clearHighlights();
   if (documentMode === 'source') focusSource();
@@ -1735,8 +1787,13 @@ $('reload').onclick = () => {
     documentSessions.cancelAutoSave(owner);
     await documentSessions.waitForSave(owner);
     if (owner !== current || !owner.path) return false;
-    if (!(await allowDiscard())) { scheduleAutomaticSave(owner); return false; }
-    return openPath(owner.path, true);
+    let confirmed = false;
+    try {
+      confirmed = await allowDiscard();
+    } finally {
+      if (!confirmed) scheduleAutomaticSave(owner);
+    }
+    return confirmed && openPath(owner.path, true);
   });
 }; $('dismiss-disk').onclick = () => { diskBannerDismissedFor = current.documentId || current.path || null; $('disk-banner').hidden = true; syncDocumentChrome(); if (documentMode === 'source') focusSource(); else $('reader-scroll').focus({ preventScroll: true }); };
 $('find-input').oninput = () => {
@@ -1747,11 +1804,15 @@ $('find-input').oninput = () => {
     return;
   }
   cancelFindSearch();
+  $('find-input').removeAttribute('aria-invalid');
+  clearHighlights();
+  $('find-result').textContent = 'Searching…';
   const owner = current;
   findQueryTimer = setTimeout(() => {
     findQueryTimer = 0;
     if (current === owner && !$('find-bar').hidden) updateFind();
   }, 85);
+  syncFindMachine();
 };
 $('find-next').onclick = () => nextFind(1); $('find-previous').onclick = () => nextFind(-1); $('find-close').onclick = closeFind;
 $('find-input').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); nextFind(event.shiftKey ? -1 : 1); } };
@@ -1977,6 +2038,10 @@ window.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
   let action;
   if (event.shiftKey && key === 'p') action = () => $('command-dialog').open ? $('command-dialog').close() : openCommands();
+  else if (!event.shiftKey && key === 'k' && documentMode === 'edit' && documentWritable() &&
+      event.target.matches?.('#preview .ProseMirror') && !document.querySelector('dialog[open]')) {
+    action = () => editor?.command('link');
+  }
   else if (event.code === 'Equal' || event.code === 'NumpadAdd' || key === '+' || key === '=') action = () => event.shiftKey ? zoomText(1) : zoomWindow(.1);
   else if (event.code === 'Minus' || event.code === 'NumpadSubtract' || key === '-' || key === '_') action = () => event.shiftKey ? zoomText(-1) : zoomWindow(-.1);
   else if (event.code === 'Digit0' || event.code === 'Numpad0' || key === '0') action = () => event.shiftKey ? zoomText(0, true) : zoomWindow(0, true);
@@ -2084,7 +2149,12 @@ async function requestClose(event) {
       return true;
     }
     catch (error) { await ensureDirtyRecovery(); throw error; }
-    finally { if (protectWorkspace && !accepted) setTransitionLocked(false); }
+    finally {
+      if (protectWorkspace && !accepted) {
+        setTransitionLocked(false);
+        for (const doc of documents.values()) scheduleAutomaticSave(doc);
+      }
+    }
   });
 }
 

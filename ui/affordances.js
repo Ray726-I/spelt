@@ -17,15 +17,48 @@ function quickOpenCommands() {
   return [...rows.values()];
 }
 function initializeTabScrolling() {
-  const list=$('tab-list');
-  const buttons=[];
-  for(const [id,label,direction] of [['tab-scroll-previous','Scroll tabs left',-1],['tab-scroll-next','Scroll tabs right',1]]) {
-    const button=document.createElement('button');button.id=id;button.className='icon-button tab-scroll';button.type='button';button.innerHTML=`<svg class="icon" aria-hidden="true" style="transform:rotate(${direction<0?180:0}deg)"><use href="#i-chevron"/></svg>`;button.title=label;button.setAttribute('aria-label',label);
-    button.onclick=()=>list.scrollBy({left:direction*Math.max(120,list.clientWidth*.7),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
-    direction<0?list.before(button):list.after(button);buttons.push(button);
+  const list = $('tab-list');
+  const buttons = [];
+  function tabEnd() {
+    // The underline and reorder animations can extend scrollWidth past the
+    // tabs. Layout offsets give the endpoint without those transforms.
+    const last = list.lastElementChild;
+    return last ? last.offsetLeft + last.offsetWidth : 0;
   }
-  const update=()=>{const overflow=list.scrollWidth>list.clientWidth+1;buttons.forEach(button=>button.hidden=!overflow);buttons[0].disabled=list.scrollLeft<=1;buttons[1].disabled=list.scrollLeft+list.clientWidth>=list.scrollWidth-1;};
-  list.addEventListener('scroll',update,{passive:true});new ResizeObserver(update).observe(list);new MutationObserver(()=>requestAnimationFrame(update)).observe(list,{childList:true});update();
+  for (const [id, label, direction] of [['tab-scroll-previous', 'Scroll tabs left', -1], ['tab-scroll-next', 'Scroll tabs right', 1]]) {
+    const button = document.createElement('button');
+    button.id = id;
+    button.className = 'icon-button tab-scroll';
+    button.type = 'button';
+    button.innerHTML = `<svg class="icon" aria-hidden="true" style="transform:rotate(${direction < 0 ? 180 : 0}deg)"><use href="#i-chevron"/></svg>`;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.hidden = true;
+    button.onclick = () => {
+      const width = list.clientWidth;
+      const end = Math.max(0, tabEnd() - width);
+      const left = Math.max(0, Math.min(end, list.scrollLeft + direction * Math.max(120, width * .7)));
+      list.scrollTo({ left, behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+    };
+    if (direction < 0) list.before(button);
+    else list.after(button);
+    buttons.push(button);
+  }
+  const [previous, next] = buttons;
+  const update = () => {
+    // Count the space reclaimed when the controls are hidden so they can't
+    // keep themselves visible after resizing or closing a tab.
+    const widthWithoutControls = list.clientWidth + previous.offsetWidth + next.offsetWidth;
+    const overflow = tabEnd() > widthWithoutControls + 1;
+    previous.hidden = next.hidden = !overflow;
+    if (!overflow && list.scrollLeft) list.scrollLeft = 0;
+    previous.disabled = list.scrollLeft <= 1;
+    next.disabled = list.scrollLeft + list.clientWidth >= tabEnd() - 1;
+  };
+  list.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(list);
+  new MutationObserver(() => requestAnimationFrame(update)).observe(list, { childList: true });
+  update();
 }
 function initializeDocumentAffordances() {
   // Contextual selection toolbar: inline marks first, then links, then block
@@ -38,7 +71,7 @@ function initializeDocumentAffordances() {
     { id:'italic',command:'italic',icon:'i-italic',label:'Italic',shortcut:'Ctrl+I',mark:'em',group:1 },
     { id:'strike',command:'strike',icon:'i-strike',label:'Strikethrough',mark:'strike',group:1 },
     { id:'code',command:'code',icon:'i-code',label:'Inline code',mark:'code',group:1 },
-    { id:'link',command:'link',icon:'i-link',label:'Link',group:2 },
+    { id:'link',command:'link',icon:'i-link',label:'Link',shortcut:'Ctrl+K',group:2 },
     { id:'quote',command:'quote',icon:'i-quote',label:'Blockquote',group:3,block:true },
     { id:'bullet',command:'bullet',icon:'i-list-bullet',label:'Bulleted list',group:3,block:true },
     { id:'numbered',command:'numbered',icon:'i-list-ordered',label:'Numbered list',group:3,block:true },
@@ -56,7 +89,7 @@ function initializeDocumentAffordances() {
     button.setAttribute('aria-label',action.label);
     button.title=action.shortcut?`${action.label} (${action.shortcut})`:action.label;
     button.innerHTML=`<svg class="icon" aria-hidden="true"><use href="#${action.icon}"/></svg>`;
-    if(action.mark) button.setAttribute('aria-pressed','false');
+    if(action.mark||action.id==='quote') button.setAttribute('aria-pressed','false');
     if(action.overflow) button.setAttribute('aria-haspopup','menu');
     let hoverTimer=0;
     const run=()=>{
@@ -70,9 +103,10 @@ function initializeDocumentAffordances() {
         if(!document.querySelector('.folio-slash-menu'))editor?.openBlockMenu?.(button.getBoundingClientRect(), button);
         return;
       }
-      editor?.command(action.command,action.id==='link'?{select:'label'}:undefined);
+      editor?.command(action.command);
+      if(action.id==='link')return;
       // A command can move the logical range while the native selection stays
-      // collapsed (for example Link selects the URL placeholder). Re-assert the
+      // collapsed. Re-assert the
       // range so the bubble stays anchored to visible text.
       const logical=editor?.getSelection?.();
       if(logical&&logical.anchor!==logical.head&&(!getSelection()||getSelection().isCollapsed))editor?.selectRange?.(logical.anchor,logical.head,true);
@@ -133,6 +167,7 @@ function initializeDocumentAffordances() {
       } else if(action.block) {
         // Block syntax cannot render inside a code block or a table cell.
         button.disabled=locked||Boolean(context?.table);
+        if(action.id==='quote') button.setAttribute('aria-pressed',String(Boolean(context?.quote)));
       } else {
         button.disabled=!writable||Boolean(context?.code)||(action.overflow&&Boolean(context?.table));
       }

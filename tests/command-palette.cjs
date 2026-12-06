@@ -119,6 +119,44 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.keyboard.press('Control+Shift+P');
     await page.mouse.click(20, 500);
     assert.equal(await page.evaluate(() => document.getElementById('command-dialog').open), false, 'clicking the backdrop closes');
+
+    await page.evaluate(() => {
+      const offset = current.content.indexOf('Text');
+      editor.selectRange(offset + 1, offset + 1, true);
+    });
+    await page.keyboard.press('Control+Shift+P');
+    await page.locator('#command-search').fill('insert block');
+    assert.equal(await page.locator('#command-list .command-label').first().textContent({ timeout: 2000 }), 'Insert block…');
+    await page.keyboard.press('Enter');
+    const blockPicker = page.getByRole('listbox', { name: 'Insert block' });
+    await blockPicker.waitFor({ state: 'visible', timeout: 2000 });
+    await blockPicker.getByRole('option', { name: 'Table' }).click();
+    assert.equal(await page.locator('#preview table').count(), 1, 'the command inserts a table at an ordinary caret');
+    assert.match(await page.evaluate(() => current.content), /\|  \|  \|\n\nText \*\*bold\*\* and/);
+
+    await page.evaluate(() => setDocumentMode('reading'));
+    await page.keyboard.press('Control+Shift+P');
+    await page.locator('#command-search').fill('insert block');
+    assert.equal(await page.locator('#command-list .command-label').filter({ hasText: 'Insert block' }).count(), 0, 'Read mode omits editing commands');
+    await page.keyboard.press('Escape');
+
+    const rendered = '# Report\n\n<details>\n<summary>Terms</summary>\n<p>Original terms</p>\n</details>\n';
+    await page.evaluate(source => { setDocumentMode('edit'); editor.replaceContent(source); }, rendered);
+    await page.locator('#preview summary').focus();
+    await page.keyboard.press('Control+Shift+P');
+    await page.locator('#command-search').fill('Edit block Markdown');
+    assert.equal(await page.locator('#command-list .command-label').filter({ hasText: 'Edit block Markdown' }).count(), 1,
+      'the palette exposes the focused rendered block’s existing editing action');
+    await page.keyboard.press('Enter');
+    assert.match(await page.locator('#preview .folio-source-edit').textContent({ timeout: 2000 }), /<summary>Terms<\/summary>/);
+    assert.equal(await page.evaluate(() => current.content), rendered);
+
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => setDocumentMode('reading'));
+    await page.locator('#preview summary').focus();
+    await page.keyboard.press('Control+Shift+P');
+    await page.locator('#command-search').fill('Edit block Markdown');
+    assert.equal(await page.locator('#command-list .command-label').filter({ hasText: 'Edit block Markdown' }).count(), 0);
     assert.deepEqual(s.errors, []);
     console.log('PASS: command palette search, in-place theme submenu, back affordance, deferred theme apply, empty state and dismissal');
   } finally { await s.close(); }

@@ -140,7 +140,9 @@ class TableCellSerializerState extends MarkdownSerializerState {
 }
 
 function serializeTableCell(cell) {
-  const state = new TableCellSerializerState(tableCellSerializer.nodes, tableCellSerializer.marks, {});
+  const state = new TableCellSerializerState(tableCellSerializer.nodes, tableCellSerializer.marks, {
+    escapeExtraCharacters: /[<&$]/g
+  });
   state.renderContent(schema.nodes.doc.create(null, cell.content));
   return state.out
     .trim()

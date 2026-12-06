@@ -3,6 +3,7 @@ const documentSessions = new DocumentSessionRegistry();
 const documents = documentSessions.documents, documentSaves = documentSessions.pendingSaves, closedDocuments = [];
 let unnamedNumber = 0;
 const recoveryWarnings = new Map();
+let renderedAutomaticSaveNotice = '';
 let availableRecoveryIds = new Set(), renderedRecoveryNotice = '';
 const recoveryWriter = new RecoveryWriter(invoke, (message, documentId, retry = null) => {
   if (message) recoveryWarnings.set(documentId, { message, retry });
@@ -48,12 +49,102 @@ function renderRecoveryNotice() {
   if (recoveryAvailable) action('Recover documents…', reviewRecovery);
   if (hadFocus) notice.querySelector('button')?.focus({ preventScroll: true });
 }
+function setDocumentSaveStatus(doc, value) {
+  doc.saveStatus = value;
+  if (doc.view) doc.view.saveStatus = value;
+  if (doc === current) saveStatus = value;
+  if (doc === focusedDocument()) updateTitle();
+}
+function clearDocumentSaveFailure(doc) {
+  const previousStatus = saveStatusFor(doc);
+  const hadWarning = Boolean(doc.autoSaveFailure);
+  const hadError = Boolean(previousStatus?.error || doc.autoSavePaused);
+  delete doc.autoSaveFailure;
+  doc.autoSavePaused = false;
+  if (hadWarning || hadError) setDocumentSaveStatus(doc, previousStatus === 'saving' ? 'saving' : null);
+  if (hadWarning) renderAutomaticSaveNotice();
+}
+function recordAutomaticSaveFailure(doc, failure, automatic) {
+  if (!doc.path || !documentIsDirty(doc)) return;
+  if (failure.code === 'file_changed') doc.autoSavePaused = true;
+  doc.autoSaveFailure = {
+    path: doc.path,
+    message: failure.message,
+    attempts: (doc.autoSaveFailure?.attempts || 0) + (automatic ? 1 : 0)
+  };
+  renderAutomaticSaveNotice();
+}
+async function saveDocumentCopy(doc) {
+  if (doc === current) finishEditorComposition();
+  const path = await invoke('duplicate_document', { documentId: doc.documentId, content: doc.content });
+  if (path) { addRecent(path); toast(`Saved a copy to ${path}`); }
+  return Boolean(path);
+}
+function actOnAutomaticSaveFailure(doc, copy) {
+  const canAct = () => documentSessions.isLive(doc) && documentIsDirty(doc) &&
+    doc.autoSaveFailure?.path === doc.path &&
+    !transitionLocked && !busy && !quitCloseState && !windowCloseOwned;
+  if (!canAct()) return Promise.resolve(false);
+  documentSessions.cancelAutoSave(doc);
+  return documentSessions.enqueueSave(doc, () => {
+    if (!canAct()) return false;
+    return copy ? saveDocumentCopy(doc) : save(false, false, doc);
+  }).finally(() => scheduleAutomaticSave(doc));
+}
+function renderAutomaticSaveNotice() {
+  const notice = $('autosave-warning');
+  const entries = [...documents.values()].flatMap(doc => {
+    const failure = doc.autoSaveFailure;
+    return failure && failure.path === doc.path ? [{ doc, failure }] : [];
+  });
+  const signature = JSON.stringify(entries.map(({ doc, failure }) =>
+    [doc.documentId, doc.name, doc.path, doc.autoSavePaused, failure.message]));
+  if (signature === renderedAutomaticSaveNotice) return;
+  renderedAutomaticSaveNotice = signature;
+  const focus = notice.contains(document.activeElement) ? document.activeElement.dataset : null;
+  let nextFocus;
+  const rows = entries.map(({ doc, failure }) => {
+    const row = document.createElement('div');
+    row.className = 'workspace-warning';
+    const message = document.createElement('span');
+    message.setAttribute('role', 'alert');
+    const title = doc.autoSavePaused ? 'Automatic saving paused' : 'Automatic save failed';
+    message.textContent = `${title} for “${doc.name}” (${doc.path}). ${failure.message}`;
+    row.append(message);
+    for (const [label, copy] of [['Retry', false], ['Save a copy…', true]]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button small';
+      button.textContent = label;
+      button.setAttribute('aria-label', `${label} for ${doc.path}`);
+      button.dataset.owner = doc.documentId;
+      button.dataset.action = label;
+      if (focus?.owner === doc.documentId && focus.action === label) nextFocus = button;
+      button.onclick = async () => {
+        if (button.getAttribute('aria-disabled') === 'true') return;
+        button.setAttribute('aria-disabled', 'true');
+        try { await actOnAutomaticSaveFailure(doc, copy); }
+        catch (error) { toast(error); }
+        finally { button.removeAttribute('aria-disabled'); }
+      };
+      row.append(button);
+    }
+    return row;
+  });
+  notice.replaceChildren(...rows);
+  notice.hidden = !rows.length;
+  if (focus) (nextFocus || notice.querySelector('button') || ($('save').hidden ? $('welcome-open') : $('save')))
+    .focus({ preventScroll: true });
+}
 function documentEdited(doc = current) {
   if (!doc.documentId) return;
   doc.revision = (doc.revision || 0) + 1;
   const dirty = documentIsDirty(doc);
   if (dirty) recoveryWriter.changed(doc, documentBuffer(doc));
-  else recoveryWriter.saved(doc, doc.revision);
+  else {
+    clearDocumentSaveFailure(doc);
+    recoveryWriter.saved(doc, doc.revision);
+  }
   // Keep the tab strip mounted when typing changes only the save indicator.
   if (tabDrag?.dragging) tabDrag.needsRender = true;
   else updateTabDirtyState(doc, dirty);
@@ -233,14 +324,33 @@ async function loadBackgroundTab(path, view) {
   if (documents.has(data.documentId)) return;
   registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view });
 }
-let renderedTabs = '', selectedTab = null, tabDrag = null, suppressTabClick = false;
+let renderedTabs = '', selectedTab = null, tabDrag = null, suppressTabClick = false, tabActivationRequest = 0;
 function updateTabDirtyState(doc, dirty, tab = $(`tab-${doc.documentId}`)) {
   if (!tab || (tab.hasAttribute('data-dirty') === dirty && tab.hasAttribute('aria-label'))) return;
   tab.toggleAttribute('data-dirty', dirty);
   tab.setAttribute('aria-label', `${doc.name}${dirty ? ', unsaved changes' : ''}, ${doc.path || 'unsaved document'}`);
 }
+function requestTabActivation(doc, { pointer = false, focusNow = false } = {}) {
+  const request = ++tabActivationRequest, tab = $(`tab-${doc.documentId}`);
+  if (focusNow) {
+    tab?.removeAttribute('data-pointer-focus');
+    tab?.focus();
+  }
+  return enqueue(() => request === tabActivationRequest && documents.get(doc.documentId) === doc && activateDocument(doc))
+    .then(opened => {
+      if (request !== tabActivationRequest) return opened;
+      if (!opened && focusNow && document.activeElement === tab) selectedTab?.focus();
+      if (opened && !focusNow && current === doc) {
+        const activeTab = $(`tab-${doc.documentId}`);
+        activeTab?.toggleAttribute('data-pointer-focus', pointer);
+        activeTab?.focus({ preventScroll: true });
+      }
+      return opened;
+    });
+}
 function renderTabs() {
   const strip = $('document-tabs'); if (!strip) return;
+  renderAutomaticSaveNotice();
   pruneParkedEditors();
   if (tabDrag?.dragging) { tabDrag.needsRender = true; return; }
   strip.hidden = !documents.size && !current.active && !activeFolder;
@@ -270,27 +380,45 @@ function renderTabs() {
     label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
     tab.onclick = event => {
       if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
-      const pointer = event.detail > 0;
-      enqueue(async () => {
-        if (!(await activateDocument(doc))) return;
-        const activeTab = $(`tab-${doc.documentId}`);
-        activeTab?.toggleAttribute('data-pointer-focus', pointer);
-        activeTab?.focus({ preventScroll: true });
-      });
+      requestTabActivation(doc, { pointer: event.detail > 0 });
     };
     const clearPointerFocus = () => tab.removeAttribute('data-pointer-focus');
     tab.addEventListener('keydown', clearPointerFocus);
     tab.addEventListener('blur', clearPointerFocus);
     tab.addEventListener('pointerdown', event => beginTabDrag(event, item, doc));
     tab.oncontextmenu = event => { event.preventDefault(); showTabMenu(doc, tab, {x:event.clientX,y:event.clientY}); };
-    tab.onkeydown = event => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); showTabMenu(doc, tab); return; } if (event.altKey && event.shiftKey && ['ArrowLeft','ArrowRight'].includes(event.key)) { event.preventDefault(); const sibling = event.key === 'ArrowLeft' ? item.previousElementSibling : item.nextElementSibling; if (sibling) { const boxes = new Map([...list.children].map(child => [child, child.getBoundingClientRect()])); if (event.key === 'ArrowLeft') list.insertBefore(item, sibling); else list.insertBefore(item, sibling.nextElementSibling); animateTabPositions(boxes, list); commitTabOrder(list); tab.focus({preventScroll:true}); } return; } if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const tabs = [...documents.values()]; const i = tabs.indexOf(doc); if (i < 0) return; const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[(i + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length]; enqueue(async () => { await activateDocument(next); $( `tab-${next.documentId}`).focus(); }); } };
-    const close = document.createElement('button'); close.type = 'button'; close.className = 'tab-close icon-button'; close.title = `Close ${doc.name}`; close.setAttribute('aria-label', close.title); close.append(icon('close'));
+    tab.onkeydown = event => {
+      const { key } = event;
+      if (key === 'ContextMenu' || event.shiftKey && key === 'F10') {
+        event.preventDefault(); showTabMenu(doc, tab); return;
+      }
+      if (event.altKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(key)) {
+        event.preventDefault();
+        const sibling = key === 'ArrowLeft' ? item.previousElementSibling : item.nextElementSibling;
+        if (sibling) {
+          const boxes = new Map([...list.children].map(child => [child, child.getBoundingClientRect()]));
+          list.insertBefore(item, key === 'ArrowLeft' ? sibling : sibling.nextElementSibling);
+          animateTabPositions(boxes, list); commitTabOrder(list); tab.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault(); closeAndFocus(); return;
+      }
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const tabs = [...documents.values()], index = tabs.indexOf(doc);
+      if (index < 0) return;
+      const offset = key === 'ArrowLeft' ? -1 : 1;
+      const next = key === 'Home' ? tabs[0] : key === 'End' ? tabs.at(-1) : tabs[(index + offset + tabs.length) % tabs.length];
+      // Advance focus before IPC so the next key starts at the intended tab.
+      requestTabActivation(next, { focusNow: true });
+    };
+    const close = document.createElement('button'); close.type = 'button'; close.className = 'tab-close icon-button'; close.title = `Close ${doc.name}`; close.setAttribute('aria-label', close.title); close.tabIndex = -1; close.append(icon('close'));
     const closeAndFocus = () => {
-      const position = [...list.children].indexOf(item);
       enqueue(async () => {
         if (!(await closeWorkspaceDocument(doc))) return;
-        const tabs = [...list.querySelectorAll('.document-tab')];
-        (tabs[Math.min(position, tabs.length - 1)] || $('new')).focus({ preventScroll: true });
+        (selectedTab || $('new')).focus({ preventScroll: true });
       });
     };
     close.onclick = closeAndFocus;
@@ -316,11 +444,13 @@ function syncActiveTab() {
   if (selectedTab) {
     selectedTab.setAttribute('aria-selected', 'false');
     selectedTab.tabIndex = -1;
+    selectedTab.nextElementSibling.tabIndex = -1;
   }
   selectedTab = next;
   if (next) {
     next.setAttribute('aria-selected', 'true');
     next.tabIndex = 0;
+    next.nextElementSibling.tabIndex = 0;
     view.setAttribute('role', 'tabpanel');
     view.setAttribute('aria-labelledby', next.id);
     const list = $('tab-list'), bounds = list.getBoundingClientRect(), selected = next.getBoundingClientRect();
@@ -482,9 +612,10 @@ async function closeWorkspaceDocument(doc = current) {
   delete closed.closing; delete closed.transferring; delete closed.superseded;
   closedDocuments.push(closed);
   if (closedDocuments.length > 50) closedDocuments.shift();
+  const ordered = [...documents.values()], position = ordered.indexOf(doc);
   documentSessions.remove(doc);
   if (doc === current) {
-    const next = [...documents.values()].at(-1);
+    const next = ordered[position + 1] || ordered[position - 1];
     if (next) await activateDocument(next, false);
     else {
       current = { path: null, name: 'Untitled.md', content: '', saved: '', active: false };
@@ -506,7 +637,11 @@ async function closeWorkspaceDocument(doc = current) {
   }
   renderTabs(); persistWorkspace(); return true;
   } catch (error) { if (documents.has(doc.documentId) && documentIsDirty(doc)) { doc.revision = (doc.revision || 0) + 1; recoveryWriter.changed(doc); await recoveryWriter.flush(doc); } throw error; }
-  finally { doc.closing = false; if (lockActive) setTransitionLocked(false); }
+  finally {
+    doc.closing = false;
+    if (lockActive) setTransitionLocked(false);
+    scheduleAutomaticSave(doc);
+  }
 }
 async function reopenDocument() {
   const previous = closedDocuments.pop(); if (!previous) return;
@@ -520,6 +655,10 @@ async function reopenDocument() {
     const discarded = documentIsDirty(previous);
     const content = previous.path ? native.content : discarded ? '' : previous.content;
     const doc = { ...previous, ...native, content, saved: content, view: !discarded && content === previous.content ? previous.view : null, revision: native.revision || 0, active: true };
+    delete doc.autoSaveFailure;
+    doc.autoSavePaused = false;
+    doc.saveStatus = null;
+    if (doc.view) doc.view.saveStatus = null;
     registerDocument(doc); await activateDocument(doc);
   } catch (error) {
     // The closed entry is the only copy of an unsaved unnamed buffer. Do not
@@ -572,6 +711,7 @@ function abortQuitClose(state = quitCloseState) {
   if (!state || quitCloseState !== state) return false;
   quitCloseState = null;
   if (state.locked) setTransitionLocked(false);
+  for (const doc of documents.values()) scheduleAutomaticSave(doc);
   return true;
 }
 

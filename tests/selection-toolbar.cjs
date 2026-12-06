@@ -222,6 +222,32 @@ const { openEditor } = require('./editor-browser.cjs');
     });
     assert.equal(synchronousDismissal.opened, 1, 'block picker opens for the synchronous dismissal check');
     assert.equal(synchronousDismissal.dismissed, 0, 'opening the command window dismisses the block picker in the same task');
+
+    const standaloneSource = 'Before.\n\nKeep this **text**.\n\nAfter.\n';
+    for (const [label, block] of [
+      ['Code block', '```\n\n```'],
+      ['Table', '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |']
+    ]) {
+      await page.evaluate(source => editor.replaceContent(source), standaloneSource);
+      await selectSource('Keep this', 'Keep this'.length);
+      await page.locator('.selection-format-button[data-action="more"]').click();
+      await page.locator('.folio-slash-menu .folio-slash-row').filter({ hasText: label }).click();
+      assert.equal(await page.evaluate(() => current.content),
+        'Before.\n\n' + block + '\n\nKeep this **text**.\n\nAfter.\n',
+        `inserting a ${label.toLowerCase()} leaves the original paragraphs intact`);
+      assert.equal(await page.locator('#preview p').filter({ hasText: /^After\.$/ }).count(), 1);
+      await page.evaluate(() => editor.undo());
+      assert.equal(await page.evaluate(() => current.content), standaloneSource, 'undo restores the exact input');
+    }
+
+    await selectSource('Keep this', 'Keep this'.length);
+    const quoteButton = page.getByRole('button', { name: 'Blockquote', exact: true });
+    await quoteButton.click();
+    assert.equal(await page.locator('#preview blockquote').count(), 1);
+    await selectSource('Keep this', 'Keep this'.length);
+    await quoteButton.click();
+    assert.equal(await page.locator('#preview blockquote').count(), 0, 'using Blockquote again removes one quote level');
+    assert.equal(await page.evaluate(() => current.content), standaloneSource);
     assert.deepEqual(session.errors, []);
     console.log('PASS: selection toolbar states, positioning, persistence and Escape');
   } finally { await session.close(); }

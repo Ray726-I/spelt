@@ -1,0 +1,27 @@
+.markdown blockquote {
+  margin:1.35em 0;
+  border-inline-start:3px solid color-mix(in srgb,var(--accent) 78%,transparent);
+  padding:.55em clamp(.7em,2vw,1em);
+  background:color-mix(in srgb,var(--accent) 10%,transparent)
+}
+
+.markdown blockquote blockquote {
+  margin:.6em 0;
+  border-inline-start:2px solid color-mix(in srgb,var(--fg) 36%,transparent);
+  padding-block:.08em;
+  padding-inline:.75em 0;
+  color:color-mix(in srgb,var(--read-body,var(--fg)) 86%,transparent);
+  background:transparent
+}
+
+.markdown blockquote>p {
+  margin-block-end:calc(var(--document-paragraph-spacing,1.15em) * .65)
+}
+
+.markdown blockquote>:first-child {
+  margin-block-start:0
+}
+
+.markdown blockquote>:last-child {
+  margin-block-end:0
+}

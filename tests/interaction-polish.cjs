@@ -18,9 +18,33 @@ const { openEditor } = require('./editor-browser.cjs');
   assert.ok(!(await page.evaluate(()=>getSelection().toString())).includes('SIDE_PANE_SENTINEL'),'dragging right never selects the other reading pane');
   await page.evaluate(()=>{getSelection().removeAllRanges();setDocumentMode('edit');});
   assert.equal(await page.evaluate(()=>document.documentElement.classList.contains('pane-resizing')),false);
-  await page.evaluate(()=>{closeReadingCompanion();for(let i=0;i<14;i++)registerDocument({documentId:'extra-'+i,name:`Long document number ${i}.md`,path:`/folder/${i}.md`,content:'',saved:'',active:true});renderTabs();});
+  await page.evaluate(() => {
+    closeReadingCompanion();
+    for (let i = 0; i < 3; i++) registerDocument({ documentId: 'extra-' + i, name: `Long document number ${i}.md`, path: `/folder/${i}.md`, content: '', saved: '', active: true });
+  });
+  const decorativeOverflow = await page.evaluate(() => {
+    const list = $('tab-list');
+    // Leave the animated underline at its old position, past the last tab.
+    list.setAttribute('data-tab-indicator-instant', '');
+    list.style.setProperty('--tab-indicator-left', `${list.clientWidth + 20}px`);
+    list.dispatchEvent(new Event('scroll'));
+    const last = list.lastElementChild;
+    return {
+      scrolls: list.scrollWidth > list.clientWidth + 1,
+      tabsFit: last.offsetLeft + last.offsetWidth <= list.clientWidth + 1,
+      arrowsHidden: $('tab-scroll-previous').hidden && $('tab-scroll-next').hidden,
+    };
+  });
+  assert.deepEqual(decorativeOverflow, { scrolls: true, tabsFit: true, arrowsHidden: true },
+    'an underline past the tab edge does not show scroll arrows when all four tabs fit');
+  await page.evaluate(() => {
+    syncTabIndicator(true);
+    for (let i = 3; i < 14; i++) registerDocument({ documentId: 'extra-' + i, name: `Long document number ${i}.md`, path: `/folder/${i}.md`, content: '', saved: '', active: true });
+  });
   assert.ok(await page.locator('#tab-list .tab-item').first().evaluate(el=>el.getBoundingClientRect().width)<180,'tabs shrink before overflowing');
-  assert.equal(await page.locator('#tab-scroll-next').isVisible(),true);
+  const scrollRight = page.locator('#tab-scroll-next');
+  await scrollRight.click();
+  await page.waitForFunction(() => $('tab-list').scrollLeft > 0);
   const original=await page.evaluate(()=>current.documentId);
   await page.keyboard.press('Control+Tab');await page.waitForFunction(id=>current.documentId!==id&&!busy,original);
   const forward=await page.evaluate(()=>current.documentId);assert.notEqual(forward,original);

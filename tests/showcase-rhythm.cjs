@@ -3,7 +3,11 @@ const { openEditor } = require('./editor-browser.cjs');
 
 const source = `# Showcase
 
-> A callout-like quote that should share the rounded card language.
+> A standard blockquote.
+>
+> > A nested blockquote.
+>
+> Back to the outer quote.
 
 ## 5. Mathematics
 
@@ -50,7 +54,34 @@ Text.
       };
     });
     assert.equal(rhythm.quoteRadius, 0, 'blockquotes use straight edges without a card radius');
-    assert.equal(rhythm.quoteBorder, 3, 'the callout keeps its accent edge');
+    assert.equal(rhythm.quoteBorder, 3, 'the outer quote has a clear accent edge');
+    const quotes = await page.evaluate(() => {
+      const read = () => {
+        const outer = getComputedStyle(document.querySelector('#preview blockquote'));
+        const inner = getComputedStyle(document.querySelector('#preview blockquote blockquote'));
+        return {
+          outerTint: outer.backgroundColor,
+          outerRule: outer.borderInlineStartColor,
+          innerTint: inner.backgroundColor,
+          innerRule: inner.borderInlineStartColor,
+          innerRuleWidth: parseFloat(inner.borderInlineStartWidth)
+        };
+      };
+      const accent = document.documentElement.style.getPropertyValue('--accent');
+      document.documentElement.style.setProperty('--accent', '#3c85c0');
+      const first = read();
+      document.documentElement.style.setProperty('--accent', '#bd7027');
+      const second = read();
+      if (accent) document.documentElement.style.setProperty('--accent', accent);
+      else document.documentElement.style.removeProperty('--accent');
+      return { first, second };
+    });
+    assert.notEqual(quotes.first.outerTint, 'rgba(0, 0, 0, 0)', 'the outer quote has a tint');
+    assert.notEqual(quotes.first.outerTint, quotes.second.outerTint, 'the tint follows the theme accent');
+    assert.notEqual(quotes.first.outerRule, quotes.second.outerRule, 'the outer rule follows the theme accent');
+    assert.equal(quotes.first.innerTint, 'rgba(0, 0, 0, 0)', 'nested quotes do not stack tints');
+    assert.equal(quotes.first.innerRule, quotes.second.innerRule, 'nested rules stay neutral');
+    assert.equal(quotes.first.innerRuleWidth, 2, 'nested rules are thinner than the outer rule');
     assert.ok(rhythm.mathTop <= 10 && rhythm.mathBottom <= 10, 'math blocks use denser vertical padding');
     assert.ok(rhythm.diagramTop >= 32 && rhythm.diagramBottom >= 10, 'Edit leaves room for the code fence controls');
     await page.evaluate(() => setDocumentMode('reading'));

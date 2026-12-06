@@ -280,6 +280,7 @@ fn build_document(body: &str, has_math: bool, theme: &ExportTheme) -> Result<Str
     css.push(';');
     css.push('}');
     css.push_str(BASE_CSS);
+    css.push_str(include_str!("../ui/markdown-quotes.css"));
     css.push_str(&FONT_CSS);
     if has_math {
         css.push_str(&KATEX_CSS);
@@ -929,8 +930,6 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown .source.json .dictionary.key .string{color:var(--blue)}
 .markdown .source.diff .markup.deleted{color:var(--red)}
 .markdown .source.diff .markup.inserted{color:var(--green)}
-.markdown blockquote{margin:1.4em 0;border-left:3px solid var(--accent);padding:10px 18px;color:var(--muted);background:var(--hover);border-radius:10px}
-.markdown blockquote>:last-child{margin-bottom:0}
 .markdown .markdown-alert{padding:15px 18px;color:var(--fg);border-left:3px solid var(--accent);border-radius:10px;background:var(--hover)}
 .markdown .markdown-alert-title{display:flex;align-items:center;gap:.45em;margin:0 0 .35em;color:var(--accent);font-weight:700}
 .markdown .markdown-alert-icon{width:1.05em;height:1.05em;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}

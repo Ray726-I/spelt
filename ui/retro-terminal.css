@@ -29,7 +29,6 @@
 :root[data-theme="retro-terminal"] .document-tab[aria-selected="true"] { background:#24412c; box-shadow:inset 0 -2px #85dc9b; }
 :root[data-theme="retro-terminal"] .markdown h1,
 :root[data-theme="retro-terminal"] .markdown h2 { border-bottom:1px solid #365b40; padding-bottom:.22em; }
-:root[data-theme="retro-terminal"] .markdown blockquote { border-left:3px solid #85dc9b; background:#182b1e; }
 :root[data-theme="retro-terminal"] .markdown pre { border:1px solid #365b40; border-radius:2px; }
 :root[data-theme="retro-terminal"] .icon-button,
 :root[data-theme="retro-terminal"] .menubar-button,

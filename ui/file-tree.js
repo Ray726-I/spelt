@@ -106,7 +106,9 @@ async function applyTreeResult(result) {
   if (!result) return;
   for (const update of Array.isArray(result.documents) ? result.documents : []) {
     const doc = documents.get(update.documentId); if (!doc) continue;
+    const pathChanged = doc.path !== update.path;
     doc.path = update.path; doc.name = update.name || basename(update.path || doc.path);
+    if (pathChanged) { clearDocumentSaveFailure(doc); scheduleAutomaticSave(doc); }
     if (doc.originalPath) doc.originalPath = remapTreePath(doc.originalPath, result);
     if (doc.content !== doc.saved) { doc.revision = (doc.revision || 0) + 1; recoveryWriter.changed(doc); await recoveryWriter.flush(doc); }
   }
@@ -181,6 +183,7 @@ async function trashTreeEntry(entry) {
       const oldPath = doc.path;
       if (kept.has(doc.documentId)) {
         doc.path = null; doc.originalPath = oldPath; doc.name = `Untitled ${++unnamedNumber}.md`; doc.saved = null;
+        clearDocumentSaveFailure(doc); scheduleAutomaticSave(doc);
         doc.revision = (doc.revision || 0) + 1; recoveryWriter.changed(doc); await recoveryWriter.flush(doc);
       } else {
         // Native trash has committed. Close clean sessions without a second prompt.

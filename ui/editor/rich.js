@@ -487,15 +487,70 @@ export function createRichEditor(parent, options) {
     return tr.doc.eq(candidate.doc) ? tr : null;
   }
 
-  function commitCandidate(candidate, nextSelection, typing, sourceEdit, incremental) {
-    const pmAnchor = sourceToRich(candidate, nextSelection.anchor);
-    const pmHead = sourceToRich(candidate, nextSelection.head);
+  function preserveSelectionForTransaction(tr, previousSelection, candidate, fallbackSelection) {
+    try {
+      if (previousSelection instanceof AllSelection) return new AllSelection(tr.doc);
+      const unchangedSize = tr.doc.content.size === view.state.doc.content.size;
+      if (previousSelection instanceof CellSelection) {
+        const anchorResult = tr.mapping.mapResult(previousSelection.$anchorCell.pos, 1);
+        const headResult = tr.mapping.mapResult(previousSelection.$headCell.pos, 1);
+        const anchorPos = !anchorResult.deleted ? anchorResult.pos : (unchangedSize ? previousSelection.$anchorCell.pos : -1);
+        const headPos = !headResult.deleted ? headResult.pos : (unchangedSize ? previousSelection.$headCell.pos : -1);
+        const anchorRole = anchorPos >= 0 ? tr.doc.nodeAt(anchorPos)?.type.spec.tableRole : null;
+        const headRole = headPos >= 0 ? tr.doc.nodeAt(headPos)?.type.spec.tableRole : null;
+        if ((anchorRole === 'cell' || anchorRole === 'header_cell') && (headRole === 'cell' || headRole === 'header_cell')) {
+          return CellSelection.create(tr.doc, anchorPos, headPos);
+        }
+      } else if (previousSelection instanceof NodeSelection) {
+        const result = tr.mapping.mapResult(previousSelection.from, 1);
+        const pos = !result.deleted ? result.pos : (unchangedSize ? previousSelection.from : -1);
+        if (pos >= 0 && tr.doc.nodeAt(pos)?.type === previousSelection.node.type) {
+          return NodeSelection.create(tr.doc, pos);
+        }
+      } else if (previousSelection instanceof TextSelection) {
+        if (unchangedSize && previousSelection.anchor <= tr.doc.content.size && previousSelection.head <= tr.doc.content.size) {
+          const $anchor = tr.doc.resolve(previousSelection.anchor);
+          const $head = tr.doc.resolve(previousSelection.head);
+          if ($anchor.parent.type === previousSelection.$anchor.parent.type && $head.parent.type === previousSelection.$head.parent.type) {
+            return TextSelection.create(tr.doc, previousSelection.anchor, previousSelection.head);
+          }
+        }
+      }
+    } catch {}
+    const pmAnchor = sourceToRich(candidate, fallbackSelection.anchor);
+    const pmHead = sourceToRich(candidate, fallbackSelection.head);
+    return TextSelection.between(tr.doc.resolve(pmAnchor), tr.doc.resolve(pmHead));
+  }
+
+  function commitCandidate(candidate, nextSelection, typing, sourceEdit, incremental, preserveSelection = false) {
+    const previousSelection = preserveSelection ? view.state.selection : null;
+    const previousBookmark = preserveSelection && bookmarkRange(view.state) ? { ...bookmark } : null;
+    const previousStoredMarks = preserveSelection ? view.state.storedMarks : null;
+    const previousTabSelection = preserveSelection && tabSelection ? { ...tabSelection } : null;
+    const scroller = preserveSelection ? (options.scroller || null) : null;
+    const scrollTop = scroller ? scroller.scrollTop : null;
+    const scrollLeft = scroller ? scroller.scrollLeft : null;
     let tr;
     try {
       tr = (incremental && localSourceTransaction(candidate))
         || view.state.tr.replaceWith(0, view.state.doc.content.size, candidate.doc.content);
-      tr = tr.setSelection(TextSelection.between(tr.doc.resolve(pmAnchor), tr.doc.resolve(pmHead)));
-      tr.setMeta('folio-source-commit', { model: candidate, selection: nextSelection, typing, sourceEdit });
+      if (preserveSelection) {
+        tr = tr.setSelection(preserveSelectionForTransaction(tr, previousSelection, candidate, nextSelection));
+        if (previousStoredMarks) tr = tr.setStoredMarks(previousStoredMarks);
+      } else {
+        const pmAnchor = sourceToRich(candidate, nextSelection.anchor);
+        const pmHead = sourceToRich(candidate, nextSelection.head);
+        tr = tr.setSelection(TextSelection.between(tr.doc.resolve(pmAnchor), tr.doc.resolve(pmHead)));
+      }
+      tr.setMeta('folio-source-commit', {
+        model: candidate,
+        selection: nextSelection,
+        typing,
+        sourceEdit,
+        preserveSelection,
+        previousBookmark,
+        previousTabSelection
+      });
     } catch {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
       return false;
@@ -508,6 +563,13 @@ export function createRichEditor(parent, options) {
     catch {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
       return false;
+    }
+    if (preserveSelection && scroller && (scroller.scrollTop !== scrollTop || scroller.scrollLeft !== scrollLeft)) {
+      const behavior = scroller.style.scrollBehavior;
+      scroller.style.scrollBehavior = 'auto';
+      scroller.scrollTop = scrollTop;
+      scroller.scrollLeft = scrollLeft;
+      scroller.style.scrollBehavior = behavior;
     }
     return commitOutcome === true;
   }
@@ -562,11 +624,22 @@ export function createRichEditor(parent, options) {
     // Command insertions may want the caret inside the syntax they just added
     // (for example the URL of a new link). Offsets are relative to `insert` so
     // the caller never has to reason about the surrounding source bytes.
-    const relativeAnchor = nextSelection ? nextSelection.anchor : insert.length;
-    const relativeHead = nextSelection ? nextSelection.head : insert.length;
-    const anchor = Math.max(0, Math.min(patched.source.length, from + relativeAnchor));
-    const head = Math.max(0, Math.min(patched.source.length, from + relativeHead));
-    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert }, incremental);
+    const preserveSelection = origin === 'task' && !nextSelection;
+    let anchor, head;
+    if (preserveSelection) {
+      const current = sourceSelection(view.state);
+      const delta = insert.length - (to - from);
+      const shiftPos = pos => Math.max(0, Math.min(patched.source.length,
+        pos <= from ? pos : pos >= to ? pos + delta : from + insert.length));
+      anchor = shiftPos(current.anchor);
+      head = shiftPos(current.head);
+    } else {
+      const relativeAnchor = nextSelection ? nextSelection.anchor : insert.length;
+      const relativeHead = nextSelection ? nextSelection.head : insert.length;
+      anchor = Math.max(0, Math.min(patched.source.length, from + relativeAnchor));
+      head = Math.max(0, Math.min(patched.source.length, from + relativeHead));
+    }
+    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert }, incremental, preserveSelection);
     return { handled: true, committed };
   }
 
@@ -3241,7 +3314,22 @@ export function createRichEditor(parent, options) {
         view.updateState(result.state);
         options.onContext?.(currentContext(result.state));
         try { syncTableChrome(); } catch {}
-        setBookmark(commit.selection.anchor, commit.selection.head, result.state);
+        if (commit.preserveSelection) {
+          if (commit.previousBookmark) {
+            setBookmark(commit.previousBookmark.anchor, commit.previousBookmark.head, result.state, commit.previousBookmark.all);
+          } else {
+            bookmark = null;
+          }
+          if (commit.previousTabSelection
+              && commit.previousTabSelection.from === result.state.selection.from
+              && commit.previousTabSelection.to === result.state.selection.to
+              && commit.previousTabSelection.anchor === result.state.selection.anchor
+              && commit.previousTabSelection.head === result.state.selection.head) {
+            tabSelection = commit.previousTabSelection;
+          }
+        } else {
+          setBookmark(commit.selection.anchor, commit.selection.head, result.state);
+        }
         commitOutcome = true;
         options.onChange(model.source, sourceSelection(result.state), beforeSelection, commit.typing, composition);
         activePopup?.update?.();

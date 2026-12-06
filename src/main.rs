@@ -2316,8 +2316,20 @@ fn search_folder_filtered(
         query,
         include,
         exclude,
+        &[],
         &|| false,
     ))
+}
+
+fn folder_search_path_key(path: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        std::borrow::Cow::Owned(path.replace('\\', "/").to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        std::borrow::Cow::Borrowed(path)
+    }
 }
 
 fn search_folder_entries(
@@ -2326,6 +2338,7 @@ fn search_folder_entries(
     query: &str,
     include: &str,
     exclude: &str,
+    open_paths: &[String],
     cancelled: &dyn Fn() -> bool,
 ) -> SearchResults {
     use std::{borrow::Cow, io::Read};
@@ -2341,9 +2354,16 @@ fn search_folder_entries(
     let mut budget = 16 * 1024 * 1024_u64;
     let mut ascii_folded = String::new();
     let filter_includes = include.split(',').any(|pattern| !pattern.trim().is_empty());
+    let open_paths: std::collections::HashSet<_> = open_paths
+        .iter()
+        .map(|path| folder_search_path_key(path))
+        .collect();
     for entry in entries.iter().filter(|entry| !entry.directory) {
         if cancelled() {
             return SearchResults::cancelled();
+        }
+        if !open_paths.is_empty() && open_paths.contains(&folder_search_path_key(&entry.path)) {
+            continue;
         }
         let relative = Path::new(&entry.path)
             .strip_prefix(path)
@@ -2461,6 +2481,7 @@ async fn search_folder(
     query: String,
     include: Option<String>,
     exclude: Option<String>,
+    open_paths: Option<Vec<String>>,
     request_id: u64,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
@@ -2532,6 +2553,7 @@ async fn search_folder(
             &query,
             include.as_deref().unwrap_or(""),
             exclude.as_deref().unwrap_or(""),
+            open_paths.as_deref().unwrap_or_default(),
             &cancelled,
         );
         Ok(if cancelled() {
@@ -4098,6 +4120,28 @@ mod document_action_tests {
         let result = search_folder_filtered(directory.path(), "needle", "", "archive").unwrap();
         assert_eq!(result.results.len(), 1);
         assert!(!result.truncated);
+    }
+
+    #[test]
+    fn folder_search_excludes_open_buffers_before_applying_limits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let open = root.join("a-open.md");
+        fs::write(&open, "needle\n".repeat(110)).unwrap();
+        fs::write(root.join("z-closed.md"), "needle here").unwrap();
+        let scan = scan_folder(&root).unwrap();
+        let results = search_folder_entries(
+            &root,
+            &scan,
+            "needle",
+            "",
+            "",
+            &[open.to_string_lossy().into_owned()],
+            &|| false,
+        );
+        assert_eq!(results.results.len(), 1);
+        assert_eq!(results.results[0].name, "z-closed.md");
+        assert!(!results.truncated);
     }
 
     #[test]

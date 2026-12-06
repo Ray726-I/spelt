@@ -69,15 +69,24 @@ function foldedSearchSpan(text, query) {
   }
   return { from: ranges[at][0], to: ranges[at + needle.length - 1][1] };
 }
+function folderSearchBuffers(folder) {
+  const buffers = new Map();
+  for (const doc of [...documents.values(), current]) {
+    if (doc.active && isWithin(doc.path || '', folder)) buffers.set(pathKey(doc.path), doc);
+  }
+  return buffers;
+}
 async function searchFolderContents(restoreMatch = null) {
   const epoch = ++grepEpoch, folder = activeFolder?.path, options = parseFolderSearch($('folder-search-input').value), {query, include, exclude} = options;
   const results = $('folder-search-results'), status = $('folder-search-status');
   results.replaceChildren();
   if (!folder || !query) { status.textContent = 'Type to search folder contents.'; return; }
   grepResultsFolder = folder; status.textContent = 'Searching…';
+  const openBeforeSearch = folderSearchBuffers(folder);
   try {
     grepPending = epoch;
-    const response = await invoke('search_folder', { query, include, exclude, requestId: nextFolderSearchRequest() }).finally(() => {
+    const openPaths = [...openBeforeSearch.values()].map(doc => doc.path);
+    const response = await invoke('search_folder', { query, include, exclude, openPaths, requestId: nextFolderSearchRequest() }).finally(() => {
       if (grepPending === epoch) grepPending = null;
     });
     if (epoch !== grepEpoch || activeFolder?.path !== folder) return;
@@ -87,11 +96,11 @@ async function searchFolderContents(restoreMatch = null) {
     }
     let hits = Array.isArray(response?.results) ? response.results : [], limited = Boolean(response?.truncated);
     hits = hits.filter(hit => hit && typeof hit === 'object' && typeof hit.path === 'string' && hit.path);
-    // Every open buffer is authoritative for its path, including inactive
-    // tabs whose unsaved edits are absent from the native disk search.
-    const buffers = new Map();
-    for (const doc of [...documents.values(), current]) {
-      if (doc.active && isWithin(doc.path || '', folder)) buffers.set(pathKey(doc.path), doc);
+    // Tabs can open or close while the scan is running. Reconcile the disk
+    // exclusions before merging matches from the latest in-memory text.
+    const buffers = folderSearchBuffers(folder);
+    if (buffers.size !== openBeforeSearch.size || [...buffers.keys()].some(path => !openBeforeSearch.has(path))) {
+      return searchFolderContents(restoreMatch);
     }
     const pathAllowed = folderPathFilter(folder, options);
     hits = hits.filter(hit => !buffers.has(pathKey(hit.path)) && pathAllowed(hit.path));

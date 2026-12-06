@@ -68,6 +68,25 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.waitForFunction(()=>document.getElementById('folder-search-status').textContent.startsWith('0 matching'));
   await page.evaluate(async()=>{ releaseOldSearch(); await Promise.resolve(); });
   assert.equal(await page.locator('#folder-search-results .grep-match').count(),0,'late replies cannot restore stale results');
+  await page.evaluate(() => {
+   const base = window.__TAURI__.core.invoke;
+   const openPath = current.path;
+   editor.replaceContent('# Rewritten open buffer\n');
+   window.__TAURI__.core.invoke = (command, args) => {
+    if (command !== 'search_folder') return base(command, args);
+    const hits = [
+     ...Array.from({ length: 101 }, (_, index) => ({ path: openPath, line: index + 1, snippet: 'unique term' })),
+     { path: '/tmp/notes/z-closed.md', line: 1, snippet: 'unique term' }
+    ].filter(hit => !args.openPaths?.includes(hit.path));
+    return Promise.resolve({ results: hits.slice(0, 100), truncated: hits.length > 100 });
+   };
+  });
+  await page.locator('#folder-search-input').fill('unique term');
+  await page.waitForFunction(() => $('folder-search-status').textContent.includes('matching'));
+  assert.equal(await page.locator('#folder-search-status').textContent(), '1 matching line in 1 file',
+    'an open buffer with stale disk matches does not consume the native results cap');
+  assert.equal(await page.locator('#folder-search-results h3').textContent(), 'z-closed.md');
+  await page.evaluate(() => editor.undo());
   await page.getByRole('button',{name:'Files',exact:true}).click();
   assert.equal(await page.locator('#folder-search').isHidden(),true);
   assert.equal(await page.locator('#file-browser').isVisible(),true);

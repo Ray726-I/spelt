@@ -275,26 +275,41 @@ export function createRichEditor(parent, options) {
     }, { root: options.scroller || null, rootMargin: '400px' })
     : null;
   function viewportWork(dom) {
-    let visible = !widgetObserver, pending = null, running;
-    function flush(printing = false) {
+    let visible = !widgetObserver, pending = null, running, timer = 0;
+    function pause() {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+    }
+    function run(printing = false) {
+      pause();
       if (suspended || !pending) return running;
-      const work = pending;
+      const { work } = pending;
       pending = null;
       running = work(printing);
       return running;
     }
+    function flush(printing = false) {
+      if (suspended || !pending) return running;
+      if (printing || !pending.delay) return run(printing);
+      if (!timer) timer = setTimeout(run, pending.delay);
+      return running;
+    }
     const widget = {
-      schedule(work, force = false) {
-        pending = work;
+      schedule(work, { force = false, delay = 0 } = {}) {
+        pause();
+        pending = { work, delay };
         if (visible || force) return flush();
       },
       setVisible(next) {
         visible = next;
         if (visible) flush();
+        else pause();
       },
+      pause,
       resume() { if (visible) flush(); },
       flush,
       dispose() {
+        pause();
         widgetObserver?.unobserve(dom);
         widgets.delete(dom);
         pending = null;
@@ -786,7 +801,7 @@ export function createRichEditor(parent, options) {
             if (printing && img.decode) await img.decode().catch(() => {});
           } else caption.textContent = image.error || 'Image unavailable or image memory limit reached. Its source is preserved.';
         } catch { if (current === generation) caption.textContent = 'Image unavailable. Its source is preserved.'; }
-      }, consent);
+      }, { force: consent });
     };
     const refresh = () => render(); render(); mediaRefreshers.add(refresh);
     return { dom, update(next) { if (next.type !== node.type) return false; if (next.eq(node)) return true; node = next; render(); return true; }, stopEvent: () => true, ignoreMutation: () => true, destroy() { generation++; widget.dispose(); lease.release(); mediaRefreshers.delete(refresh); mediaOnResume.delete(refresh); } };
@@ -891,64 +906,62 @@ export function createRichEditor(parent, options) {
     // continue to represent the same part of a long line.
     pre.addEventListener('scroll', () => { highlight.scrollLeft = pre.scrollLeft; }, { passive: true });
     const code = document.createElement('code'); pre.append(code);
-    let generation = 0, source = null, theme = null, abortController = null, renderTimer = 0;
-    let highlightGeneration = 0, highlightTimer = 0, highlightedSource = null, highlightedLanguage = null;
+    let generation = 0, source = null, theme = null, abortController = null;
+    let highlightGeneration = 0, highlightedSource = null, highlightedLanguage = null;
     const widget = viewportWork(dom);
     dom.addEventListener('focusin', () => dom.classList.add('code-editing'));
     dom.addEventListener('focusout', () => requestAnimationFrame(() => { if (!dom.contains(document.activeElement)) dom.classList.remove('code-editing'); }));
     const clearHighlight = () => {
-      highlightGeneration++; clearTimeout(highlightTimer);
+      highlightGeneration++;
       highlightCode.replaceChildren(); dom.classList.remove('code-highlighted');
       highlightedSource = null; highlightedLanguage = null;
     };
-    const scheduleHighlight = language => {
+    const highlightFence = async language => {
       const sourceText = node.textContent;
       if (sourceText === highlightedSource && language === highlightedLanguage) return;
       highlightedSource = sourceText; highlightedLanguage = language;
-      const current = ++highlightGeneration; clearTimeout(highlightTimer);
+      const current = ++highlightGeneration;
       // Keep the real text visible until fresh tokens for this exact source
       // arrive; never show a stale highlight over changed code.
       dom.classList.remove('code-highlighted');
       if (!options.highlightCode || !sourceText || sourceText.length > 200000) { highlightCode.replaceChildren(); return; }
-      highlightTimer = setTimeout(async () => {
-        try {
-          const html = await options.highlightCode(sourceText, language);
-          if (current !== highlightGeneration) return;
-          if (suspended) { highlightedSource = null; mediaOnResume.add(render); return; }
-          const template = document.createElement('template');
-          template.innerHTML = String(html || '');
-          const source = template.content.querySelector('pre code') || template.content;
-          const copy = document.createDocumentFragment();
-          // Copy text and token spans only; never inject arbitrary markup.
-          const copyTokens = (from, to) => {
-            for (const child of from.childNodes) {
-              if (child.nodeType === Node.TEXT_NODE) to.append(document.createTextNode(child.nodeValue));
-              else if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'SPAN') {
-                const span = document.createElement('span');
-                for (const name of child.classList) if (/^[a-z0-9_-]+$/i.test(name)) span.classList.add(name);
-                copyTokens(child, span); to.append(span);
-              } else copyTokens(child, to);
-            }
-          };
-          copyTokens(source, copy);
-          if (copy.textContent === sourceText + '\n') {
-            const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
-            let last, current;
-            while ((current = walker.nextNode())) last = current;
-            last.nodeValue = last.nodeValue.slice(0, -1);
+      try {
+        const html = await options.highlightCode(sourceText, language);
+        if (current !== highlightGeneration) return;
+        if (suspended) { highlightedSource = null; mediaOnResume.add(render); return; }
+        const template = document.createElement('template');
+        template.innerHTML = String(html || '');
+        const source = template.content.querySelector('pre code') || template.content;
+        const copy = document.createDocumentFragment();
+        // Copy text and token spans only; never inject arbitrary markup.
+        const copyTokens = (from, to) => {
+          for (const child of from.childNodes) {
+            if (child.nodeType === Node.TEXT_NODE) to.append(document.createTextNode(child.nodeValue));
+            else if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'SPAN') {
+              const span = document.createElement('span');
+              for (const name of child.classList) if (/^[a-z0-9_-]+$/i.test(name)) span.classList.add(name);
+              copyTokens(child, span); to.append(span);
+            } else copyTokens(child, to);
           }
-          highlightCode.replaceChildren(copy);
-          highlight.scrollLeft = pre.scrollLeft;
-          dom.classList.toggle('code-highlighted', highlightCode.textContent === sourceText && highlightCode.childNodes.length > 0);
-        } catch { if (current === highlightGeneration) { highlightCode.replaceChildren(); dom.classList.remove('code-highlighted'); } }
-      }, dom.classList.contains('code-editing') ? 250 : 60);
+        };
+        copyTokens(source, copy);
+        if (copy.textContent === sourceText + '\n') {
+          const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+          let last, current;
+          while ((current = walker.nextNode())) last = current;
+          last.nodeValue = last.nodeValue.slice(0, -1);
+        }
+        highlightCode.replaceChildren(copy);
+        highlight.scrollLeft = pre.scrollLeft;
+        dom.classList.toggle('code-highlighted', highlightCode.textContent === sourceText && highlightCode.childNodes.length > 0);
+      } catch { if (current === highlightGeneration) { highlightCode.replaceChildren(); dom.classList.remove('code-highlighted'); } }
     };
     const render = () => {
       if (suspended) { mediaOnResume.add(render); return; }
       syncFenceInfo();
       const language = node.attrs.params.trim().split(/\s/)[0]; dom.dataset.language = language;
       if (language === 'math') {
-        clearHighlight(); clearTimeout(renderTimer); renderTimer = 0; abortController?.abort(); source = null; theme = null;
+        clearHighlight(); abortController?.abort(); abortController = null; source = null; theme = null;
         dom.classList.remove('mermaid-host'); delete dom.dataset.mermaidSource; delete dom.dataset.diagramState;
         pre.hidden = true;
         if (pre.parentNode !== dom || drawing.parentNode !== dom) dom.replaceChildren(fenceInfo, drawing, pre);
@@ -968,14 +981,13 @@ export function createRichEditor(parent, options) {
         });
       }
       if (language.toLowerCase() !== 'mermaid') {
-        generation++; clearTimeout(renderTimer); renderTimer = 0; abortController?.abort(); source = null; theme = null;
+        generation++; abortController?.abort(); abortController = null; source = null; theme = null;
         dom.classList.remove('mermaid-host'); delete dom.dataset.mermaidSource; delete dom.dataset.diagramState;
         code.className = /^[a-z0-9_+#.-]+$/i.test(language) ? `language-${language}` : '';
         pre.hidden = false;
         if (pre.parentNode !== dom || highlight.nextSibling !== pre) dom.replaceChildren(fenceInfo, highlight, pre);
         if (highlightedSource !== null && (highlightedSource !== node.textContent || highlightedLanguage !== language)) clearHighlight();
-        widget.schedule(() => scheduleHighlight(language));
-        return;
+        return widget.schedule(() => highlightFence(language), { delay: dom.classList.contains('code-editing') ? 250 : 60 });
       }
       clearHighlight();
       dom.classList.add('mermaid-host'); dom.dataset.mermaidSource = node.textContent;
@@ -987,7 +999,7 @@ export function createRichEditor(parent, options) {
       // stale. Invalidate it immediately, but debounce the next render and keep
       // the previous SVG visible: the diagram should update after typing
       // settles, not flash through a placeholder on every character.
-      generation++; clearTimeout(renderTimer); abortController?.abort(); abortController = null;
+      generation++; abortController?.abort(); abortController = null;
       source = text; theme = nextTheme; dom.dataset.themeRevision = String(theme);
       dom.dataset.diagramState = 'rendering';
       const current = generation, hadDiagram = Boolean(drawing.querySelector('svg'));
@@ -995,7 +1007,6 @@ export function createRichEditor(parent, options) {
       code.className = '';
       if (!hadDiagram) drawing.textContent = 'Rendering diagram…';
       const draw = async () => {
-        renderTimer = 0;
         if (current !== generation) return;
         const pending = new AbortController();
         abortController = pending;
@@ -1017,14 +1028,11 @@ export function createRichEditor(parent, options) {
           dom.dataset.diagramState = 'error';
         } finally { if (abortController === pending) abortController = null; }
       };
-      return widget.schedule(printing => {
-        if (printing || !hadDiagram) return draw();
-        renderTimer = setTimeout(draw, 120);
-      });
+      return widget.schedule(draw, { delay: hadDiagram ? 120 : 0 });
     };
     const pause = () => {
-      if (!renderTimer && !abortController) return;
-      generation++; clearTimeout(renderTimer); renderTimer = 0;
+      if (!abortController) return;
+      generation++;
       abortController?.abort(); abortController = null;
       source = null;
       mediaOnResume.add(render);
@@ -1032,7 +1040,7 @@ export function createRichEditor(parent, options) {
     const refreshLock = () => { fenceInfo.disabled = options.isLocked(); };
     render(); refreshers.add(refreshLock); mediaRefreshers.add(render); mediaOnSuspend.add(pause);
     requestAnimationFrame(() => { if (dom.isConnected) syncFenceInfo(); });
-    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; clearTimeout(renderTimer); clearTimeout(highlightTimer); highlightGeneration++; abortController?.abort(); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
+    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
   }
   // Reading selections may start, cross and end inside a rendered projection
   // or inline element. ProseMirror maps any DOM position inside an atom to
@@ -1835,7 +1843,9 @@ export function createRichEditor(parent, options) {
       });
     }
     const widget = viewportWork(dom);
+    let destroyed = false;
     const render = () => {
+      if (destroyed) return;
       if (suspended) { mediaOnResume.add(render); return; }
       const current = ++generation;
       const source = node.textContent;
@@ -1901,7 +1911,7 @@ export function createRichEditor(parent, options) {
         }
         return false;
       },
-      destroy() { generation++; removeListeners(); }
+      destroy() { destroyed = true; generation++; removeListeners(); }
     };
   }
   function dividerTransaction(state, start, end) {
@@ -4926,6 +4936,7 @@ export function createRichEditor(parent, options) {
     applyFolioRanges([]);
     for (const node of paintedRenderedNodes) node.classList.remove('folio-rendered-selected');
     paintedRenderedNodes.clear();
+    for (const widget of widgets.values()) widget.pause();
     for (const pause of mediaOnSuspend) pause();
     for (const control of tableControls) { control.hidden = true; control.remove(); }
   }

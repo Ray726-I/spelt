@@ -88,6 +88,59 @@ const source = [
       assert.notEqual(colors.key, colors.bool, `${theme}: JSON keys differ from booleans`);
     }
 
+    const lifecycle = await page.evaluate(async () => {
+      const mount = document.createElement('div');
+      document.body.append(mount);
+      const Observer = window.IntersectionObserver;
+      const create = (content, options) => {
+        // Make visibility deterministic so the test controls when timers start.
+        window.IntersectionObserver = undefined;
+        try {
+          return window.FolioEditor.create({
+            content, richParent: mount, onChange() {}, message() {}, remoteImages: () => false, ...options
+          });
+        } finally { window.IntersectionObserver = Observer; }
+      };
+      const fence = (language, text) => ['```' + language, text, '```', ''].join('\n');
+      let rawCalls = 0, highlightCalls = 0, diagramText = '';
+      const raw = create('<details>\n<summary>Old</summary>\nText\n</details>\n', {
+        async renderExtension() { rawCalls++; return '<p>Rendered</p>'; }
+      });
+      raw.replaceContent('Replacement.');
+      await Promise.resolve();
+      raw.destroy();
+
+      const fenced = create(fence('js', 'const answer = 42;'), {
+        async highlightCode() { highlightCalls++; return '<span>const answer = 42;</span>'; }
+      });
+      fenced.suspend();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      const parkedHighlightCalls = highlightCalls;
+      fenced.resume();
+      await fenced.preparePrint();
+      const printedHighlight = mount.querySelector('.code-highlight code')?.textContent;
+      fenced.destroy();
+
+      const diagram = create(fence('mermaid', 'graph TD;\nA-->B;'), {
+        themeRevision: () => 0,
+        async renderDiagram(text) {
+          diagramText = text;
+          return { ok: true, sanitized: true, svg: '<svg><text>Diagram</text></svg>' };
+        }
+      });
+      await diagram.preparePrint();
+      diagram.replaceContent(fence('mermaid', 'graph TD;\nB-->C;'));
+      await diagram.preparePrint();
+      diagram.destroy();
+      mount.remove();
+      return { rawCalls, parkedHighlightCalls, printedHighlight, diagramText };
+    });
+    assert.deepEqual(lifecycle, {
+      rawCalls: 0,
+      parkedHighlightCalls: 0,
+      printedHighlight: 'const answer = 42;',
+      diagramText: 'graph TD;\nB-->C;'
+    }, 'widget work respects disposal, parking, and print readiness');
     assert.deepEqual(errors, []);
     console.log('PASS: rich fenced code keeps editable source while showing safe native token highlighting; Mermaid is unaffected.');
   } catch (error) {

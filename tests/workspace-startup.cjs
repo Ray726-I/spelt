@@ -8,8 +8,14 @@ const { openEditor } = require('./editor-browser.cjs');
   const session = await openEditor('# Startup\n\n' + 'A paragraph.\n\n'.repeat(90));
   try {
     const { page } = session;
+    const openScenario = scenario => {
+      const url = new URL(page.url());
+      url.searchParams.set('startup', scenario);
+      return page.goto(url.href);
+    };
     await page.addInitScript(({ explicitPath, restoredPath, folderPath }) => {
-      const unavailable = sessionStorage.getItem('test-stale-workspace') ? ['/tmp/missing.md', '/tmp/denied.md'] : [];
+      const scenario = new URLSearchParams(location.search).get('startup');
+      const unavailable = scenario === 'stale' ? ['/tmp/missing.md', '/tmp/denied.md'] : [];
       localStorage.setItem('folio.workspaceLayout', JSON.stringify({
         paths: [restoredPath, ...unavailable], activePath: restoredPath, folder: { path: folderPath, expanded: [folderPath + '/notes'] },
         views: [{ path: restoredPath, mode: 'source', sourceScroll: 80 }]
@@ -24,14 +30,14 @@ const { openEditor } = require('./editor-browser.cjs');
       function instrument(value) {
         const original = value.core.invoke;
         value.core.invoke = (command, args) => {
-          if (command === 'bootstrap') return Promise.resolve({ paths: sessionStorage.getItem('test-restore-only') ? [] : [explicitPath], platform: 'linux' });
+          if (command === 'bootstrap') return Promise.resolve({ paths: scenario === 'restore-only' ? [] : [explicitPath], platform: 'linux' });
           if (command === 'open_document') {
             startupOpens.push(args);
             if (args.path.endsWith('/missing.md') || args.path.endsWith('/denied.md')) return Promise.reject(new Error(`Cannot open ${args.path}`));
             const id = args.path === explicitPath ? 'explicit' : 'restored';
             return Promise.resolve({ documentId: id, path: args.path, name: id + '.md', content: window.documentSource });
           }
-          if (command === 'open_folder' && sessionStorage.getItem('test-stale-workspace')) return Promise.reject(new Error('Workspace folder moved.'));
+          if (command === 'open_folder' && scenario === 'stale') return Promise.reject(new Error('Workspace folder moved.'));
           return original(command, args);
         };
         return value;
@@ -42,7 +48,7 @@ const { openEditor } = require('./editor-browser.cjs');
         set: value => { bridge = instrument(value); }
       });
     }, { explicitPath, restoredPath, folderPath });
-    await page.reload();
+    await openScenario('explicit');
     await page.waitForFunction(() => documents.size === 2 && !busy && !restoringWorkspace);
     const readerOutline = () => page.locator('#reader-scroll').evaluate(reader => getComputedStyle(reader).outlineStyle);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'reader-scroll');
@@ -58,19 +64,14 @@ const { openEditor } = require('./editor-browser.cjs');
     const position = await page.evaluate(() => $('document-source').scrollTop);
     assert.ok(Math.abs(position - 80) <= 2, `a restored tab remembers its reading position (got ${position})`);
 
-    await page.evaluate(() => sessionStorage.setItem('test-stale-workspace', '1'));
-    await page.reload();
-    await page.waitForFunction(() => documents.size === 2 && !restoringWorkspace);
+    await openScenario('stale');
+    await page.waitForFunction(() => documents.size === 2 && !busy && !restoringWorkspace && startupToasts.length > 0);
     assert.equal(await page.evaluate(() => current.path), explicitPath, 'a moved workspace folder cannot hide the explicit file');
     assert.equal(await page.evaluate(() => activeFolder), null, 'a moved workspace folder is not adopted');
     const toasts = await page.evaluate(() => startupToasts);
     assert.equal(toasts.length, 1, 'unavailable session items share one notice');
     assert.match(toasts[0], /Could not restore 3 workspace items/);
-    await page.evaluate(() => {
-      sessionStorage.removeItem('test-stale-workspace');
-      sessionStorage.setItem('test-restore-only', '1');
-    });
-    await page.reload();
+    await openScenario('restore-only');
     await page.waitForFunction(() => current.name === 'restored.md' && !busy && !restoringWorkspace);
     assert.equal(await readerOutline(), 'none', 'restoring a session does not outline the reader');
     assert.deepEqual(session.errors, []);

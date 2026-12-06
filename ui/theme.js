@@ -4,7 +4,7 @@ let omarchy = null, selectedTheme = preferences.get('theme', 'system');
 if (typeof selectedTheme !== 'string') selectedTheme = 'system';
 if (selectedTheme === 'retro-terminal' && preferences.get('labRetroEnabled', true) === false) selectedTheme = 'system';
 const themes = [
-  { id: 'retro-terminal', label: 'Retro Terminal', detail: 'Phosphor green on dark', swatch: '#85dc9b' },
+  { id: 'retro-terminal', label: 'Retro Terminal', detail: 'CRT phosphor green on dark', swatch: '#3ef377' },
   { id: 'system', label: 'System', detail: 'Follow light / dark appearance', swatch: 'linear-gradient(90deg, #fafafa 50%, #242424 50%)' },
   { id: 'paper', label: 'Adwaita Light', detail: 'Clean and familiar', swatch: '#fafafa' },
   { id: 'graphite', label: 'Adwaita Dark', detail: 'Soft charcoal', swatch: '#303030' },

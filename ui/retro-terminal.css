@@ -1,35 +1,1229 @@
+/* Retro Terminal — realistic CRT P31/P39 phosphor display and sharp TUI framing. */
+
 :root[data-theme="retro-terminal"] {
-  --bg:#101b15; --fg:#c8edcf; --surface:#17271d; --panel:#203329;
-  --hover:#2a4232; --accent:#85dc9b; --selection:#315d3d;
-  --selection-ink:#fff; --selection-wash:#477b54;
-  --green:#85dc9b; --red:#f09993; --yellow:#e4ce83; --blue:#9fcbd0; --purple:#cab5dc;
-  --font-ui:var(--font-mono); --font-reading:var(--font-mono);
+  --bg:#060e08;
+  --fg:#82f49b;
+  --surface:#0a160d;
+  --panel:#0d1d12;
+  --hover:#142b1b;
+  --accent:#3ef377;
+  --selection:#194427;
+  --selection-ink:#041007;
+  --selection-wash:#39d36a;
+  --muted:#4ea167;
+  --line:#1f4d2d;
+  --focus-ring:#3ef377;
+  --green:#46f480;
+  --red:#ff6e63;
+  --yellow:#f0c854;
+  --blue:#58e6d0;
+  --purple:#b7a2ff;
+  --font-ui:var(--font-mono);
+  --font-reading:var(--font-mono);
   color-scheme:dark;
 }
-/* A terminal treatment applies to the workspace, not to document contents. */
-:root[data-theme="retro-terminal"] .app-menubar,
-:root[data-theme="retro-terminal"] .document-tabs,
-:root[data-theme="retro-terminal"] #statusbar { border-color:#365b40; }
+
+/* ── Monospaced terminal cell rhythm ──────────────────────────────────────── */
+
+:root[data-theme="retro-terminal"] body {
+  letter-spacing:.015em;
+  font-variant-ligatures:none;
+}
+
 :root[data-theme="retro-terminal"] .markdown,
-:root[data-theme="retro-terminal"] .document-source { text-shadow:0 0 7px #79e09540; letter-spacing:0; }
+:root[data-theme="retro-terminal"] .document-source,
+:root[data-theme="retro-terminal"] #virtual-source,
+:root[data-theme="retro-terminal"] #virtual-source .cm-scroller,
 :root[data-theme="retro-terminal"] .markdown h1,
 :root[data-theme="retro-terminal"] .markdown h2,
-:root[data-theme="retro-terminal"] .markdown h3 { letter-spacing:0; }
-:root[data-theme="retro-terminal"] #reader-scroll,
-:root[data-theme="retro-terminal"] #companion-scroll { background-image:repeating-linear-gradient(to bottom, transparent 0, transparent 3px, #83d79a09 4px); }
-:root[data-theme="retro-terminal"] .button,
-:root[data-theme="retro-terminal"] .menu,
-:root[data-theme="retro-terminal"] .document-tab { border-radius:2px; }
+:root[data-theme="retro-terminal"] .markdown h3,
+:root[data-theme="retro-terminal"] .markdown h4,
+:root[data-theme="retro-terminal"] .markdown h5,
+:root[data-theme="retro-terminal"] .markdown h6,
+:root[data-theme="retro-terminal"] .welcome h1 {
+  letter-spacing:0;
+  font-variant-ligatures:none;
+}
 
-/* Retro Terminal: framed panes and crisp, phosphor-lit controls. */
-:root[data-theme="retro-terminal"] .sidebar,
-:root[data-theme="retro-terminal"] .sidebar-head,
-:root[data-theme="retro-terminal"] .headerbar,
-:root[data-theme="retro-terminal"] .reading-guide-toolbar { border-color:#365b40; }
-:root[data-theme="retro-terminal"] .document-tab[aria-selected="true"] { background:#24412c; box-shadow:inset 0 -2px #85dc9b; }
-:root[data-theme="retro-terminal"] .markdown h1,
-:root[data-theme="retro-terminal"] .markdown h2 { border-bottom:1px solid #365b40; padding-bottom:.22em; }
-:root[data-theme="retro-terminal"] .markdown pre { border:1px solid #365b40; border-radius:2px; }
-:root[data-theme="retro-terminal"] .icon-button,
-:root[data-theme="retro-terminal"] .menubar-button,
-:root[data-theme="retro-terminal"] .mode-button { border-radius:2px; }
+:root[data-theme="retro-terminal"] input,
+:root[data-theme="retro-terminal"] textarea,
+:root[data-theme="retro-terminal"] [contenteditable="true"],
+:root[data-theme="retro-terminal"] .ProseMirror,
+:root[data-theme="retro-terminal"] #virtual-source .cm-content {
+  caret-color:var(--accent);
+}
+
+/* ── CRT glass, static raster scanlines, and phosphor bloom ───────────────── */
+
+@media screen {
+  :root[data-theme="retro-terminal"]::before {
+    content:"";
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+    z-index:9998;
+    background:
+      radial-gradient(ellipse 92% 84% at 50% 44%,
+        rgba(62,243,119,.042) 0%,
+        rgba(6,14,8,0) 56%,
+        rgba(0,0,0,.46) 100%);
+    box-shadow:
+      inset 0 0 64px rgba(0,0,0,.66),
+      inset 0 0 18px rgba(0,0,0,.55),
+      inset 0 0 0 1px rgba(62,243,119,.24);
+  }
+
+  :root[data-theme="retro-terminal"]::after {
+    content:"";
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+    z-index:9999;
+    background-image:
+      repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 2px,
+        rgba(0,0,0,.26) 2px,
+        rgba(0,0,0,.26) 3px
+      );
+  }
+
+  :root[data-theme="retro-terminal"] #reader-scroll,
+  :root[data-theme="retro-terminal"] #companion-scroll,
+  :root[data-theme="retro-terminal"] .welcome {
+    background:
+      radial-gradient(ellipse 84% 72% at 50% 42%, #0c1d11 0%, #07120a 64%, #040905 100%);
+  }
+
+  :root[data-theme="retro-terminal"] .document-source,
+  :root[data-theme="retro-terminal"] #virtual-source .cm-editor {
+    background:transparent;
+  }
+
+  :root[data-theme="retro-terminal"] body {
+    text-shadow:0 0 6px rgba(62,243,119,.25);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown,
+  :root[data-theme="retro-terminal"] .document-source,
+  :root[data-theme="retro-terminal"] #virtual-source .cm-content,
+  :root[data-theme="retro-terminal"] .source-dialog textarea,
+  :root[data-theme="retro-terminal"] .state-inspector-output {
+    text-shadow:0 0 1px rgba(130,244,155,.42), 0 0 8px rgba(62,243,119,.26);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown h1,
+  :root[data-theme="retro-terminal"] .markdown h2,
+  :root[data-theme="retro-terminal"] .markdown h3,
+  :root[data-theme="retro-terminal"] .markdown strong,
+  :root[data-theme="retro-terminal"] .markdown b,
+  :root[data-theme="retro-terminal"] .markdown dt,
+  :root[data-theme="retro-terminal"] .welcome h1,
+  :root[data-theme="retro-terminal"] .document-tab[aria-selected="true"],
+  :root[data-theme="retro-terminal"] .command-item.active .command-label,
+  :root[data-theme="retro-terminal"] .folio-slash-row[aria-selected="true"] .folio-slash-label,
+  :root[data-theme="retro-terminal"] .outline-row .outline-link.active,
+  :root[data-theme="retro-terminal"] .folder-entry.selected {
+    color:#b5ffc4;
+    text-shadow:
+      0 0 2px rgba(176,255,194,.6),
+      0 0 10px rgba(62,243,119,.38),
+      0 0 20px rgba(62,243,119,.14);
+  }
+
+  :root[data-theme="retro-terminal"] .icon {
+    filter:drop-shadow(0 0 2.5px rgba(62,243,119,.32));
+  }
+
+  :root[data-theme="retro-terminal"] .navigation-rail button[aria-pressed="true"] .icon,
+  :root[data-theme="retro-terminal"] .icon-button[aria-pressed="true"] .icon,
+  :root[data-theme="retro-terminal"] #save.is-dirty .icon,
+  :root[data-theme="retro-terminal"] .command-item.active .icon,
+  :root[data-theme="retro-terminal"] .folio-slash-row[aria-selected="true"] .folio-slash-icon {
+    filter:drop-shadow(0 0 4px rgba(62,243,119,.62));
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .keyword,
+  :root[data-theme="retro-terminal"] .markdown .storage {
+    text-shadow:0 0 6px rgba(183,162,255,.32);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .string,
+  :root[data-theme="retro-terminal"] .markdown .source.diff .markup.inserted {
+    text-shadow:0 0 6px rgba(70,244,128,.32);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .constant,
+  :root[data-theme="retro-terminal"] .markdown .support {
+    text-shadow:0 0 6px rgba(240,200,84,.32);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .entity.name,
+  :root[data-theme="retro-terminal"] .markdown .source.json .dictionary.key .string {
+    text-shadow:0 0 6px rgba(88,230,208,.32);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .source.diff .markup.deleted {
+    text-shadow:0 0 6px rgba(255,110,99,.32);
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .comment {
+    text-shadow:none;
+  }
+
+  /* Critical exclusions: transparent code editing layer and inverse-video ink. */
+  :root[data-theme="retro-terminal"] .code-container.code-highlighted:not(.code-editing) > .code-surface,
+  :root[data-theme="retro-terminal"] .code-container.code-highlighted:not(.code-editing) > .code-surface code,
+  :root[data-theme="retro-terminal"] .code-container.code-highlighted:not(.code-editing) > .code-surface code::selection,
+  :root[data-theme="retro-terminal"] #preview .code-container.code-selection-painted > .code-surface code,
+  :root[data-theme="retro-terminal"] #preview .code-container.code-selection-painted > .code-surface code::selection,
+  :root[data-theme="retro-terminal"] #preview ::selection,
+  :root[data-theme="retro-terminal"] .button.suggested,
+  :root[data-theme="retro-terminal"] .button.suggested:hover,
+  :root[data-theme="retro-terminal"] .find-option[aria-pressed="true"],
+  :root[data-theme="retro-terminal"] .markdown mark.find-active,
+  :root[data-theme="retro-terminal"] .selection-format-button[aria-pressed="true"],
+  :root[data-theme="retro-terminal"] .menubar-button[aria-expanded="true"],
+  :root[data-theme="retro-terminal"] .markdown a:hover,
+  :root[data-theme="retro-terminal"] .segmented button[aria-pressed="true"] {
+    text-shadow:none;
+  }
+
+  :root[data-theme="retro-terminal"]::highlight(folio-selection),
+  :root[data-theme="retro-terminal"] ::highlight(folio-selection) {
+    text-shadow:none;
+  }
+
+  :root[data-theme="retro-terminal"] .button.suggested .icon,
+  :root[data-theme="retro-terminal"] .menubar-button[aria-expanded="true"] .icon,
+  :root[data-theme="retro-terminal"] .find-option[aria-pressed="true"] .icon,
+  :root[data-theme="retro-terminal"] .selection-format-button[aria-pressed="true"] .icon,
+  :root[data-theme="retro-terminal"] .segmented button[aria-pressed="true"] .icon {
+    filter:none;
+  }
+
+  :root[data-theme="retro-terminal"] .app-mark {
+    filter:sepia(1) hue-rotate(82deg) saturate(3.1) brightness(.95) drop-shadow(0 0 10px rgba(62,243,119,.42));
+  }
+
+  :root[data-theme="retro-terminal"] .markdown .mermaid-host svg {
+    filter:drop-shadow(0 0 4px rgba(62,243,119,.18));
+  }
+}
+
+/* ── Sharp TUI geometry ───────────────────────────────────────────────────── */
+
+:root[data-theme="retro-terminal"] :is(
+  .button,
+  .icon-button,
+  .menubar-button,
+  .mode-button,
+  .text-button,
+  .menu,
+  .menu-item,
+  .document-tab,
+  .tab-drag-preview,
+  .top-rail button,
+  .navigation-rail button,
+  .sidebar-actions .sidebar-collapse,
+  .document-emblem,
+  .dirty-dot,
+  .segmented,
+  .segmented button,
+  .save-state,
+  dialog,
+  .lab-dialog,
+  .lab-search,
+  .lab-list,
+  .lab-swatch,
+  .command-dialog,
+  .command-item,
+  .command-input kbd,
+  .command-footer kbd,
+  .theme-swatch,
+  .preferences-panel,
+  .preferences-close,
+  .settings-sections,
+  .settings-sections button,
+  .preference-row,
+  .preference-select select,
+  .preference-switch,
+  .preference-slider input[type="range"]:focus-visible,
+  .preference-disclosure summary,
+  .preference-action,
+  .preference-foot-action,
+  .file-dialog-path input,
+  .file-dialog-item,
+  .source-dialog textarea,
+  #editor-action-url,
+  .conflict-comparison textarea,
+  .recovery-preview textarea,
+  .tree-name-form input,
+  .tree-move-body input,
+  .find-bar input,
+  .find-option,
+  .folder-search-query input,
+  .grep-match,
+  .search-result,
+  #companion-find input,
+  .outline-link,
+  .outline-row,
+  .outline-row .outline-link,
+  .outline-disclosure,
+  .outline-wash,
+  .folder-entry,
+  .recent-files,
+  .recent-file,
+  .welcome-recent,
+  kbd,
+  .folio-empty-hint-key,
+  .folio-heading-source,
+  .folio-slash-menu,
+  .folio-slash-row,
+  .folio-slash-key,
+  .folio-slash-badge,
+  .folio-slash-submenu,
+  .folio-slash-back,
+  .folio-link-popover,
+  .folio-link-actions button,
+  .selection-format,
+  .selection-format-button,
+  .folio-table-add,
+  .folio-table-handle,
+  .folio-table-drop-line,
+  .folio-table-drag-preview,
+  .folio-table-drag-source,
+  .folio-table-menu,
+  .folio-table-menu button,
+  .folio-table-submenu,
+  .diagram-expand,
+  .diagram-viewer,
+  .reading-guide-toolbar,
+  .reading-guide-marker,
+  .editor-trailing-input,
+  .source-fallback textarea,
+  #source-find-overlay span,
+  .front-matter-toggle,
+  .image-widget,
+  .math-edit,
+  .code-fence-info,
+  .table-tools > div,
+  #toast,
+  .markdown pre,
+  .markdown code,
+  .markdown img,
+  .markdown details,
+  .markdown details > summary,
+  .markdown mark,
+  .markdown .math-block,
+  .markdown .markdown-alert,
+  .markdown .preview-limit,
+  .markdown .preview-editable,
+  .markdown a:focus-visible,
+  .markdown progress,
+  .markdown meter,
+  .state-inspector-output
+) {
+  border-radius:0;
+}
+
+:root[data-theme="retro-terminal"] .settings-sections::before,
+:root[data-theme="retro-terminal"] .preference-switch::before,
+:root[data-theme="retro-terminal"] .outline-row::after,
+:root[data-theme="retro-terminal"] #outline-items[data-outline-indicator]::before,
+:root[data-theme="retro-terminal"] .rail-dock::before {
+  border-radius:0;
+}
+
+:root[data-theme="retro-terminal"] .preference-slider input[type="range"]::-webkit-slider-runnable-track,
+:root[data-theme="retro-terminal"] .preference-slider input[type="range"]::-webkit-slider-thumb,
+:root[data-theme="retro-terminal"] .markdown progress::-webkit-progress-bar,
+:root[data-theme="retro-terminal"] .markdown progress::-webkit-progress-value,
+:root[data-theme="retro-terminal"] .markdown meter::-webkit-meter-bar,
+:root[data-theme="retro-terminal"] .markdown meter::-webkit-meter-optimum-value,
+:root[data-theme="retro-terminal"] .markdown meter::-webkit-meter-suboptimum-value,
+:root[data-theme="retro-terminal"] .markdown meter::-webkit-meter-even-less-good-value {
+  border-radius:0;
+}
+
+:root[data-theme="retro-terminal"] .markdown progress::-moz-progress-bar,
+:root[data-theme="retro-terminal"] .markdown meter::-moz-meter-bar {
+  border-radius:0;
+}
+
+/* ── Double-framed top-layer dialogs & floating TUI popovers ──────────────── */
+
+:root[data-theme="retro-terminal"] dialog::backdrop {
+  background:rgba(2,6,3,.78);
+}
+
+:root[data-theme="retro-terminal"] :is(
+  dialog,
+  .lab-dialog,
+  .command-dialog,
+  .file-dialog,
+  .source-dialog,
+  .confirm-dialog,
+  .diagram-viewer
+) {
+  border:1px solid #2e7a47;
+  background-color:var(--panel);
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 2px,
+      rgba(0,0,0,.18) 2px,
+      rgba(0,0,0,.18) 3px
+    );
+  box-shadow:
+    0 0 0 2px #060e08,
+    0 0 0 3px #1f4d2d,
+    0 0 28px rgba(62,243,119,.14),
+    8px 8px 0 rgba(0,0,0,.78);
+}
+
+:root[data-theme="retro-terminal"] :is(
+  .preferences-panel,
+  .menu,
+  .folio-slash-menu,
+  .folio-slash-submenu,
+  .folio-link-popover,
+  .selection-format,
+  .folio-table-menu,
+  .folio-table-submenu,
+  .table-tools > div,
+  #toast
+) {
+  border:1px solid #2b6f41;
+  background:var(--panel);
+  box-shadow:
+    0 0 14px rgba(62,243,119,.12),
+    4px 4px 0 rgba(0,0,0,.72);
+}
+
+:root[data-theme="retro-terminal"] .selection-format::after {
+  border-color:#2b6f41;
+}
+
+/* ── Workspace chrome: menubar, tabs, headerbar, rail, sidebars, statusbar ─ */
+
+:root[data-theme="retro-terminal"] .app-menubar {
+  background:#08120b;
+  border-bottom:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .menubar-button:hover {
+  background:var(--hover);
+  color:#b5ffc4;
+}
+
+:root[data-theme="retro-terminal"] .menubar-button[aria-expanded="true"] {
+  background:var(--accent);
+  color:#041007;
+  box-shadow:0 0 10px rgba(62,243,119,.32);
+}
+
+:root[data-theme="retro-terminal"] .document-tabs {
+  background:#07110a;
+  border-bottom:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .document-tabs .top-rail {
+  background:#08120b;
+  border-right:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .tab-item {
+  border-right:1px solid #1f4d2d;
+}
+
+:root[data-theme="retro-terminal"] .document-tab[aria-selected="true"] {
+  background:var(--bg);
+  color:#b5ffc4;
+  box-shadow:
+    inset 0 2px 0 var(--accent),
+    inset 0 8px 16px -10px rgba(62,243,119,.5);
+}
+
+:root[data-theme="retro-terminal"] .document-tab:not([aria-selected="true"]):hover {
+  background:var(--hover);
+  color:var(--fg);
+}
+
+:root[data-theme="retro-terminal"] .headerbar {
+  background:#09140c;
+  border-bottom:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .document-emblem {
+  border-color:#235734;
+  background:#07100a;
+  color:var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .header-divider {
+  background:#235734;
+}
+
+:root[data-theme="retro-terminal"] #document-mode-group .mode-button {
+  border-color:color-mix(in srgb,var(--mode-color) 55%,var(--line));
+  background:#07120a;
+  box-shadow:inset 0 0 10px -6px color-mix(in srgb,var(--mode-color) 45%,transparent);
+}
+
+:root[data-theme="retro-terminal"] #document-mode-group .mode-button:hover:not(:disabled) {
+  background:var(--hover);
+  border-color:var(--mode-color);
+}
+
+:root[data-theme="retro-terminal"] .dirty-dot {
+  box-shadow:0 0 6px rgba(62,243,119,.7);
+}
+
+:root[data-theme="retro-terminal"] #save.is-dirty {
+  color:var(--accent);
+  background:rgba(62,243,119,.14);
+  box-shadow:inset 0 0 0 1px #2e7a47, 0 0 10px rgba(62,243,119,.2);
+}
+
+:root[data-theme="retro-terminal"] .navigation-rail {
+  background:#08120b;
+  border-right:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .navigation-rail button[aria-pressed="true"] {
+  color:var(--accent);
+  background:rgba(62,243,119,.14);
+}
+
+:root[data-theme="retro-terminal"] .rail-dock::before {
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.72);
+}
+
+:root[data-theme="retro-terminal"] .sidebar {
+  background:#08130c;
+  border-color:#235734;
+}
+
+:root[data-theme="retro-terminal"] .sidebar-head {
+  border-bottom:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] .sidebar-heading h2 {
+  text-transform:uppercase;
+  letter-spacing:.07em;
+  font-size:11.5px;
+}
+
+:root[data-theme="retro-terminal"] .sidebar-resizer::after {
+  background:#235734;
+}
+
+:root[data-theme="retro-terminal"] .sidebar-resizer:hover::after,
+:root[data-theme="retro-terminal"] .sidebar-resizer.dragging::after,
+:root[data-theme="retro-terminal"] .sidebar-resizer:focus-visible::after {
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.55);
+}
+
+:root[data-theme="retro-terminal"] #outline {
+  --outline-surface:#08130c;
+  --outline-active-wash:rgba(62,243,119,.16);
+  --outline-ancestor-wash:rgba(62,243,119,.07);
+  --outline-hover-wash:rgba(62,243,119,.08);
+}
+
+:root[data-theme="retro-terminal"] #outline-items[data-outline-indicator]::before {
+  box-shadow:inset 2px 0 0 var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .outline-row::after {
+  background:#1f4d2d;
+}
+
+:root[data-theme="retro-terminal"] .folder-entry.selected {
+  background:rgba(62,243,119,.16);
+  box-shadow:inset 2px 0 0 var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .folder-entry.selected:hover {
+  background:rgba(62,243,119,.22);
+}
+
+:root[data-theme="retro-terminal"] .find-bar,
+:root[data-theme="retro-terminal"] #companion-find,
+:root[data-theme="retro-terminal"] .reading-guide-toolbar,
+:root[data-theme="retro-terminal"] .companion-head {
+  background:#09150d;
+  border-color:#235734;
+}
+
+:root[data-theme="retro-terminal"] #pane-divider {
+  border-inline-color:#235734;
+  background:#08120b;
+}
+
+:root[data-theme="retro-terminal"] .reading-guide-marker {
+  border-left:3px solid var(--accent);
+  border-top:1px dashed rgba(62,243,119,.45);
+  border-bottom:1px dashed rgba(62,243,119,.45);
+  background:rgba(62,243,119,.09);
+}
+
+:root[data-theme="retro-terminal"] #statusbar {
+  background:#07120a;
+  border-top:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"] #statusbar .status-start::before {
+  content:"";
+  display:inline-block;
+  flex:none;
+  width:7px;
+  height:12px;
+  margin-right:2px;
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.55);
+}
+
+/* ── Controls, inputs, buttons, preferences, command palette, Spelt Lab ───── */
+
+:root[data-theme="retro-terminal"] .button {
+  background:#0d1f13;
+  border-color:#266139;
+  box-shadow:none;
+}
+
+:root[data-theme="retro-terminal"] .button:hover {
+  background:#15311e;
+  border-color:#388e54;
+}
+
+:root[data-theme="retro-terminal"] .button.suggested {
+  background:var(--accent);
+  border-color:var(--accent);
+  color:#041007;
+  box-shadow:0 0 12px rgba(62,243,119,.34);
+}
+
+:root[data-theme="retro-terminal"] .button.suggested:hover {
+  background:#65fa94;
+  border-color:#65fa94;
+  color:#041007;
+}
+
+:root[data-theme="retro-terminal"] .segmented {
+  border-color:#235734;
+  background:#07120a;
+}
+
+:root[data-theme="retro-terminal"] .segmented button[aria-pressed="true"] {
+  background:var(--accent);
+  border-color:var(--accent);
+  color:#041007;
+  box-shadow:0 0 10px rgba(62,243,119,.32);
+}
+
+:root[data-theme="retro-terminal"] :is(
+  .find-bar input,
+  .folder-search-query input,
+  #companion-find input,
+  .file-dialog-path input,
+  .source-dialog textarea,
+  #editor-action-url,
+  .conflict-comparison textarea,
+  .recovery-preview textarea,
+  .tree-name-form input,
+  .tree-move-body input,
+  .lab-search,
+  .state-inspector-output
+) {
+  border-color:#245c36;
+  background:#050c07;
+}
+
+:root[data-theme="retro-terminal"] :is(
+  .find-bar input,
+  .folder-search-query input,
+  #companion-find input,
+  .file-dialog-path input,
+  .source-dialog textarea,
+  #editor-action-url,
+  .tree-name-form input,
+  .tree-move-body input
+):focus-visible {
+  outline:none;
+  border-color:var(--accent);
+  box-shadow:0 0 0 1px var(--accent), 0 0 10px rgba(62,243,119,.22);
+}
+
+:root[data-theme="retro-terminal"] .find-option {
+  border-color:#245c36;
+  background:#07120a;
+}
+
+:root[data-theme="retro-terminal"] .find-option[aria-pressed="true"],
+:root[data-theme="retro-terminal"] .selection-format-button[aria-pressed="true"] {
+  background:var(--accent);
+  border-color:var(--accent);
+  color:#041007;
+}
+
+:root[data-theme="retro-terminal"] kbd,
+:root[data-theme="retro-terminal"] .command-input kbd,
+:root[data-theme="retro-terminal"] .command-footer kbd,
+:root[data-theme="retro-terminal"] .folio-empty-hint-key,
+:root[data-theme="retro-terminal"] .folio-slash-key {
+  border-color:#2b6f41;
+  background:#07120a;
+  color:var(--accent);
+  box-shadow:inset 0 -1px 0 #1f4d2d;
+}
+
+/* Command palette & Slash menu */
+:root[data-theme="retro-terminal"] .command-dialog {
+  --command-surface:var(--panel);
+  --command-line:#235734;
+  --command-wash:rgba(62,243,119,.16);
+  --command-hover:rgba(62,243,119,.07);
+}
+
+:root[data-theme="retro-terminal"] .folio-slash-menu {
+  --slash-surface:var(--panel);
+  --slash-line:#235734;
+  --slash-wash:rgba(62,243,119,.16);
+}
+
+:root[data-theme="retro-terminal"] .command-input:focus-within {
+  border-bottom-color:var(--accent);
+  box-shadow:inset 0 -2px 0 rgba(62,243,119,.45);
+}
+
+:root[data-theme="retro-terminal"] .command-item.active,
+:root[data-theme="retro-terminal"] .folio-slash-row[aria-selected="true"],
+:root[data-theme="retro-terminal"] .folio-slash-row[aria-expanded="true"],
+:root[data-theme="retro-terminal"] .menu-item[aria-checked="true"],
+:root[data-theme="retro-terminal"] .file-dialog-item[aria-selected="true"] {
+  background:rgba(62,243,119,.16);
+  box-shadow:inset 2px 0 0 var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .command-footer {
+  background:#08130c;
+}
+
+:root[data-theme="retro-terminal"] .theme-swatch {
+  box-shadow:0 0 0 1px #060e08, 0 0 6px rgba(62,243,119,.25);
+}
+
+/* Preferences panel */
+:root[data-theme="retro-terminal"] .preferences-panel {
+  --preference-surface:var(--panel);
+  --preference-line:#235734;
+  --preference-field:#07120a;
+  --preference-track:#183a22;
+  --preference-hover:rgba(62,243,119,.08);
+}
+
+:root[data-theme="retro-terminal"] .settings-sections {
+  border:1px solid #1f4d2d;
+}
+
+:root[data-theme="retro-terminal"] .settings-sections::before {
+  border-color:#2e7a47;
+  box-shadow:inset 0 2px 0 var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .preference-select select {
+  border-color:#245c36;
+  background:#07120a;
+}
+
+:root[data-theme="retro-terminal"] .preference-select select:hover,
+:root[data-theme="retro-terminal"] .preference-select select:focus-visible {
+  border-color:var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .preference-switch {
+  border:1px solid #2b6f41;
+  background:#07120a;
+}
+
+:root[data-theme="retro-terminal"] .preference-switch::before {
+  width:14px;
+  height:14px;
+  background:#4ea167;
+  box-shadow:none;
+}
+
+:root[data-theme="retro-terminal"] .preference-switch:checked {
+  background:var(--accent);
+  border-color:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.35);
+}
+
+:root[data-theme="retro-terminal"] .preference-switch:checked::before {
+  background:#041007;
+}
+
+:root[data-theme="retro-terminal"] .preference-slider input[type="range"]::-webkit-slider-thumb {
+  width:8px;
+  height:14px;
+  margin-top:-5px;
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.55);
+}
+
+:root[data-theme="retro-terminal"] .preferences-foot {
+  background:#08130c;
+  border-top-color:#235734;
+}
+
+/* Spelt Lab dialog */
+:root[data-theme="retro-terminal"] .lab-header {
+  border-bottom-color:#235734;
+}
+
+:root[data-theme="retro-terminal"] .lab-list {
+  border-color:#245c36;
+  background:#1f4d2d;
+}
+
+:root[data-theme="retro-terminal"] .lab-row {
+  background:#08140c;
+}
+
+:root[data-theme="retro-terminal"] .lab-guide {
+  border-color:#245c36;
+  background:#050d07;
+}
+
+:root[data-theme="retro-terminal"] .lab-row .button[aria-pressed="true"] {
+  background:rgba(62,243,119,.16);
+  border-color:var(--accent);
+  color:#b5ffc4;
+}
+
+/* Welcome screen */
+:root[data-theme="retro-terminal"] .welcome-eyebrow {
+  color:var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .welcome-eyebrow::before {
+  content:"> ";
+  color:var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .welcome-eyebrow::after {
+  content:"";
+  display:inline-block;
+  width:.55em;
+  height:1.05em;
+  margin-left:.45em;
+  vertical-align:-.15em;
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(62,243,119,.55);
+}
+
+:root[data-theme="retro-terminal"] .welcome .button:not(.suggested) {
+  background:#0c1c12;
+  border-color:#266139;
+  box-shadow:none;
+}
+
+:root[data-theme="retro-terminal"] .welcome .button:not(.suggested):hover {
+  background:var(--hover);
+  border-color:#388e54;
+}
+
+:root[data-theme="retro-terminal"] .welcome-recent {
+  border:1px solid #1f4d2d;
+  background:rgba(10,22,13,.78);
+  padding:10px 12px;
+}
+
+:root[data-theme="retro-terminal"] .welcome-section-head {
+  border-bottom-color:#235734;
+}
+
+:root[data-theme="retro-terminal"] .recent-file + .recent-file {
+  border-top-color:#183a22;
+}
+
+:root[data-theme="retro-terminal"] .recent-file:hover {
+  background:var(--hover);
+  box-shadow:inset 2px 0 0 var(--accent);
+}
+
+/* ── Document markdown & source presentation ──────────────────────────────── */
+
+:root[data-theme="retro-terminal"]:not([data-heading-style="plain"]) .markdown h1 {
+  border-bottom:4px double #388e54;
+  padding-bottom:.24em;
+}
+
+:root[data-theme="retro-terminal"]:not([data-heading-style="plain"]) .markdown h2 {
+  color:#9efdb2;
+  border-bottom:1px dashed #2b6f41;
+  padding-bottom:.22em;
+}
+
+:root[data-theme="retro-terminal"] .markdown h3,
+:root[data-theme="retro-terminal"] .markdown h4 {
+  color:#72f598;
+}
+
+:root[data-theme="retro-terminal"] .markdown a {
+  color:#58f5a8;
+  text-decoration-color:rgba(62,243,119,.7);
+}
+
+:root[data-theme="retro-terminal"] .markdown a:hover {
+  background:var(--accent);
+  color:#041007;
+  text-decoration:none;
+  padding-inline:2px;
+  margin-inline:-2px;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-code]) .markdown :not(pre) > code {
+  background:#0b1c11;
+  border:1px solid #1f4d2d;
+  color:#9efdb2;
+  padding:.08em .32em;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-code]) .markdown pre {
+  background:#040a06;
+  border:1px solid #245c36;
+  box-shadow:inset 0 0 24px rgba(0,0,0,.65), 0 0 14px rgba(62,243,119,.07);
+}
+
+/* Keep the editable overlay transparent when syntax highlighting paints beneath it. */
+:root[data-theme="retro-terminal"]:not([data-plain-code]) .markdown .code-container.code-highlighted:not(.code-editing) > .code-surface {
+  background:transparent;
+  border-color:transparent;
+  box-shadow:none;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-code]) .markdown .code-container.code-selection-painted:not(.code-editing) > .code-surface {
+  background:#040a06;
+  border-color:#245c36;
+  box-shadow:inset 0 0 24px rgba(0,0,0,.65), 0 0 14px rgba(62,243,119,.07);
+}
+
+:root[data-theme="retro-terminal"] #preview .code-container.code-selection-painted > .code-surface code {
+  color:var(--fg);
+}
+
+:root[data-theme="retro-terminal"] .markdown pre[data-language]:not([data-language=""])::before {
+  font-family:var(--font-mono);
+  font-size:10px;
+  letter-spacing:.08em;
+  color:var(--accent);
+}
+
+:root[data-theme="retro-terminal"] .markdown blockquote {
+  border:1px solid #1c4429;
+  border-inline-start:3px solid var(--accent);
+  background:rgba(62,243,119,.055);
+}
+
+:root[data-theme="retro-terminal"] .markdown blockquote blockquote {
+  border-top:0;
+  border-right:0;
+  border-bottom:0;
+  border-inline-start:2px solid #2e7a47;
+  background:transparent;
+}
+
+:root[data-theme="retro-terminal"] .markdown .markdown-alert {
+  border:1px solid #235734;
+  border-left:3px solid var(--accent);
+  background:#09170d;
+}
+
+:root[data-theme="retro-terminal"] .markdown .markdown-alert-note { border-left-color:var(--blue); }
+:root[data-theme="retro-terminal"] .markdown .markdown-alert-tip { border-left-color:var(--green); }
+:root[data-theme="retro-terminal"] .markdown .markdown-alert-important { border-left-color:var(--purple); }
+:root[data-theme="retro-terminal"] .markdown .markdown-alert-warning { border-left-color:var(--yellow); }
+:root[data-theme="retro-terminal"] .markdown .markdown-alert-caution { border-left-color:var(--red); }
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown table {
+  border:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown :is(th,td) {
+  border:1px solid #235734;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown table tr > :is(th,td):not(:first-child),
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown table.folio-column-guides tr > :is(th,td):not(:first-child) {
+  border-left-color:#235734;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown th {
+  background:#0d2214;
+  color:#b5ffc4;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown thead th {
+  border-bottom:2px solid var(--accent);
+  background:#0f2818;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tables]) .markdown tr:nth-child(even) {
+  background:rgba(62,243,119,.035);
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item {
+  --task-check-bg:#3ef377;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item::before {
+  border-radius:0;
+  border-color:#2e7847;
+  background:#07130b;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item:has(> input:not(:disabled):hover)::before {
+  border-color:var(--accent);
+  background:rgba(62,243,119,.14);
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item[data-task-checked]::before {
+  border-color:#65fa94;
+  background:#3ef377;
+  box-shadow:0 0 8px rgba(62,243,119,.35);
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item[data-task-checked]:has(> input:not(:disabled):hover)::before {
+  border-color:#9efdb2;
+  background:#55f789;
+}
+
+:root[data-theme="retro-terminal"]:not([data-plain-tasks]) .markdown .task-item::after {
+  background:#041007;
+}
+
+:root[data-theme="retro-terminal"] .markdown hr {
+  border-top:1px dashed #2d7a45;
+}
+
+:root[data-theme="retro-terminal"] .markdown details {
+  border-color:#235734;
+  background:#09150d;
+}
+
+:root[data-theme="retro-terminal"] .markdown img {
+  border-color:#245c36;
+}
+
+:root[data-theme="retro-terminal"] .markdown mark:not([data-find]) {
+  background:rgba(240,200,84,.24);
+  border-bottom:1px solid var(--yellow);
+  color:#fff3bf;
+}
+
+:root[data-theme="retro-terminal"] .markdown mark.find-active {
+  background:var(--accent);
+  color:#041007;
+}
+
+:root[data-theme="retro-terminal"] .folio-heading-source:hover {
+  border-color:#2b6f41;
+  background:var(--hover);
+}
+
+:root[data-theme="retro-terminal"] .folio-heading-source:focus {
+  border-color:var(--accent);
+  background:rgba(62,243,119,.12);
+  color:#b5ffc4;
+}
+
+:root[data-theme="retro-terminal"] .live-editor textarea,
+:root[data-theme="retro-terminal"] .source-fallback textarea {
+  border-left:2px solid var(--accent);
+  background:#08160c;
+}
+
+:root[data-theme="retro-terminal"] .front-matter-toggle {
+  border-color:#235734;
+  background:#09160d;
+}
+
+/* Source mode & CodeMirror */
+:root[data-theme="retro-terminal"] .document-source:focus-visible {
+  outline:none;
+}
+
+:root[data-theme="retro-terminal"] #virtual-source .cm-cursor,
+:root[data-theme="retro-terminal"] #virtual-source .cm-dropCursor {
+  border-left:2px solid var(--accent);
+  box-shadow:0 0 7px rgba(62,243,119,.65);
+}
+
+:root[data-theme="retro-terminal"] #virtual-source .cm-selectionBackground,
+:root[data-theme="retro-terminal"] #virtual-source.cm-focused .cm-selectionBackground {
+  background:rgba(57,211,106,.32);
+}
+
+:root[data-theme="retro-terminal"] #virtual-source .source-active-match {
+  background:rgba(62,243,119,.28);
+  outline:1px solid var(--accent);
+}
+
+:root[data-theme="retro-terminal"] #source-find-overlay span {
+  background:rgba(62,243,119,.25);
+  border-bottom-color:var(--accent);
+}
+
+/* Scrollbars */
+:root[data-theme="retro-terminal"] :is(
+  #reader-scroll,
+  #companion-scroll,
+  #document-source,
+  .sidebar-scroll,
+  .command-results,
+  .preferences-body,
+  .file-dialog-items,
+  #virtual-source .cm-scroller
+) {
+  scrollbar-color:#1f4d2d #060e08;
+}
+
+:root[data-theme="retro-terminal"] :is(
+  #reader-scroll,
+  #companion-scroll,
+  #document-source,
+  .sidebar-scroll,
+  .command-results,
+  .preferences-body,
+  .file-dialog-items,
+  #virtual-source .cm-scroller
+)::-webkit-scrollbar {
+  width:10px;
+  height:10px;
+}
+
+:root[data-theme="retro-terminal"] :is(
+  #reader-scroll,
+  #companion-scroll,
+  #document-source,
+  .sidebar-scroll,
+  .command-results,
+  .preferences-body,
+  .file-dialog-items,
+  #virtual-source .cm-scroller
+)::-webkit-scrollbar-track {
+  background:#060e08;
+  border-left:1px solid #142b1b;
+}
+
+:root[data-theme="retro-terminal"] :is(
+  #reader-scroll,
+  #companion-scroll,
+  #document-source,
+  .sidebar-scroll,
+  .command-results,
+  .preferences-body,
+  .file-dialog-items,
+  #virtual-source .cm-scroller
+)::-webkit-scrollbar-thumb {
+  border:2px solid #060e08;
+  border-radius:0;
+  background:#1f4d2d;
+}
+
+:root[data-theme="retro-terminal"] :is(
+  #reader-scroll,
+  #companion-scroll,
+  #document-source,
+  .sidebar-scroll,
+  .command-results,
+  .preferences-body,
+  .file-dialog-items,
+  #virtual-source .cm-scroller
+)::-webkit-scrollbar-thumb:hover {
+  background:#2e7a47;
+}
+
+/* ── Cursor blink (localized only, respects reduced motion) ──────────────── */
+
+@keyframes retro-cursor-blink {
+  0%, 49% { opacity:1; }
+  50%, 100% { opacity:.18; }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  :root[data-theme="retro-terminal"] #statusbar .status-start::before,
+  :root[data-theme="retro-terminal"] .welcome-eyebrow::after {
+    animation:retro-cursor-blink 1.05s steps(1,end) infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="retro-terminal"] #statusbar .status-start::before,
+  :root[data-theme="retro-terminal"] .welcome-eyebrow::after {
+    animation:none;
+  }
+}
+
+/* ── Contrast, forced-colors, and print safeguards ────────────────────────── */
+
+@media (prefers-contrast: more) {
+  :root[data-theme="retro-terminal"] {
+    --muted:#72cf8d;
+    --line:#36844e;
+  }
+
+  :root[data-theme="retro-terminal"]::after {
+    opacity:.45;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-theme="retro-terminal"]::before,
+  :root[data-theme="retro-terminal"]::after {
+    display:none !important;
+  }
+
+  :root[data-theme="retro-terminal"] *,
+  :root[data-theme="retro-terminal"] *::before,
+  :root[data-theme="retro-terminal"] *::after {
+    text-shadow:none !important;
+  }
+}
+
+@media print {
+  :root[data-theme="retro-terminal"]::before,
+  :root[data-theme="retro-terminal"]::after,
+  :root[data-theme="retro-terminal"] #statusbar .status-start::before,
+  :root[data-theme="retro-terminal"] .welcome-eyebrow::after {
+    display:none !important;
+  }
+
+  :root[data-theme="retro-terminal"],
+  :root[data-theme="retro-terminal"] body,
+  :root[data-theme="retro-terminal"] #reader-scroll,
+  :root[data-theme="retro-terminal"] #companion-scroll,
+  :root[data-theme="retro-terminal"] .markdown,
+  :root[data-theme="retro-terminal"] .markdown * {
+    text-shadow:none !important;
+    box-shadow:none !important;
+    filter:none !important;
+  }
+
+  :root[data-theme="retro-terminal"] #reader-scroll,
+  :root[data-theme="retro-terminal"] #companion-scroll,
+  :root[data-theme="retro-terminal"] .markdown pre,
+  :root[data-theme="retro-terminal"] .markdown :not(pre) > code,
+  :root[data-theme="retro-terminal"] .markdown blockquote,
+  :root[data-theme="retro-terminal"] .markdown th,
+  :root[data-theme="retro-terminal"] .markdown tr:nth-child(even) {
+    background:transparent !important;
+  }
+}

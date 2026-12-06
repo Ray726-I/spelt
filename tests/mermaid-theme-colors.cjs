@@ -6,6 +6,35 @@ const {openEditor}=require('./editor-browser.cjs');
  const s=await openEditor('# Theme\n');
  try {
   const app=s.page, renderer=await s.browser.newPage();
+  const startup = await app.evaluate(() => {
+   const computedStyle = window.getComputedStyle;
+   let missingThemeTokens = false;
+   window.getComputedStyle = (element, ...args) => {
+    const style = computedStyle.call(window, element, ...args);
+    if (element === cssProbe) return { backgroundColor: 'transparent' };
+    if (element !== root || !missingThemeTokens) return style;
+    return new Proxy(style, {
+     get(target, key) {
+      if (key === 'getPropertyValue') return name => name.startsWith('--') ? '' : target.getPropertyValue(name);
+      return Reflect.get(target, key, target);
+     }
+    });
+   };
+   try {
+    applyTheme('paper', false);
+    const fallback = root.style.getPropertyValue('--read-body');
+    const foreground = computedStyle(root).getPropertyValue('--fg').trim();
+    missingThemeTokens = true;
+    applyTheme('graphite', false);
+    return { fallback, foreground, pending: root.style.getPropertyValue('--read-body') };
+   } finally {
+    window.getComputedStyle = computedStyle;
+   }
+  });
+  assert.equal(startup.fallback, startup.foreground, 'a transparent startup probe uses the root foreground');
+  assert.doesNotMatch(startup.pending, /NaN/, 'unresolved startup colors never produce an invalid palette');
+  await app.waitForFunction(() => root.style.getPropertyValue('--read-body') === getComputedStyle(root).getPropertyValue('--fg').trim()
+   && /^#[0-9a-f]{6}$/i.test(root.style.getPropertyValue('--read-body')));
   await renderer.goto(pathToFileURL(path.resolve('ui/mermaid-renderer.html')).href);
   await renderer.waitForFunction(()=>window.FolioMermaidRenderer&&window.mermaid);
   const diagrams={flow:'flowchart TD\n A[Start] --> B[Finish]',sequence:'sequenceDiagram\n Alice->>Bob: Hello',class:'classDiagram\n class Animal\n Animal : +String name',er:'erDiagram\n CUSTOMER ||--o{ ORDER : places',state:'stateDiagram-v2\n [*] --> Idle\n Idle --> Done',git:'gitGraph\n commit\n branch feature\n checkout feature\n commit\n checkout main\n merge feature',gantt:'gantt\n dateFormat YYYY-MM-DD\n section Work\n Build :2026-01-01, 3d',pie:'pie\n "Work" : 3\n "Rest" : 2',mindmap:'mindmap\n root((Root))\n   One\n   Two'};

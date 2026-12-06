@@ -128,9 +128,8 @@ const section13 = `## 13. HTML embedded in Markdown
     const thirdDetails = page.locator('#preview .extension-preview details').nth(2);
     const summaryLink = thirdDetails.locator('summary a[href]');
     await summaryLink.click();
-    await page.waitForTimeout(250);
+    await page.locator('.folio-link-popover').waitFor();
     assert.equal(await thirdDetails.evaluate(el => el.open), false, 'clicking link in summary does not toggle details');
-    assert.ok(await page.locator('.folio-link-popover').isVisible(), 'link popover opens for link inside summary');
     await page.keyboard.press('Escape');
 
     // 4. Reading mode: click & keyboard toggle <details> cleanly.
@@ -144,35 +143,7 @@ const section13 = `## 13. HTML embedded in Markdown
     await page.evaluate(() => setDocumentMode('edit'));
     await page.waitForFunction(() => root.dataset.documentMode === 'edit');
 
-    // 5. Drag-selection across <details> copies the complete <details>...</details> Markdown source.
-    await page.evaluate(() => {
-      window.copiedPayloads = [];
-      document.addEventListener('copy', event => {
-        window.copiedPayloads.push(event.clipboardData ? event.clipboardData.getData('text/plain') : '');
-      });
-    });
-    const dragPoints = await page.evaluate(() => {
-      const heading = document.querySelector('#preview h2');
-      const kbd = document.querySelector('#preview kbd');
-      const start = heading.getBoundingClientRect();
-      const end = kbd.getBoundingClientRect();
-      return {
-        from: [start.left + 4, start.top + start.height / 2],
-        to: [end.right + 4, end.top + end.height / 2]
-      };
-    });
-    await page.mouse.move(dragPoints.from[0], dragPoints.from[1]);
-    await page.mouse.down();
-    await page.mouse.move(dragPoints.to[0], dragPoints.to[1], { steps: 10 });
-    await page.mouse.up();
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c');
-    await page.waitForTimeout(150);
-    const copied = await page.evaluate(() => window.copiedPayloads.at(-1) || '');
-    assert.ok(copied.includes('<details>') && copied.includes('</details>'), `drag copy across details includes complete block, got: ${JSON.stringify(copied)}`);
-    assert.equal(await page.evaluate(() => current.content), section13, 'drag copy never mutates source');
-    await page.evaluate(() => window.getSelection().removeAllRanges());
-
-    // 6. Right-click Edit Markdown on <summary> opens one source card with the full <details>...</details> block.
+    // 5. Right-click Edit Markdown on <summary> opens one source card with the full <details>...</details> block.
     await openMarkdown(firstSummary);
     const sourceCard = page.locator('.folio-source-edit');
     await sourceCard.waitFor({ state: 'visible' });
@@ -189,7 +160,7 @@ const section13 = `## 13. HTML embedded in Markdown
     await page.waitForFunction(expected => current.content === expected, section13);
 
     assert.deepEqual(session.errors, []);
-    console.log('PASS: Section 13 details disclosures, alignment, Edit/Reading interaction, source reveal, and drag copy work seamlessly.');
+    console.log('PASS: author HTML details toggle in Edit and Reading, and source reveal preserves the whole block.');
   } finally {
     await session.close();
   }

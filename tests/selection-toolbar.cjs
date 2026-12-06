@@ -43,8 +43,9 @@ const { openEditor } = require('./editor-browser.cjs');
     const mixedBold = toolbar.locator('[data-action="bold"][data-mixed="true"]');
     await mixedBold.click();
     await mixedBold.waitFor({ state: 'detached' });
-    const plainText = await page.evaluate(() => current.content.replace(/\*\*/g, ''));
-    assert.ok(plainText.includes('plain and bold'), 'content preserved after mixed formatting');
+    assert.equal(await page.evaluate(() => current.content),
+      source.replace('**bold**', 'bold').replace('Unformatted', '**Unformatted**'),
+      'toggling a mixed Bold selection clears only its bold delimiters');
 
     // Table cells disable block actions.
     await page.evaluate(() => {
@@ -68,6 +69,8 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.keyboard.press('Control+b');
     await page.waitForFunction(() => current.content.includes('**keyboard**'));
     await toolbar.locator('[data-action="bold"][aria-pressed="true"]').waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), 'keyboard',
+      'keyboard formatting keeps the originally selected word selected');
 
     // More opens the existing block picker, anchored to its button, and block
     // actions convert the current line instead of replacing the selection.

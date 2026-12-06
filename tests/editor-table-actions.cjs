@@ -123,7 +123,24 @@ const { openEditor } = require('./editor-browser.cjs');
     await hoverEdge('bottom');
     assert.equal(await appendRow.isDisabled(), true, 'lock disables append');
     assert.equal(await page.evaluate(() => current.content), source);
+
+    await page.locator('#document-mode-menu-button').click();
+    await page.locator('#lock-document').click();
+    const rowLine = value => `| ${Array(18).fill(value).join(' | ')} |\n`;
+    const wideTable = rowLine('Column') + rowLine('---') + rowLine('Value').repeat(30);
+    await page.evaluate(text => editor.replaceContent(text), wideTable);
+    const wrapper = page.locator('#preview .tableWrapper');
+    await wrapper.locator('td').first().hover({ position: { x: 3, y: 12 } });
+    await page.locator('[data-handle-row="1"]').hover();
+    const scroller = page.locator('#reader-scroll');
+    const top = await scroller.evaluate(node => node.scrollTop);
+    const left = await wrapper.evaluate(node => node.scrollLeft);
+    await page.mouse.wheel(200, 200);
+    await page.waitForFunction(({ top, left }) =>
+      $('reader-scroll').scrollTop > top && document.querySelector('#preview .tableWrapper').scrollLeft > left,
+    { top, left }, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => current.content), wideTable, 'wheel scrolling over table controls never edits the table');
     assert.deepEqual(session.errors, []);
-    console.log('PASS: edge add controls, table context actions, keyboard arrangement, undo and lock.');
+    console.log('PASS: table controls support actions, arrangement, scrolling, undo and lock.');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

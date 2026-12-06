@@ -3,14 +3,17 @@ const assert = require('node:assert/strict');
 const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.cjs');
 (async () => {
   const bundle = buildEditorBundle();
-  const source = '# Formula\n\n\\[\nx^2 + y^2\n\\]\n\nInline \\(a+b\\).\n\nAfter.\n';
+  const fence = '```math\nx^2 + y^2\n```';
+  const invalidFence = '```math\n\\notARealCommand\n```';
+  const source = `# Formula\n\n\\[\nx^2 + y^2\n\\]\n\nInline \\(a+b\\).\n\n${fence}\n\n${invalidFence}\n`;
   const session = await openIsolatedEditor(source, bundle.outfile);
   try {
     const { page } = session;
-    await page.locator('.math-block .katex').waitFor();
-    assert.equal(await page.locator('.math-block .math-edit').count(), 0, 'formula editing does not require a separate button');
-    assert.equal(await page.locator('.math-block .math-formula').getAttribute('aria-label'), 'Edit formula');
-    const blockFormula = page.locator('.math-block .math-formula');
+    const display = page.locator('.ProseMirror > .math-block');
+    await display.locator('.katex').waitFor();
+    assert.equal(await display.locator('.math-edit').count(), 0, 'formula editing does not require a separate button');
+    const blockFormula = display.locator('.math-formula');
+    assert.equal(await blockFormula.getAttribute('aria-label'), 'Edit formula');
     await openMarkdown(blockFormula);
     const markdown = page.locator('.folio-source-edit');
     assert.match(await markdown.textContent(), /x\^2 \+ y\^2/);
@@ -26,8 +29,18 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
     await page.keyboard.press('Enter');
     assert.match(await markdown.textContent(), /Inline/);
     await page.keyboard.press('Escape');
+    const fencedMath = page.locator('.code-container[data-language="math"]');
+    await fencedMath.first().locator('.katex').waitFor();
+    await fencedMath.nth(1).locator('.math-error').waitFor();
+    await openMarkdown(fencedMath.first());
+    assert.equal((await markdown.textContent()).trim(), fence, 'revealing a rendered math fence preserves the delimiters');
+    await page.keyboard.press('Escape');
     await page.locator('#document-mode-menu-button').click(); await page.locator('#lock-document').click();
     assert.equal(await page.locator('.math-inline .math-formula').first().getAttribute('aria-disabled'), 'true');
+    await fencedMath.first().click({ button: 'right' });
+    const edit = page.getByRole('menuitem', { name: 'Edit Markdown', exact: true });
+    assert.equal(await edit.isDisabled(), true, 'Lock prevents editing math fences');
+    assert.equal(await page.evaluate(() => current.content), source);
     assert.deepEqual(session.errors, []);
     console.log('PASS: formula source edits locally in the formatted editor with exact source and undo.');
   } finally { await session.close(); bundle.cleanup(); }

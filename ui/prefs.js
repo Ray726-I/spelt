@@ -8,11 +8,13 @@
   // 'omarchy' needs native palette data from bootstrap, so it starts on system.
   const retroEnabled = read('labRetroEnabled') ?? theme === 'retro-terminal';
   if (retroEnabled) {
+    root.setAttribute('data-retro-terminal', '');
     const style = document.createElement('link');
     style.id = 'lab-retro-style'; style.rel = 'stylesheet'; style.href = 'retro-terminal.css';
     document.head.append(style);
   }
-  root.dataset.theme = typeof theme === 'string' && theme && theme !== 'omarchy' && (theme !== 'retro-terminal' || retroEnabled) ? theme : 'system';
+  if (theme === 'omarchy') root.setAttribute('data-theme-pending', 'omarchy');
+  root.dataset.theme = typeof theme === 'string' && theme && theme !== 'omarchy' && theme !== 'retro-terminal' ? theme : 'system';
   root.dataset.readingFont = ['serif', 'sans', 'mono'].includes(read('readingFont')) ? read('readingFont') : 'sans';
   // Code blocks wrap by default; folio.codeWrap=false opts into horizontal scrolling.
   if (read('codeWrap') === false) root.setAttribute('data-code-nowrap', '');

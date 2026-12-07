@@ -1,10 +1,8 @@
 'use strict';
 // Theme definitions, palette derivation, and Mermaid colour configuration.
 let omarchy = null, selectedTheme = preferences.get('theme', 'system');
-if (typeof selectedTheme !== 'string') selectedTheme = 'system';
-if (selectedTheme === 'retro-terminal' && preferences.get('labRetroEnabled', true) === false) selectedTheme = 'system';
+if (typeof selectedTheme !== 'string' || selectedTheme === 'retro-terminal') selectedTheme = 'system';
 const themes = [
-  { id: 'retro-terminal', label: 'Retro Terminal', detail: 'CRT phosphor green on dark', swatch: '#3ef377' },
   { id: 'system', label: 'System', detail: 'Follow light / dark appearance', swatch: 'linear-gradient(90deg, #fafafa 50%, #242424 50%)' },
   { id: 'paper', label: 'Adwaita Light', detail: 'Clean and familiar', swatch: '#fafafa' },
   { id: 'graphite', label: 'Adwaita Dark', detail: 'Soft charcoal', swatch: '#303030' },
@@ -264,9 +262,7 @@ function mermaidThemeVariables() {
   };
 }
 function availableThemes() {
-  const retroEnabled = preferences.get('labRetroEnabled', selectedTheme === 'retro-terminal');
-  const available = themes.filter(theme => theme.id !== 'retro-terminal' || retroEnabled);
-  return omarchy?.colors ? [...available, { id: 'omarchy', label: 'Omarchy', detail: `Current: ${omarchy.name}`, swatch: omarchy.colors.accent || '#7d82d9' }] : available;
+  return omarchy?.colors ? [...themes, { id: 'omarchy', label: 'Omarchy', detail: `Current: ${omarchy.name}`, swatch: omarchy.colors.accent || '#7d82d9' }] : themes.slice();
 }
 // Tokens written to the root by the Omarchy palette. Theme changes clear just
 // these; a blanket style reset also dropped --text-size and the reader's
@@ -289,13 +285,12 @@ function scheduleDiagramRefresh(delay = 160) {
   }, delay);
 }
 function applyTheme(id, persist = true) {
-  if (typeof id !== 'string' || (id !== 'omarchy' && id !== 'retro-terminal' && !themes.some(theme => theme.id === id))) id = 'system';
-  if (id === 'retro-terminal' && preferences.get('labRetroEnabled', true) === false) id = 'system';
-  if (id === 'retro-terminal' && selectedTheme !== id && persist) preferences.set('labRetroPreviousTheme', selectedTheme);
+  if (typeof id !== 'string' || (id !== 'omarchy' && !themes.some(theme => theme.id === id))) id = 'system';
   selectedTheme = id;
   for (const variable of inlineThemeVariables) root.style.removeProperty(variable);
   root.style.removeProperty('color-scheme');
   const omarchyReady = id === 'omarchy' && Boolean(omarchy?.colors);
+  root.toggleAttribute('data-theme-pending', id === 'omarchy' && !omarchyReady);
   root.dataset.theme = id === 'omarchy' && !omarchyReady ? 'system' : id;
   if (omarchyReady) {
     const colors = omarchy.colors;

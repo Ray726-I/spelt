@@ -2216,7 +2216,7 @@ async function start() {
   zoomText(0); zoomWindow(0); renderRecent(); setDocumentWidth(wideLayout, false);
   syncOpenAffordance();
   applyReadingFont(readingFont, false);
-  if (!window.__TAURI__) { applyTheme(selectedTheme, false); toast('Open Spelt from your app menu to enable file access.'); return; }
+  if (!window.__TAURI__) { if (selectedTheme === 'omarchy') selectedTheme = 'system'; applyTheme(selectedTheme, false); toast('Open Spelt from your app menu to enable file access.'); return; }
   await Promise.all([
     listen('request-close', requestClose),
     listen('quit-sequence-cancelled', event => cancelQuitClose(event.payload?.quitToken)),
@@ -2227,6 +2227,7 @@ async function start() {
   $('welcome-open-modifier').textContent = ['macos', 'darwin'].includes(state.platform) ? '⌘' : 'Ctrl';
   await initializeNativeMenu();
   if (preferences.get('theme', null) === null && omarchy?.colors) selectedTheme = 'omarchy';
+  if (selectedTheme === 'omarchy' && !omarchy?.colors) selectedTheme = 'system';
   applyTheme(selectedTheme, false);
   syncDockForViewport();
   if (omarchy?.colors && !$('preference-theme').querySelector('[value=omarchy]')) { const option = document.createElement('option'); option.value = 'omarchy'; option.textContent = 'Omarchy'; $('preference-theme').append(option); }

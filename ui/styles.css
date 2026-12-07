@@ -5099,8 +5099,8 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
   pointer-events:none;
 }
 #tab-list[data-tab-indicator-instant]::before { transition:none; }
-:root:not([data-theme="retro-terminal"]) #tab-list[data-tab-indicator] .document-tab[aria-selected=true] { box-shadow:none; }
-:root[data-theme="retro-terminal"] #tab-list[data-tab-indicator]::before { display:none; }
+:root:not([data-retro-terminal]) #tab-list[data-tab-indicator] .document-tab[aria-selected=true] { box-shadow:none; }
+:root[data-retro-terminal] #tab-list[data-tab-indicator]::before { display:none; }
 .document-tab, .tab-close { transition:background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
 .mode-button .mode-menu-caret, .reading-guide-marker[data-guide-animate] { transition:transform var(--dur-base) var(--ease-out); }
 .folio-heading-source, .folio-table-add, .folio-table-handle {

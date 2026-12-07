@@ -1,31 +1,24 @@
 'use strict';
 // Bundled extras share the app's context; each owns its activation and cleanup.
 const labDialog = $('lab-dialog');
-function syncLabThemeOptions() {
-  const select = $('preference-theme');
-  const enabled = preferences.get('labRetroEnabled', selectedTheme === 'retro-terminal');
-  const option = select.querySelector('[value="retro-terminal"]');
-  if (enabled && !option) {
-    const next = document.createElement('option'); next.value = 'retro-terminal'; next.textContent = 'Retro Terminal'; select.append(next);
-  } else if (!enabled) option?.remove();
-  select.value = selectedTheme;
-}
 function activateRetroTheme() {
-  if (!$('lab-retro-style')) {
-    const style = document.createElement('link');
+  root.setAttribute('data-retro-terminal', '');
+  const refresh = () => { if (root.hasAttribute('data-retro-terminal')) applyTheme(selectedTheme, false); };
+  let style = $('lab-retro-style');
+  if (!style) {
+    style = document.createElement('link');
     style.id = 'lab-retro-style'; style.rel = 'stylesheet'; style.href = 'retro-terminal.css';
-    style.onload = () => { if (selectedTheme === 'retro-terminal') applyTheme('retro-terminal', false); };
+    style.onload = refresh;
     document.head.append(style);
+  } else if (style.sheet) {
+    refresh();
+  } else {
+    style.addEventListener('load', refresh, { once: true });
   }
-  syncLabThemeOptions();
   return () => {
-    if (selectedTheme === 'retro-terminal') {
-      const previous = preferences.get('labRetroPreviousTheme', 'system');
-      const fallback = availableThemes().some(theme => theme.id === previous) ? previous : 'system';
-      applyTheme(fallback);
-    }
+    root.removeAttribute('data-retro-terminal');
     $('lab-retro-style')?.remove();
-    syncLabThemeOptions();
+    applyTheme(selectedTheme, false);
   };
 }
 function activateReadingGuide() {
@@ -124,7 +117,7 @@ const previewObserver = new MutationObserver(invalidateGuide);
 guideReader.addEventListener('toggle', invalidateGuide, { capture: true, signal });
 previewObserver.observe(guideReader, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['id', 'hidden'] });
 const rootObserver = new MutationObserver(invalidateGuide);
-rootObserver.observe(root, { attributes: true, attributeFilter: ['data-document-mode', 'data-theme', 'data-reading-font', 'data-document-width'] });
+rootObserver.observe(root, { attributes: true, attributeFilter: ['data-document-mode', 'data-theme', 'data-retro-terminal', 'data-reading-font', 'data-document-width'] });
 const paneObserver = new MutationObserver(() => scheduleGuide());
 paneObserver.observe($('document-view'), { attributes: true, attributeFilter: ['data-focused-pane'] });
 const bodyObserver = new MutationObserver(() => scheduleGuide());
@@ -140,7 +133,7 @@ return () => {
 };
 }
 const labExtensions = new Map([
-  ['retro-terminal', { id: 'retro-terminal', name: 'Retro Terminal', version: '1.0.0', type: 'theme', preference: 'labRetroEnabled', activate: activateRetroTheme }],
+  ['retro-terminal', { id: 'retro-terminal', name: 'Retro Terminal', version: '1.0.0', type: 'appearance', preference: 'labRetroEnabled', activate: activateRetroTheme }],
   ['reading-guide', { id: 'reading-guide', name: 'Reading Guide', version: '1.0.0', type: 'reading', preference: 'labReadingGuide', activate: activateReadingGuide }]
 ]);
 function setLabExtension(id, enabled) {
@@ -179,13 +172,7 @@ function openLab() {
 $('lab-search').addEventListener('input', event => filterLab(event.target.value));
 $('lab-close').addEventListener('click', () => labDialog.close());
 $('lab-retro').addEventListener('click', () => {
-  const retroEnabled = Boolean(labExtensions.get('retro-terminal').cleanup);
-  if (retroEnabled) {
-    setLabExtension('retro-terminal', false);
-  } else {
-    setLabExtension('retro-terminal', true);
-    applyTheme('retro-terminal');
-  }
+  setLabExtension('retro-terminal', !labExtensions.get('retro-terminal').cleanup);
   syncLab();
 });
 $('lab-guide').addEventListener('click', () => {
@@ -193,6 +180,9 @@ $('lab-guide').addEventListener('click', () => {
   syncLab();
 });
 for (const extension of labExtensions.values()) {
-  const fallback = extension.id === 'retro-terminal' && selectedTheme === 'retro-terminal';
-  if (preferences.get(extension.preference, fallback)) setLabExtension(extension.id, true);
+  const legacyRetro = extension.id === 'retro-terminal' && preferences.get('theme', null) === 'retro-terminal';
+  if (preferences.get(extension.preference, legacyRetro)) {
+    setLabExtension(extension.id, true);
+    if (legacyRetro) preferences.set('theme', 'system');
+  }
 }

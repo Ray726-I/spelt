@@ -1,7 +1,8 @@
 .mermaid-host,.image-widget,.math-block,.tableWrapper { position:relative; }
-.tableWrapper { padding-top:34px; }
+.tableWrapper:has(>.diagram-expand) { display:flex; flex-direction:column; }
 .diagram-expand { position:absolute; z-index:3; top:8px; left:8px; display:grid; place-items:center; box-sizing:border-box; width:30px; height:30px; margin:0; padding:5px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); cursor:pointer; opacity:0; }
-.tableWrapper > .diagram-expand { top:2px; right:2px; left:auto; }
+/* Keep the button at the scrollport edge while the columns move beneath it. */
+.tableWrapper > .diagram-expand { --table-expand-size:30px; position:sticky; order:-1; align-self:flex-end; top:auto; left:calc(100% - var(--table-expand-size) - 2px); width:var(--table-expand-size); margin:2px; }
 /* Mirrored diagonal arrows: outward toward the top-left and bottom-right. */
 .diagram-expand::before { content:""; display:block; width:18px; height:18px; background:currentColor; -webkit-mask:var(--expand-glyph) center/contain no-repeat; mask:var(--expand-glyph) center/contain no-repeat; }
 .diagram-expand { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4H4v6m0-6 6.5 6.5M14 20h6v-6m0 6-6.5-6.5'/%3E%3C/svg%3E"); }
@@ -27,6 +28,9 @@
 .diagram-viewer .markdown .katex-display { overflow:visible; max-width:none; }
 .diagram-viewer .diagram-viewer-scaled table { display:table; overflow:visible; max-width:none; margin:0; width:100%; table-layout:auto; }
 @media (hover:none) { .mermaid-host>.diagram-expand,.image-widget>.diagram-expand,.math-block>.diagram-expand,.tableWrapper>.diagram-expand { opacity:1; } }
-@media (pointer:coarse) { .diagram-expand,.diagram-viewer-controls .button { min-width:44px; min-height:44px; } }
+@media (pointer:coarse) {
+  .diagram-expand,.diagram-viewer-controls .button { min-width:44px; min-height:44px; }
+  .tableWrapper > .diagram-expand { --table-expand-size:44px; }
+}
 @media (max-width:600px) { .diagram-viewer { width:calc(100vw - 16px); height:calc(100vh - 24px); } .diagram-viewer-toolbar { padding:10px; } }
 @media print { .diagram-expand,.diagram-viewer { display:none !important; } }

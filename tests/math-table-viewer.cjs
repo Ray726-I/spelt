@@ -42,11 +42,29 @@ const { openEditor } = require('./editor-browser.cjs');
   console.log('PASS: math and table expansion preserves editor content and supports zoom and keyboard');
  } finally {await session.close();}
  const wideSource = '| Process | Arrival time | CPU burst | Priority | Waiting time | Turnaround time | Response time | Explanation |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| P1 | 0 ms | 12 ms | 2 | 8 ms | 20 ms | 0 ms | A long explanation checks horizontal scrolling in narrow windows |\n';
- const wideSession=await openEditor(wideSource, {width:1500,height:800});
+  const wideSession=await openEditor(wideSource, {width:700,height:800});
  try {
-  const {page}=wideSession;
-  await page.getByRole('button',{name:'Expand table'}).click();
-  const dialog=page.getByRole('dialog',{name:'Expanded table'}); await dialog.waitFor();
+   const {page}=wideSession;
+   const wrapper = page.locator('#preview .tableWrapper');
+   const action = wrapper.getByRole('button',{name:'Expand table'});
+   await action.waitFor();
+   const rightInset = () => action.evaluate(button =>
+     button.closest('.tableWrapper').getBoundingClientRect().right - button.getBoundingClientRect().right);
+   const initialInset = await rightInset();
+   assert.ok(initialInset >= 0 && initialInset <= 4, 'expand starts at the visible right edge');
+   for (const fraction of [0.5, 1]) {
+    const scrollLeft = await wrapper.evaluate((element, fraction) => {
+     element.scrollLeft = (element.scrollWidth - element.clientWidth) * fraction;
+     return element.scrollLeft;
+    }, fraction);
+    assert.ok(scrollLeft > 0, 'the inline table actually scrolls');
+    assert.ok(Math.abs(await rightInset() - initialInset) <= 1, 'expand stays at the visible right edge while scrolling');
+   }
+   await action.click();
+   const dialog=page.getByRole('dialog',{name:'Expanded table'}); await dialog.waitFor();
+   await page.keyboard.press('Escape'); await dialog.waitFor({state:'hidden'});
+   await page.setViewportSize({width:1500,height:800});
+   await action.click(); await dialog.waitFor();
   const sizes=await dialog.locator('table').evaluate(table=>({display:getComputedStyle(table).display, scroll:table.scrollWidth, client:table.clientWidth, width:table.getBoundingClientRect().width, viewport:table.closest('.diagram-viewer-viewport').clientWidth}));
   assert.equal(sizes.display, 'table', 'expanded table uses a real table layout');
   assert.ok(sizes.scroll <= sizes.client+1, `the expanded table has no internal scrollbar: ${JSON.stringify(sizes)}`);

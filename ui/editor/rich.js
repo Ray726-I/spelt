@@ -11,7 +11,7 @@ import MarkdownIt from 'markdown-it';
 import { decodeHTML, decodeHTMLAttribute } from 'entities';
 import { schema, parseSource, trySourceCardProjection, updateSource, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, safeDestination, INLINE_HTML_SPAN_TAGS } from './model.js';
 import { buildLedger, applySourcePatches, ownerAtRichStart } from './source-ledger.js';
-import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit } from './source-edits.js';
+import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit, tryTaskToggle, tryRawTaskToggle } from './source-edits.js';
 import { createHeadingMetadata } from './headings.js';
 import { parser as markdownParser, GFM } from '@lezer/markdown';
 
@@ -522,7 +522,7 @@ export function createRichEditor(parent, options) {
     return TextSelection.between(tr.doc.resolve(pmAnchor), tr.doc.resolve(pmHead));
   }
 
-  function commitCandidate(candidate, nextSelection, typing, sourceEdit, incremental, preserveSelection = false) {
+  function commitCandidate(candidate, nextSelection, typing, sourceEdit, incremental, preserveSelection = false, directTr = null) {
     const previousSelection = preserveSelection ? view.state.selection : null;
     const previousBookmark = preserveSelection && bookmarkRange(view.state) ? { ...bookmark } : null;
     const previousStoredMarks = preserveSelection ? view.state.storedMarks : null;
@@ -532,7 +532,8 @@ export function createRichEditor(parent, options) {
     const scrollLeft = scroller ? scroller.scrollLeft : null;
     let tr;
     try {
-      tr = (incremental && localSourceTransaction(candidate))
+      tr = directTr
+        || (incremental && localSourceTransaction(candidate))
         || view.state.tr.replaceWith(0, view.state.doc.content.size, candidate.doc.content);
       if (preserveSelection) {
         tr = tr.setSelection(preserveSelectionForTransaction(tr, previousSelection, candidate, nextSelection));
@@ -548,6 +549,7 @@ export function createRichEditor(parent, options) {
         typing,
         sourceEdit,
         preserveSelection,
+        undoGroup: preserveSelection ? (taskDrag?.undoGroup || null) : null,
         previousBookmark,
         previousTabSelection
       });
@@ -578,7 +580,7 @@ export function createRichEditor(parent, options) {
   // Enter over a selection, paste and cut. It checks Lock/size before parsing
   // or committing, splices only the exact source interval, reparses the
   // candidate, and commits the canonical parse through the existing view.
-  function replaceLogicalSelection(insert, origin = 'typing', explicitRange = null, nextSelection = null) {
+  function replaceLogicalSelection(insert, origin = 'typing', explicitRange = null, nextSelection = null, taskTarget = null) {
     if (options.isLocked()) return { handled: true, committed: false };
     const range = explicitRange || logicalRange(view.state);
     if (!range || range.all && explicitRange && explicitRange.all === false) return { handled: false, committed: false };
@@ -598,7 +600,7 @@ export function createRichEditor(parent, options) {
       options.message('This edit could not be applied as an exact source change. The previous document is preserved.');
       return { handled: true, committed: false };
     }
-    let parsed, incremental = false;
+    let parsed, incremental = false, directTr = null;
     try {
       let sourceEdit = model.sourceEdit;
       if (sourceEdit) {
@@ -606,10 +608,26 @@ export function createRichEditor(parent, options) {
         sourceEdit = { from: from < sourceEdit.from ? Math.min(from, sourceEdit.from + delta) : sourceEdit.from,
           to: to <= sourceEdit.to ? sourceEdit.to + delta : Math.max(from + insert.length, sourceEdit.to) };
       }
-      if (sourceEdit) {
-        editDebug.reason = '';
-        parsed = trySourceCardEdit(model, { from, to, insert });
-      } else parsed = trySourceEdit(model, { from, to, insert });
+      if (!sourceEdit && origin === 'task' && taskTarget) {
+        if (taskTarget.kind === 'list_item') {
+          const itemNode = view.state.doc.nodeAt(taskTarget.pos);
+          if (itemNode && itemNode.type === schema.nodes.list_item && itemNode.attrs.checked !== null) {
+            directTr = view.state.tr.setNodeMarkup(taskTarget.pos, null, { ...itemNode.attrs, checked: insert !== ' ' });
+            parsed = tryTaskToggle(model, { pos: taskTarget.pos, from, to, insert, doc: directTr.doc });
+            if (!parsed) directTr = null;
+          }
+        } else if (taskTarget.kind === 'raw_block' && Number.isInteger(taskTarget.pmOffset)) {
+          directTr = view.state.tr.insertText(insert, taskTarget.pmOffset, taskTarget.pmOffset + 1);
+          parsed = tryRawTaskToggle(model, { pos: taskTarget.pos, from, to, insert, doc: directTr.doc });
+          if (!parsed) directTr = null;
+        }
+      }
+      if (!parsed) {
+        if (sourceEdit) {
+          editDebug.reason = '';
+          parsed = trySourceCardEdit(model, { from, to, insert });
+        } else parsed = trySourceEdit(model, { from, to, insert });
+      }
       if (parsed) { incremental = true; editDebug.sourceFast++; }
       else {
         if (!editDebug.reason && sourceEdit) editDebug.reason = 'source-card';
@@ -639,7 +657,7 @@ export function createRichEditor(parent, options) {
       anchor = Math.max(0, Math.min(patched.source.length, from + relativeAnchor));
       head = Math.max(0, Math.min(patched.source.length, from + relativeHead));
     }
-    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert }, incremental, preserveSelection);
+    const committed = commitCandidate(parsed, { anchor, head }, origin === 'typing' || origin === 'paste', { from, to, insert }, incremental, preserveSelection, directTr);
     return { handled: true, committed };
   }
 
@@ -818,6 +836,117 @@ export function createRichEditor(parent, options) {
     const outcome = replaceLogicalSelection(insert, 'command', { from: range.from, to: range.to, all: false, collapsed: range.from === range.to }, { anchor, head });
     return outcome.committed;
   }
+  const taskCheckboxes = new WeakMap();
+  let taskDrag = null;
+  let suppressTaskClick = null;
+
+  function clearSuppressedTaskClick() {
+    if (suppressTaskClick?.timer) clearTimeout(suppressTaskClick.timer);
+    suppressTaskClick = null;
+  }
+
+  function consumeSuppressedTaskClick(checkbox) {
+    if (suppressTaskClick?.checkbox !== checkbox) return false;
+    clearSuppressedTaskClick();
+    return true;
+  }
+
+  function taskListContainer(checkbox) {
+    const rawPreview = checkbox.closest('.extension-preview');
+    if (rawPreview) return rawPreview;
+    let outer = checkbox.closest('ul, ol');
+    let parentList = outer?.parentElement?.closest('ul, ol');
+    while (parentList && view.dom.contains(parentList)) {
+      outer = parentList;
+      parentList = outer.parentElement?.closest('ul, ol');
+    }
+    return outer || view.dom;
+  }
+
+  function paintTaskCheckbox(checkbox, targetChecked) {
+    if (!(checkbox instanceof HTMLInputElement) || !checkbox.isConnected || checkbox.disabled || options.isLocked()) return false;
+    const control = taskCheckboxes.get(checkbox);
+    if (!control) return false;
+    return control.setChecked(targetChecked);
+  }
+
+  function startTaskDrag(checkbox, event) {
+    if (options.isLocked() || checkbox.disabled || event.button !== 0 || event.pointerType === 'touch' ||
+        event.ctrlKey || event.metaKey || event.altKey) return;
+    const control = taskCheckboxes.get(checkbox);
+    if (!control) return;
+    clearSuppressedTaskClick();
+    const targetChecked = !control.isChecked();
+    taskDrag = {
+      pointerId: event.pointerId,
+      targetChecked,
+      container: taskListContainer(checkbox),
+      lastY: event.clientY,
+      startX: event.clientX,
+      visited: new Set([checkbox]),
+      undoGroup: Symbol('task-drag')
+    };
+    const ok = control.setChecked(targetChecked);
+    if (!ok) {
+      taskDrag = null;
+      return;
+    }
+    suppressTaskClick = { checkbox, timer: 0 };
+  }
+
+  function onTaskDragMove(event) {
+    if (!taskDrag || event.pointerId !== taskDrag.pointerId) return;
+    if (options.isLocked() || (event.buttons & 1) === 0) {
+      endTaskDrag();
+      return;
+    }
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    if (hit instanceof HTMLInputElement && !hit.disabled && taskCheckboxes.has(hit)) {
+      taskDrag.container = taskListContainer(hit);
+      if (!taskDrag.visited.has(hit)) {
+        taskDrag.visited.add(hit);
+        paintTaskCheckbox(hit, taskDrag.targetChecked);
+      }
+    }
+    const boxes = [...taskDrag.container.querySelectorAll('li.task-item > input[type="checkbox"], input[type="checkbox"][data-task-index]')]
+      .filter(box => box.isConnected && !box.disabled && taskCheckboxes.has(box));
+    const entries = boxes.map(box => ({ box, rect: box.getBoundingClientRect() }))
+      .filter(entry => entry.rect.width > 0 && entry.rect.height > 0);
+    if (entries.length) {
+      const minLeft = Math.min(...entries.map(entry => entry.rect.left));
+      const maxRight = Math.max(...entries.map(entry => entry.rect.right));
+      if (event.clientX >= minLeft - 48 && event.clientX <= Math.max(maxRight + 64, taskDrag.startX + 80)) {
+        const minY = Math.min(taskDrag.lastY, event.clientY);
+        const maxY = Math.max(taskDrag.lastY, event.clientY);
+        const matched = entries.filter(entry => !taskDrag.visited.has(entry.box) &&
+          entry.rect.bottom >= minY && entry.rect.top <= maxY);
+        if (event.clientY < taskDrag.lastY) matched.reverse();
+        for (const entry of matched) {
+          taskDrag.visited.add(entry.box);
+          paintTaskCheckbox(entry.box, taskDrag.targetChecked);
+        }
+      }
+    }
+    taskDrag.lastY = event.clientY;
+  }
+
+  function endTaskDrag(event) {
+    if (!taskDrag) return;
+    if (event && Number.isInteger(event.pointerId) && event.pointerId !== taskDrag.pointerId) return;
+    taskDrag = null;
+    options.checkpoint();
+    if (suppressTaskClick && !suppressTaskClick.timer) {
+      const pending = suppressTaskClick;
+      pending.timer = setTimeout(() => {
+        if (suppressTaskClick === pending) suppressTaskClick = null;
+      }, 0);
+    }
+  }
+
+  function onTaskDragSelectStart(event) {
+    if (taskDrag) event.preventDefault();
+  }
+
   // The checkbox lives in a list_item node view, but only one source byte is
   // allowed to change. Locate the verified `[ ]`/`[x]` marker through the
   // ledger so toggling never serializes the whole list (which used to drop
@@ -828,17 +957,37 @@ export function createRichEditor(parent, options) {
       try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); }
       catch { return null; }
     }
+    const node = Number.isInteger(pos) ? view.state.doc.nodeAt(pos) : null;
+    if (!node || node.type !== schema.nodes.list_item || node.attrs.checked === null) return null;
     const owner = ledger && ownerAtRichStart(ledger, pos, 'list_item');
-    if (owner?.confidence !== 'exact') return null;
-    const raw = model.source.slice(owner.sourceFrom, owner.sourceTo);
-    const match = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/.exec(raw);
-    if (!match) return null;
-    const from = owner.sourceFrom + match[1].length + 1;
-    return { from, to: from + 1, checked: match[2] !== ' ' };
+    if (!owner) return null;
+    let from = null;
+    if (Number.isInteger(owner.taskMarkerOffset)) {
+      from = owner.sourceFrom + owner.taskMarkerOffset;
+    } else if (owner.confidence === 'exact') {
+      const raw = model.source.slice(owner.sourceFrom, owner.sourceTo);
+      const match = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/.exec(raw);
+      if (match) from = owner.sourceFrom + match[1].length + 1;
+    }
+    if (!Number.isInteger(from) || from < 1 || from + 1 >= model.source.length) return null;
+    if (model.source[from - 1] !== '[' || model.source[from + 1] !== ']' || !RAW_TASK_MARKER.test(model.source[from])) return null;
+    const checked = model.source[from] !== ' ';
+    if (checked !== Boolean(node.attrs.checked)) return null;
+    return { pos, from, to: from + 1, checked };
   }
   function listItem(node, editor, getPos) {
     const dom = document.createElement('li'), contentDOM = document.createElement('div'); contentDOM.className = 'list-content';
     let checkbox;
+    function setChecked(wanted) {
+      if (options.isLocked()) { if (checkbox) checkbox.checked = Boolean(node.attrs.checked); return false; }
+      const target = Boolean(wanted);
+      if (target === Boolean(node.attrs.checked)) { if (checkbox) checkbox.checked = target; return true; }
+      const marker = listItemTaskMarker(getPos());
+      if (!marker) { if (checkbox) checkbox.checked = Boolean(node.attrs.checked); return false; }
+      const outcome = replaceLogicalSelection(target ? 'x' : ' ', 'task', { from: marker.from, to: marker.to, all: false, collapsed: false }, null, { kind: 'list_item', pos: marker.pos });
+      if (!outcome.committed) { if (checkbox) checkbox.checked = Boolean(node.attrs.checked); return false; }
+      return true;
+    }
     function update(next) {
       if (next.type !== node.type) return false;
       const completed = !node.attrs.checked && next.attrs.checked === true;
@@ -847,19 +996,19 @@ export function createRichEditor(parent, options) {
       if (node.attrs.checked !== null) {
         if (!checkbox) {
           checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.contentEditable = 'false'; checkbox.setAttribute('aria-label', 'Toggle task'); dom.prepend(checkbox);
+          taskCheckboxes.set(checkbox, { isChecked: () => Boolean(node.attrs.checked), setChecked });
+          checkbox.addEventListener('pointerdown', event => startTaskDrag(checkbox, event));
           checkbox.addEventListener('mousedown', event => event.preventDefault());
-          checkbox.addEventListener('change', () => {
-            if (options.isLocked()) { checkbox.checked = node.attrs.checked; return; }
-            const wanted = Boolean(checkbox.checked);
-            if (wanted === Boolean(node.attrs.checked)) return;
-            const marker = listItemTaskMarker(getPos());
-            if (!marker) { checkbox.checked = Boolean(node.attrs.checked); return; }
-            const outcome = replaceLogicalSelection(wanted ? 'x' : ' ', 'task', { from: marker.from, to: marker.to, all: false, collapsed: false });
-            if (!outcome.committed) checkbox.checked = Boolean(node.attrs.checked);
+          checkbox.addEventListener('click', event => {
+            if (consumeSuppressedTaskClick(checkbox)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
           });
+          checkbox.addEventListener('change', () => setChecked(Boolean(checkbox.checked)));
         }
         checkbox.checked = node.attrs.checked; checkbox.disabled = options.isLocked();
-      } else if (checkbox) { checkbox.remove(); checkbox = null; }
+      } else if (checkbox) { taskCheckboxes.delete(checkbox); checkbox.remove(); checkbox = null; }
       if (completed && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         for (const child of contentDOM.children) {
           if (!child.matches('ul,ol')) child.animate?.([{ opacity: .72 }, { opacity: 1 }],
@@ -1903,7 +2052,7 @@ export function createRichEditor(parent, options) {
     projection.addEventListener('dragstart', guardMutation);
     // A drag entering from outside the editor never saw a mousedown, so arm
     // the guard here as a backstop; in-editor drags are guarded centrally.
-    projection.addEventListener('mousemove', event => { if (event.buttons & 1) setSelectionGuarded(true); });
+    projection.addEventListener('mousemove', event => { if ((event.buttons & 1) && !taskDrag) setSelectionGuarded(true); });
     projection.tabIndex = options.isLocked() ? -1 : 0;
     projection.title = 'Right-click to edit Markdown';
     projection.addEventListener('keydown', event => {
@@ -1919,10 +2068,14 @@ export function createRichEditor(parent, options) {
     let mountedSource = null;
     let disclosureSource = null;
     let verifiedTaskControls = [];
+    let expectedSelfToggle = null;
     function invalidateTasks() {
       mountedSource = null;
       verifiedTaskControls = [];
-      projection.querySelectorAll('input[type="checkbox"]').forEach(box => { box.disabled = true; });
+      projection.querySelectorAll('input[type="checkbox"]').forEach(box => {
+        box.disabled = true;
+        taskCheckboxes.delete(box);
+      });
     }
     // The raw node's ledger owner is the only accepted anchor. Both the node
     // text and the live model source must agree on the exact byte slice before
@@ -1949,7 +2102,7 @@ export function createRichEditor(parent, options) {
       const to = owner.sourceFrom + node.textContent.length;
       if (to > owner.sourceTo) return null;
       if (model.source.slice(owner.sourceFrom, to) !== node.textContent) return null;
-      return { from: owner.sourceFrom, to };
+      return { from: owner.sourceFrom, to, pos, pmContentFrom: owner.pmContentFrom };
     }
     function taskFrame() {
       const frame = sourceFrame();
@@ -1972,20 +2125,51 @@ export function createRichEditor(parent, options) {
       if (model.source[offset - 1] !== '[' || model.source[offset + 1] !== ']') return null;
       if (!RAW_TASK_MARKER.test(model.source[offset])) return null;
       if ((model.source[offset] !== ' ') !== marker.checked) return null;
-      return { offset, checked: marker.checked };
+      return {
+        offset,
+        checked: marker.checked,
+        localOffset: marker.offset,
+        rawPos: frame.pos,
+        pmOffset: Number.isInteger(frame.pmContentFrom) ? frame.pmContentFrom + marker.offset : null
+      };
     }
     const boundTaskControls = new WeakSet();
-    function toggleRawTask(checkbox, index) {
-      if (options.isLocked()) { checkbox.checked = !checkbox.checked; return; }
+    function toggleRawTask(checkbox, index, explicitWanted = null) {
+      const fromChange = explicitWanted === null;
+      if (options.isLocked()) {
+        if (fromChange) checkbox.checked = !checkbox.checked;
+        return false;
+      }
       const marker = taskMarkerAt(index);
-      if (!marker) { checkbox.checked = !checkbox.checked; return; }
-      const wanted = Boolean(checkbox.checked);
-      if (wanted === marker.checked) { checkbox.checked = marker.checked; return; }
-      // Only the marker character changes. The source-first commit reparses
-      // and refuses the transaction if the result cannot be represented
-      // exactly; restore the control instead of leaving a lying checkbox.
-      const outcome = replaceLogicalSelection(wanted ? 'x' : ' ', 'task', { from: marker.offset, to: marker.offset + 1, all: false, collapsed: false });
-      if (!outcome.committed) checkbox.checked = marker.checked;
+      if (!marker) {
+        if (fromChange) checkbox.checked = !checkbox.checked;
+        return false;
+      }
+      const wanted = fromChange ? Boolean(checkbox.checked) : Boolean(explicitWanted);
+      if (wanted === marker.checked) {
+        checkbox.checked = marker.checked;
+        return true;
+      }
+      // Only the marker character changes. Keep verified controls live when our
+      // own 1-byte commit updates `raw_block` in place, and still fail closed on
+      // external replacements or unverified parses.
+      const nextChar = wanted ? 'x' : ' ';
+      const expectedText = mountedSource.slice(0, marker.localOffset) + nextChar + mountedSource.slice(marker.localOffset + 1);
+      expectedSelfToggle = { text: expectedText, checkbox, index, wanted };
+      let outcome;
+      try {
+        const taskTarget = Number.isInteger(marker.pmOffset)
+          ? { kind: 'raw_block', pos: marker.rawPos, pmOffset: marker.pmOffset }
+          : null;
+        outcome = replaceLogicalSelection(nextChar, 'task', { from: marker.offset, to: marker.offset + 1, all: false, collapsed: false }, null, taskTarget);
+      } finally {
+        expectedSelfToggle = null;
+      }
+      if (!outcome?.committed) {
+        checkbox.checked = marker.checked;
+        return false;
+      }
+      return true;
     }
     function syncTaskControls() {
       const boxes = [...projection.querySelectorAll('input[type="checkbox"][data-task-index]')];
@@ -2001,11 +2185,25 @@ export function createRichEditor(parent, options) {
         checkbox.contentEditable = 'false';
         checkbox.__folioTaskIndex = index;
         checkbox.disabled = options.isLocked() || !safe;
-        if (!safe) return;
+        if (!safe) {
+          taskCheckboxes.delete(checkbox);
+          return;
+        }
+        taskCheckboxes.set(checkbox, {
+          isChecked: () => Boolean(checkbox.checked),
+          setChecked: wanted => toggleRawTask(checkbox, checkbox.__folioTaskIndex, wanted)
+        });
         checkbox.setAttribute('aria-label', 'Toggle task');
         if (boundTaskControls.has(checkbox)) return;
         boundTaskControls.add(checkbox);
+        checkbox.addEventListener('pointerdown', event => startTaskDrag(checkbox, event));
         checkbox.addEventListener('mousedown', event => event.preventDefault());
+        checkbox.addEventListener('click', event => {
+          if (consumeSuppressedTaskClick(checkbox)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        });
         checkbox.addEventListener('change', event => {
           event.stopPropagation();
           toggleRawTask(checkbox, checkbox.__folioTaskIndex);
@@ -2069,7 +2267,29 @@ export function createRichEditor(parent, options) {
     // checkboxes commit only their verified source marker.
     return {
       dom,
-      update(next) { if (next.type !== node.type || next.attrs.kind === 'source-edit') return false; const same = next.sameMarkup(node) && next.textContent === node.textContent; if (!same) { generation++; disclosureSource = null; invalidateTasks(); } node = next; if (!same) Promise.resolve().then(render); return true; },
+      update(next) {
+        if (next.type !== node.type || next.attrs.kind === 'source-edit') return false;
+        const same = next.sameMarkup(node) && next.textContent === node.textContent;
+        if (!same) {
+          const self = expectedSelfToggle;
+          if (self && next.sameMarkup(node) && next.textContent === self.text &&
+              mountedSource === node.textContent &&
+              verifiedTaskControls[self.index] === self.checkbox &&
+              self.checkbox.isConnected) {
+            node = next;
+            mountedSource = next.textContent;
+            disclosureSource = next.textContent;
+            self.checkbox.checked = self.wanted;
+            self.checkbox.toggleAttribute('checked', self.wanted);
+            syncTaskControls();
+            return true;
+          }
+          generation++; disclosureSource = null; invalidateTasks();
+        }
+        node = next;
+        if (!same) Promise.resolve().then(render);
+        return true;
+      },
       ignoreMutation: () => true,
       stopEvent: event => {
         const target = event.target instanceof Element ? event.target : null;
@@ -3331,7 +3551,7 @@ export function createRichEditor(parent, options) {
           setBookmark(commit.selection.anchor, commit.selection.head, result.state);
         }
         commitOutcome = true;
-        options.onChange(model.source, sourceSelection(result.state), beforeSelection, commit.typing, composition);
+        options.onChange(model.source, sourceSelection(result.state), beforeSelection, commit.typing, commit.undoGroup || composition);
         activePopup?.update?.();
         return;
       }
@@ -5169,12 +5389,17 @@ export function createRichEditor(parent, options) {
     document.addEventListener('pointermove', onHandlePointerMove, { signal });
     document.addEventListener('pointerup', onHandlePointerUp, { signal });
     document.addEventListener('pointercancel', onHandlePointerCancel, { signal });
+    document.addEventListener('pointermove', onTaskDragMove, { signal });
+    document.addEventListener('pointerup', endTaskDrag, { signal });
+    document.addEventListener('pointercancel', endTaskDrag, { signal });
+    document.addEventListener('selectstart', onTaskDragSelectStart, { capture: true, signal });
     document.addEventListener('keydown', onHandleDragKey, { capture: true, signal });
     window.addEventListener('scroll', syncTableChromeOnScroll, { capture: true, signal });
     window.addEventListener('resize', syncTableChromeOnScroll, { signal });
     window.addEventListener('pointerup', releaseSelectionGuard, { signal });
     window.addEventListener('pointercancel', releaseSelectionGuard, { signal });
     window.addEventListener('blur', releaseSelectionGuard, { signal });
+    window.addEventListener('blur', endTaskDrag, { signal });
     document.addEventListener('selectionchange', syncFolioHighlight, { signal });
     document.addEventListener('pointerdown', dismissPopup, { capture: true, signal });
   }
@@ -5186,6 +5411,8 @@ export function createRichEditor(parent, options) {
     surfaceEvents.abort(); surfaceEvents = null;
     closePopup();
     endHandleDrag(false);
+    endTaskDrag();
+    clearSuppressedTaskClick();
     cancelHoverClear();
     clearTimeout(linkClickTimer); linkClickTimer = 0;
     if (hoverRaf) cancelAnimationFrame(hoverRaf);

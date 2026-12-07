@@ -244,13 +244,14 @@
 
 .markdown .task-item>input {
   position:absolute;
-  left:-1.5em;
-  top:calc(.5lh - 10px);
-  width:var(--task-size);
-  height:var(--task-size);
+  z-index:1;
+  left:calc(-1.5em - 4px);
+  top:calc(.5lh - 14px);
+  width:calc(var(--task-size) + 7px);
+  height:calc(var(--task-size) + 8px);
   margin:0;
   border:0;
-  border-radius:6px;
+  border-radius:0;
   background:transparent;
   appearance:none;
   -webkit-appearance:none;
@@ -3822,6 +3823,10 @@ dialog {
     content:none
   }
   .markdown .task-item>input {
+    left:-1.5em;
+    top:calc(.5lh - 10px);
+    width:var(--task-size);
+    height:var(--task-size);
     opacity:1;
     appearance:auto;
     -webkit-appearance:auto;

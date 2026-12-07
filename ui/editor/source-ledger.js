@@ -690,7 +690,7 @@ export function buildLedger(source, doc, options = {}) {
     let to = range?.to ?? lezerNode.to;
     // Markdown trims horizontal padding at the paragraph end. It stays in the
     // source gap, outside the range that maps to editable rich text.
-    while (to > from && (source[to - 1] === ' ' || source[to - 1] === '\t')) to--;
+    while (to > from && (source[to - 1] === ' ' || source[to - 1] === '\t' || source[to - 1] === '\r')) to--;
     mapTextBlock(pmNode, pmFrom, lezerNode, owner, { from, to });
   }
 
@@ -748,20 +748,22 @@ export function buildLedger(source, doc, options = {}) {
 
   function mapList(pmNode, pmFrom, lezerNode, owner) {
     const items = syntaxChildren(lezerNode).filter(child => child.name === 'ListItem');
+    const exactItemCorrespondence = items.length === pmNode.childCount;
     let index = 0;
     pmNode.forEach((child, offset) => {
       const childPm = pmFrom + 1 + offset;
       if (child.type.name !== 'list_item') { markNodeUnmapped(child, childPm, ctx, 'Unexpected child in list'); return; }
       const item = items[index++];
       if (!item) { markNodeUnmapped(child, childPm, ctx, 'No source list item'); return; }
-      mapListItem(child, childPm, item);
+      mapListItem(child, childPm, item, exactItemCorrespondence);
     });
     if (index < items.length) ctx.addHint(items[index].from, lezerNode.to, 'unmapped');
     aggregate(owner);
   }
 
-  function mapListItem(pmNode, pmFrom, item) {
+  function mapListItem(pmNode, pmFrom, item, exactItemCorrespondence = true) {
     const owner = ctx.addOwner('list_item', pmNode, pmFrom, item.from, item.to);
+    owner.taskMarkerOffset = null;
     const listMark = syntaxChildren(item).find(child => child.name === 'ListMark');
     if (listMark) ctx.addHint(listMark.from, listMark.to, 'prefix');
     const task = syntaxChildren(item).find(child => child.name === 'Task');
@@ -774,9 +776,24 @@ export function buildLedger(source, doc, options = {}) {
       if (pmNode.attrs.checked !== checked) {
         owner.reason = 'Task marker does not match the rich list item';
         owner.mismatch = true;
+      } else if (exactItemCorrespondence && pmNode.attrs.checked !== null &&
+          expected.length === 3 && expected[0] === '[' && expected[2] === ']' && /^[ xX]$/.test(expected[1])) {
+        owner.taskMarkerOffset = taskMarker.from + 1 - owner.sourceFrom;
       }
     }
     const candidates = syntaxChildren(item).filter(child => !['ListMark', 'TaskMarker'].includes(child.name));
+    let syntheticEmptyTaskPara = null;
+    if (!task && exactItemCorrespondence && pmNode.attrs.checked !== null && listMark && candidates[0]?.name === 'Paragraph') {
+      const firstPara = candidates[0];
+      const paraRaw = source.slice(firstPara.from, firstPara.to).replace(/\r$/, '');
+      const markerMatch = /^\[([ xX])\]$/.exec(paraRaw);
+      if (markerMatch && (markerMatch[1] !== ' ') === pmNode.attrs.checked &&
+          pmNode.firstChild?.type.name === 'paragraph' && pmNode.firstChild.content.size === 0) {
+        ctx.addHint(firstPara.from, firstPara.from + 3, 'prefix');
+        owner.taskMarkerOffset = firstPara.from + 1 - owner.sourceFrom;
+        syntheticEmptyTaskPara = firstPara;
+      }
+    }
     let index = 0;
     function nextMatch(start, predicate) {
       for (let i = start; i < candidates.length; i++) {
@@ -788,21 +805,36 @@ export function buildLedger(source, doc, options = {}) {
     pmNode.forEach((child, offset) => children.push({ child, pmFrom: pmFrom + 1 + offset }));
     for (const { child, pmFrom: childPm } of children) {
       if (child.type.name === 'paragraph') {
+        if (syntheticEmptyTaskPara && !taskUsed && candidates[index] === syntheticEmptyTaskPara) {
+          taskUsed = true;
+          index++;
+          const anchor = syntheticEmptyTaskPara.from + 3;
+          const paragraphOwner = ctx.addOwner('paragraph', child, childPm, anchor, anchor);
+          paragraphOwner.pmContentFrom = paragraphOwner.pmContentTo = childPm + 1;
+          paragraphOwner.contentFrom = paragraphOwner.contentTo = anchor;
+          ctx.addRun(paragraphOwner, mappedLeaf('', anchor, anchor, [], []), childPm + 1, childPm + 1);
+          paragraphOwner.confidence = 'exact';
+          paragraphOwner.supported = true;
+          continue;
+        }
+        const taskIndex = task && !taskUsed ? candidates.indexOf(task) : -1;
         const matchIndex = nextMatch(index, node => node.name === 'Paragraph');
+        if (taskIndex >= index && (matchIndex < 0 || taskIndex < matchIndex)) {
+          taskUsed = true;
+          const contentFrom = taskMarker && source[taskMarker.to] === ' ' ? taskMarker.to + 1 : (taskMarker?.to ?? task.from);
+          let taskEnd = task.to;
+          while (taskEnd > contentFrom && source[taskEnd - 1] === '\r') taskEnd--;
+          const pseudo = { name: 'Paragraph', from: contentFrom, to: taskEnd, children: syntaxChildren(task).filter(node => node.name !== 'TaskMarker') };
+          index = taskIndex + 1;
+          const paragraphOwner = ctx.addOwner('paragraph', child, childPm, contentFrom, taskEnd);
+          mapParagraph(child, childPm, pseudo, paragraphOwner, { from: contentFrom, to: taskEnd });
+          continue;
+        }
         if (matchIndex >= 0) {
           const paragraphNode = candidates[matchIndex];
           index = matchIndex + 1;
           const paragraphOwner = ctx.addOwner('paragraph', child, childPm, paragraphNode.from, paragraphNode.to);
           mapParagraph(child, childPm, paragraphNode, paragraphOwner);
-          continue;
-        }
-        if (task && !taskUsed) {
-          taskUsed = true;
-          const contentFrom = taskMarker && source[taskMarker.to] === ' ' ? taskMarker.to + 1 : (taskMarker?.to ?? task.from);
-          const pseudo = { name: 'Paragraph', from: contentFrom, to: task.to, children: syntaxChildren(task).filter(node => node.name !== 'TaskMarker') };
-          index = candidates.indexOf(task) + 1;
-          const paragraphOwner = ctx.addOwner('paragraph', child, childPm, contentFrom, task.to);
-          mapParagraph(child, childPm, pseudo, paragraphOwner, { from: contentFrom, to: task.to });
           continue;
         }
         markNodeUnmapped(child, childPm, ctx, 'List item paragraph has no structural source match');

@@ -13,7 +13,7 @@
  * matches blocks by equality, rebuilds source from serialized blocks, or
  * mutates its inputs.
  */
-import { buildLedger, mapSource, mapRich, applySourcePatches, indexLedger, runsOrdered } from './source-ledger.js';
+import { buildLedger, mapSource, mapRich, applySourcePatches, indexLedger, runsOrdered, ownerAtRichStart } from './source-ledger.js';
 import { parseSource, HTML_CONTAINER_TAGS } from './model.js';
 import { Fragment, Slice } from 'prosemirror-model';
 
@@ -711,4 +711,306 @@ export function trySourceCardEdit(previousModel, edit) {
   editDebug.local++;
   editDebug.incremental++;
   return { ...next, sourceEdit: { from: sourceEdit.from, to: sourceEdit.to + delta } };
+}
+
+// Depth-1 sparse overlays keep consecutive 1-byte task toggles O(1) without
+// mutating previous models or stacking Proxy chains.
+const sparseBases = new WeakMap();
+function sparseArray(base, updates) {
+  const existing = sparseBases.get(base);
+  const target = existing ? existing.target : base;
+  const map = new Map(existing ? existing.map : undefined);
+  for (const [index, value] of updates) map.set(index, value);
+  const proxy = new Proxy(target, {
+    get(t, key, receiver) {
+      if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) {
+        const index = +key;
+        if (map.has(index)) return map.get(index);
+      }
+      if (key === Symbol.iterator) {
+        return function* () {
+          for (let i = 0; i < t.length; i++) yield map.has(i) ? map.get(i) : t[i];
+        };
+      }
+      if (key === 'map') {
+        return (fn, thisArg) => {
+          const out = new Array(t.length);
+          for (let i = 0; i < t.length; i++) out[i] = fn.call(thisArg, map.has(i) ? map.get(i) : t[i], i, proxy);
+          return out;
+        };
+      }
+      if (key === 'slice') {
+        return (start, end) => {
+          const len = t.length;
+          const s = start === undefined ? 0 : (start < 0 ? Math.max(len + start, 0) : Math.min(start, len));
+          const e = end === undefined ? len : (end < 0 ? Math.max(len + end, 0) : Math.min(end, len));
+          const out = [];
+          for (let i = s; i < e; i++) out.push(map.has(i) ? map.get(i) : t[i]);
+          return out;
+        };
+      }
+      if (key === 'forEach') {
+        return (fn, thisArg) => {
+          for (let i = 0; i < t.length; i++) fn.call(thisArg, map.has(i) ? map.get(i) : t[i], i, proxy);
+        };
+      }
+      if (key === 'find') {
+        return (fn, thisArg) => {
+          for (let i = 0; i < t.length; i++) {
+            const v = map.has(i) ? map.get(i) : t[i];
+            if (fn.call(thisArg, v, i, proxy)) return v;
+          }
+          return undefined;
+        };
+      }
+      if (key === 'filter') {
+        return (fn, thisArg) => {
+          const out = [];
+          for (let i = 0; i < t.length; i++) {
+            const v = map.has(i) ? map.get(i) : t[i];
+            if (fn.call(thisArg, v, i, proxy)) out.push(v);
+          }
+          return out;
+        };
+      }
+      return Reflect.get(t, key, receiver);
+    }
+  });
+  sparseBases.set(proxy, { target, map });
+  return proxy;
+}
+
+function sparseMap(base, updates) {
+  const existing = sparseBases.get(base);
+  const target = existing ? existing.target : base;
+  const map = new Map(existing ? existing.map : undefined);
+  for (const [key, value] of updates) map.set(key, value);
+  const proxy = new Proxy(target, {
+    get(t, key) {
+      if (key === 'get') return id => (map.has(id) ? map.get(id) : t.get(id));
+      if (key === 'has') return id => map.has(id) || t.has(id);
+      if (key === 'forEach') return (callback, thisArg) => t.forEach((value, id) => callback.call(thisArg, map.has(id) ? map.get(id) : value, id, proxy));
+      if (key === 'values') return function* () { for (const [id, value] of t) yield map.has(id) ? map.get(id) : value; };
+      if (key === 'entries' || key === Symbol.iterator) return function* () { for (const [id, value] of t) yield [id, map.has(id) ? map.get(id) : value]; };
+      const value = Reflect.get(t, key, t);
+      return typeof value === 'function' ? value.bind(t) : value;
+    }
+  });
+  sparseBases.set(proxy, { target, map });
+  return proxy;
+}
+
+function replaceNodeAt(doc, pos, replacement) {
+  const $pos = doc.resolve(pos);
+  let node = replacement;
+  for (let depth = $pos.depth; depth >= 0; depth--) {
+    const parent = $pos.node(depth);
+    node = parent.copy(parent.content.replaceChild($pos.index(depth), node));
+  }
+  return node;
+}
+
+function sameSiblingsAlongPath(oldDoc, newDoc, pos) {
+  if (oldDoc.childCount !== newDoc.childCount || oldDoc.content.size !== newDoc.content.size) return false;
+  const $old = oldDoc.resolve(pos);
+  const $new = newDoc.resolve(pos);
+  if ($old.depth !== $new.depth) return false;
+  for (let depth = $old.depth; depth >= 0; depth--) {
+    const oldParent = $old.node(depth);
+    const newParent = $new.node(depth);
+    const idx = $old.index(depth);
+    if (idx !== $new.index(depth) || !oldParent.sameMarkup(newParent) || oldParent.childCount !== newParent.childCount) return false;
+    for (let j = 0; j < oldParent.childCount; j++) {
+      if (j !== idx && oldParent.child(j) !== newParent.child(j)) return false;
+    }
+  }
+  return true;
+}
+
+// Fast 1-byte `' '` <-> `'x'` toggle inside a verified `list_item`. All source
+// offsets and ProseMirror node sizes stay identical, so untouched segments,
+// runs, and owners keep their original identities.
+export function tryTaskToggle(previousModel, edit) {
+  editDebug.reason = '';
+  const ledger = previousModel?.ledger;
+  if (!ledger || previousModel.sourceEdit || ledger.errors.length || !Array.isArray(previousModel.segments) ||
+      previousModel.segments.length !== previousModel.doc.childCount || !edit ||
+      !Number.isInteger(edit.pos) || !Number.isInteger(edit.from) || !Number.isInteger(edit.to) ||
+      (edit.insert !== 'x' && edit.insert !== ' ') || edit.pos < 0 || edit.from < 1 ||
+      edit.to !== edit.from + 1 || edit.to >= previousModel.source.length) return null;
+  const { pos, from, to, insert } = edit;
+  const prevChar = previousModel.source[from];
+  if (previousModel.source[from - 1] !== '[' || previousModel.source[to] !== ']' ||
+      !/^[ xX]$/.test(prevChar) || prevChar === insert) return null;
+  const oldNode = previousModel.doc.nodeAt(pos);
+  if (!oldNode || oldNode.type.name !== 'list_item' || oldNode.attrs.checked === null) return null;
+  if (oldNode.attrs.checked !== (prevChar !== ' ')) return null;
+  const wanted = insert !== ' ';
+  if (wanted === oldNode.attrs.checked) return null;
+  const owner = ownerAtRichStart(ledger, pos, 'list_item');
+  if (!owner || owner.node !== oldNode || !Number.isInteger(owner.taskMarkerOffset) ||
+      owner.sourceFrom + owner.taskMarkerOffset !== from) return null;
+  if (mapSource(ledger, from, { bias: 'right' }).exact) return null;
+
+  const $pos = previousModel.doc.resolve(pos);
+  if ($pos.depth < 1) return null;
+  const segIndex = $pos.index(0);
+  const segment = previousModel.segments[segIndex];
+  if (!segment || segment.node !== previousModel.doc.child(segIndex) || from < segment.from || to > segment.to) return null;
+
+  let nextDoc;
+  if (edit.doc) {
+    if (!sameSiblingsAlongPath(previousModel.doc, edit.doc, pos)) return null;
+    const nextItem = edit.doc.nodeAt(pos);
+    const expected = oldNode.type.create({ ...oldNode.attrs, checked: wanted }, oldNode.content, oldNode.marks);
+    if (!nextItem || !nextItem.sameMarkup(expected) || nextItem.content !== oldNode.content) return null;
+    nextDoc = edit.doc;
+  } else {
+    const nextItem = oldNode.type.create({ ...oldNode.attrs, checked: wanted }, oldNode.content, oldNode.marks);
+    nextDoc = replaceNodeAt(previousModel.doc, pos, nextItem);
+  }
+
+  const nextSource = previousModel.source.slice(0, from) + insert + previousModel.source.slice(to);
+  const pathPositions = [pos];
+  for (let d = $pos.depth; d >= 1; d--) {
+    const ancestorPos = $pos.before(d);
+    if (ancestorPos !== pathPositions[pathPositions.length - 1]) pathPositions.push(ancestorPos);
+  }
+  const ownerUpdates = [], ownerIdUpdates = [];
+  for (const pmPos of pathPositions) {
+    const nextNode = nextDoc.nodeAt(pmPos);
+    let idx = firstAtOrAfter(ledger.owners, 'pmFrom', pmPos);
+    while (idx < ledger.owners.length && ledger.owners[idx].pmFrom === pmPos) {
+      const o = ledger.owners[idx];
+      if (!nextNode || nextNode.type.name !== o.type) return null;
+      const updated = { ...o, node: nextNode };
+      ownerUpdates.push([idx, updated]);
+      ownerIdUpdates.push([o.id, updated]);
+      idx++;
+    }
+  }
+  if (!ownerUpdates.length) return null;
+
+  const gapUpdates = [];
+  const gapIndex = firstAtOrAfter(ledger.gaps, 'sourceTo', to);
+  if (gapIndex < ledger.gaps.length) {
+    const gap = ledger.gaps[gapIndex];
+    if (gap.sourceFrom <= from && gap.sourceTo >= to) {
+      const local = from - gap.sourceFrom;
+      gapUpdates.push([gapIndex, { ...gap, text: gap.text.slice(0, local) + insert + gap.text.slice(local + 1) }]);
+    }
+  }
+
+  const nextSeg = { ...segment, node: nextDoc.child(segIndex), raw: nextSource.slice(segment.from, segment.to) };
+  const nextSegments = sparseArray(previousModel.segments, [[segIndex, nextSeg]]);
+  const nextLedger = {
+    ...ledger,
+    source: nextSource,
+    doc: nextDoc,
+    owners: sparseArray(ledger.owners, ownerUpdates),
+    ownerById: sparseMap(ledger.ownerById, ownerIdUpdates),
+    gaps: gapUpdates.length ? sparseArray(ledger.gaps, gapUpdates) : ledger.gaps
+  };
+  indexLedger(nextLedger, ledger);
+  editDebug.incremental++;
+  return {
+    doc: nextDoc,
+    source: nextSource,
+    sourceEdit: null,
+    prefix: previousModel.prefix,
+    gaps: previousModel.gaps,
+    segments: nextSegments,
+    ledger: nextLedger,
+    syntaxFacts: previousModel.syntaxFacts
+  };
+}
+
+// Fast 1-byte `' '` <-> `'x'` toggle inside a verified `raw_block`.
+export function tryRawTaskToggle(previousModel, edit) {
+  editDebug.reason = '';
+  const ledger = previousModel?.ledger;
+  if (!ledger || previousModel.sourceEdit || ledger.errors.length || !Array.isArray(previousModel.segments) ||
+      previousModel.segments.length !== previousModel.doc.childCount || !runsOrdered(ledger, 'pm') || !edit ||
+      !Number.isInteger(edit.pos) || !Number.isInteger(edit.from) || !Number.isInteger(edit.to) ||
+      (edit.insert !== 'x' && edit.insert !== ' ') || edit.pos < 0 || edit.from < 1 ||
+      edit.to !== edit.from + 1 || edit.to >= previousModel.source.length) return null;
+  const { pos, from, to, insert } = edit;
+  const prevChar = previousModel.source[from];
+  if (previousModel.source[from - 1] !== '[' || previousModel.source[to] !== ']' ||
+      !/^[ xX]$/.test(prevChar) || prevChar === insert) return null;
+  const oldNode = previousModel.doc.nodeAt(pos);
+  if (!oldNode || oldNode.type.name !== 'raw_block' || oldNode.attrs.kind === 'source-edit') return null;
+  const owner = ownerAtRichStart(ledger, pos, 'raw_block');
+  if (!owner || owner.confidence !== 'exact' || owner.supported === false || owner.node !== oldNode ||
+      !Number.isInteger(owner.contentFrom) || !Number.isInteger(owner.contentTo) ||
+      !Number.isInteger(owner.pmContentFrom) || from < owner.contentFrom || to > owner.contentTo) return null;
+  const $pos = previousModel.doc.resolve(pos);
+  if ($pos.depth !== 0) return null;
+  const segIndex = $pos.index(0);
+  const segment = previousModel.segments[segIndex];
+  if (!segment || segment.node !== oldNode || from < segment.from || to > segment.to) return null;
+  if (oldNode.textContent !== previousModel.source.slice(owner.contentFrom, owner.contentTo)) return null;
+
+  let ownerIndex = -1;
+  for (let i = firstAtOrAfter(ledger.owners, 'pmFrom', pos); i < ledger.owners.length && ledger.owners[i].pmFrom === pos; i++) {
+    if (ledger.owners[i].id === owner.id) { ownerIndex = i; break; }
+  }
+  if (ownerIndex < 0) return null;
+
+  let runIndex = firstAtOrAfter(ledger.runs, 'pmFrom', owner.pmContentFrom);
+  while (runIndex > 0 && ledger.runs[runIndex - 1].pmFrom === owner.pmContentFrom) runIndex--;
+  let matchedRunIndex = -1;
+  for (let i = runIndex; i < ledger.runs.length && ledger.runs[i].pmFrom === owner.pmContentFrom; i++) {
+    const run = ledger.runs[i];
+    if (run.ownerId === owner.id && run.linear && run.kind === 'text' &&
+        run.sourceFrom === owner.contentFrom && run.sourceTo === owner.contentTo) {
+      matchedRunIndex = i;
+      break;
+    }
+  }
+  if (matchedRunIndex < 0) return null;
+
+  const localOffset = from - owner.contentFrom;
+  const nextText = oldNode.textContent.slice(0, localOffset) + insert + oldNode.textContent.slice(localOffset + 1);
+  let nextDoc;
+  if (edit.doc) {
+    if (edit.doc.childCount !== previousModel.doc.childCount || edit.doc.content.size !== previousModel.doc.content.size) return null;
+    for (let i = 0; i < edit.doc.childCount; i++) {
+      if (i !== segIndex && edit.doc.child(i) !== previousModel.doc.child(i)) return null;
+    }
+    const nextRaw = edit.doc.child(segIndex);
+    if (!nextRaw || !nextRaw.sameMarkup(oldNode) || nextRaw.textContent !== nextText ||
+        nextRaw.childCount !== 1 || !nextRaw.firstChild.isText || nextRaw.firstChild.marks.length) return null;
+    nextDoc = edit.doc;
+  } else {
+    const nextRaw = oldNode.type.create(oldNode.attrs, nextText ? oldNode.type.schema.text(nextText) : null, oldNode.marks);
+    nextDoc = previousModel.doc.copy(previousModel.doc.content.replaceChild(segIndex, nextRaw));
+  }
+
+  const nextSource = previousModel.source.slice(0, from) + insert + previousModel.source.slice(to);
+  const nextRawNode = nextDoc.child(segIndex);
+  const nextOwner = { ...owner, node: nextRawNode };
+  const nextRun = { ...ledger.runs[matchedRunIndex], text: nextText };
+  const nextSeg = { ...segment, node: nextRawNode, raw: nextSource.slice(segment.from, segment.to) };
+  const nextSegments = sparseArray(previousModel.segments, [[segIndex, nextSeg]]);
+  const nextLedger = {
+    ...ledger,
+    source: nextSource,
+    doc: nextDoc,
+    owners: sparseArray(ledger.owners, [[ownerIndex, nextOwner]]),
+    ownerById: sparseMap(ledger.ownerById, [[owner.id, nextOwner]]),
+    runs: sparseArray(ledger.runs, [[matchedRunIndex, nextRun]])
+  };
+  indexLedger(nextLedger, ledger);
+  editDebug.incremental++;
+  return {
+    doc: nextDoc,
+    source: nextSource,
+    sourceEdit: null,
+    prefix: previousModel.prefix,
+    gaps: previousModel.gaps,
+    segments: nextSegments,
+    ledger: nextLedger,
+    syntaxFacts: previousModel.syntaxFacts
+  };
 }

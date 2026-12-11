@@ -169,9 +169,15 @@ function rememberDocument() {
   rememberWorkspacePosition();
   recoveryWriter.flush(current);
 }
-function registerDocument(doc) {
+function registerDocument(doc, { background = false } = {}) {
   if (!doc.documentId) return;
-  doc.revision = doc.revision || 0; documentSessions.register(doc); renderTabs(); persistWorkspace();
+  const previous = documents.get(doc.documentId);
+  doc.revision = doc.revision || 0;
+  documentSessions.register(doc);
+  // A replacement can have the same label and path but needs new handlers.
+  if (previous && previous !== doc) renderedTabs = '';
+  renderTabs(background && !previous ? doc : null);
+  persistWorkspace();
 }
 async function activateDocument(doc, capture = true) {
   if (doc === current) return true;
@@ -322,7 +328,8 @@ async function loadBackgroundTab(path, view) {
   const data = await invoke('open_document', { path, reuseExisting: true, background: true });
   if (!data?.documentId || typeof data.content !== 'string' || typeof data.path !== 'string') throw new Error('The document could not be opened.');
   if (documents.has(data.documentId)) return;
-  registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view });
+  registerDocument({ ...data, name: data.name || basename(data.path), saved: data.content, writable: data.writable !== false, active: true, view },
+    { background: true });
 }
 let renderedTabs = '', selectedTab = null, tabDrag = null, suppressTabClick = false, tabActivationRequest = 0;
 function updateTabDirtyState(doc, dirty, tab = $(`tab-${doc.documentId}`)) {
@@ -348,84 +355,45 @@ function requestTabActivation(doc, { pointer = false, focusNow = false } = {}) {
       return opened;
     });
 }
-function renderTabs() {
+function renderTabs(appendedDoc = null) {
   const strip = $('document-tabs'); if (!strip) return;
   renderAutomaticSaveNotice();
   pruneParkedEditors();
   if (tabDrag?.dragging) { tabDrag.needsRender = true; return; }
   strip.hidden = !documents.size && !current.active && !activeFolder;
-  const signature = JSON.stringify([...documents.values()].map(d => [d.documentId, d.path, d.originalPath, d.name]));
+  const docs = [...documents.values()];
+  const entries = docs.map(d => [d.documentId, d.path, d.originalPath, d.name]);
+  const signature = JSON.stringify(entries);
   if (signature === renderedTabs) {
-    for (const doc of documents.values()) updateTabDirtyState(doc, documentIsDirty(doc));
+    for (const doc of docs) updateTabDirtyState(doc, documentIsDirty(doc));
     syncActiveTab();
     return;
   }
-  renderedTabs = signature;
   const list = $('tab-list');
+  // Only append when all existing rows still represent the same ordered
+  // documents and none of their labels needs duplicate-name disambiguation.
+  const append = appendedDoc && appendedDoc !== current && docs.at(-1) === appendedDoc && !tabDrag
+    && list.childElementCount === docs.length - 1
+    && renderedTabs === JSON.stringify(entries.slice(0, -1))
+    && !docs.some(doc => doc !== appendedDoc && doc.name === appendedDoc.name)
+    && [...list.children].every((item, index) => item.firstElementChild?.dataset.documentId === docs[index].documentId);
+  renderedTabs = signature;
   const motion = !reducedMotion.matches && list.childElementCount !== documents.size;
-  const before = motion ? new Map([...list.children].map(item => [item.firstElementChild.dataset.documentId, item.getBoundingClientRect()])) : null;
-  const focusedTab = document.activeElement?.closest('.tab-item');
+  const before = motion ? new Map([...list.children].map(item => [item.firstElementChild?.dataset.documentId, item.getBoundingClientRect()])) : null;
+  const focusedTab = append ? null : document.activeElement?.closest('.tab-item');
   const focusedId = focusedTab?.querySelector('.document-tab')?.id;
   const closeFocused = document.activeElement?.classList.contains('tab-close');
-  list.replaceChildren();
-  const names = new Map();
-  for (const doc of documents.values()) names.set(doc.name, (names.get(doc.name) || 0) + 1);
-  for (const doc of documents.values()) {
-    const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
-    tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
-    tab.title = doc.path || doc.originalPath || doc.name;
-    updateTabDirtyState(doc, documentIsDirty(doc), tab);
-    tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
-    const duplicates = names.get(doc.name) > 1;
-    label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
-    tab.onclick = event => {
-      if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
-      requestTabActivation(doc, { pointer: event.detail > 0 });
-    };
-    const clearPointerFocus = () => tab.removeAttribute('data-pointer-focus');
-    tab.addEventListener('keydown', clearPointerFocus);
-    tab.addEventListener('blur', clearPointerFocus);
-    tab.addEventListener('pointerdown', event => beginTabDrag(event, item, doc));
-    tab.oncontextmenu = event => { event.preventDefault(); showTabMenu(doc, tab, {x:event.clientX,y:event.clientY}); };
-    tab.onkeydown = event => {
-      const { key } = event;
-      if (key === 'ContextMenu' || event.shiftKey && key === 'F10') {
-        event.preventDefault(); showTabMenu(doc, tab); return;
-      }
-      if (event.altKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(key)) {
-        event.preventDefault();
-        const sibling = key === 'ArrowLeft' ? item.previousElementSibling : item.nextElementSibling;
-        if (sibling) {
-          const boxes = new Map([...list.children].map(child => [child, child.getBoundingClientRect()]));
-          list.insertBefore(item, key === 'ArrowLeft' ? sibling : sibling.nextElementSibling);
-          animateTabPositions(boxes, list); commitTabOrder(list); tab.focus({ preventScroll: true });
-        }
-        return;
-      }
-      if (key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey) {
-        event.preventDefault(); closeAndFocus(); return;
-      }
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
-      event.preventDefault();
-      const tabs = [...documents.values()], index = tabs.indexOf(doc);
-      if (index < 0) return;
-      const offset = key === 'ArrowLeft' ? -1 : 1;
-      const next = key === 'Home' ? tabs[0] : key === 'End' ? tabs.at(-1) : tabs[(index + offset + tabs.length) % tabs.length];
-      // Advance focus before IPC so the next key starts at the intended tab.
-      requestTabActivation(next, { focusNow: true });
-    };
-    const close = document.createElement('button'); close.type = 'button'; close.className = 'tab-close icon-button'; close.title = `Close ${doc.name}`; close.setAttribute('aria-label', close.title); close.tabIndex = -1; close.append(icon('close'));
-    const closeAndFocus = () => {
-      enqueue(async () => {
-        if (!(await closeWorkspaceDocument(doc))) return;
-        (selectedTab || $('new')).focus({ preventScroll: true });
-      });
-    };
-    close.onclick = closeAndFocus;
-    const item = document.createElement('div'); item.className = 'tab-item'; item.append(tab, close); item.onauxclick = event => { if(event.button===1){event.preventDefault();closeAndFocus();} }; item.onmousedown = event => {if(event.button===1)event.preventDefault();}; list.append(item);
+  if (append) {
+    for (const doc of docs) if (doc !== appendedDoc) updateTabDirtyState(doc, documentIsDirty(doc));
+    list.append(buildTabItem(appendedDoc, list, false));
+  } else {
+    list.replaceChildren();
+    const names = new Map();
+    for (const doc of docs) names.set(doc.name, (names.get(doc.name) || 0) + 1);
+    for (const doc of docs) list.append(buildTabItem(doc, list, names.get(doc.name) > 1));
+    selectedTab = null;
   }
-  selectedTab = null;
-  syncActiveTab();
+  syncActiveTab(append);
   if (before) {
     animateTabPositions(before, list);
     for (const item of list.children) {
@@ -437,10 +405,67 @@ function renderTabs() {
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
 }
-function syncActiveTab() {
+function buildTabItem(doc, list, duplicates) {
+  const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
+  tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
+  tab.title = doc.path || doc.originalPath || doc.name;
+  updateTabDirtyState(doc, documentIsDirty(doc), tab);
+  tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
+  label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
+  tab.onclick = event => {
+    if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
+    requestTabActivation(doc, { pointer: event.detail > 0 });
+  };
+  const clearPointerFocus = () => tab.removeAttribute('data-pointer-focus');
+  tab.addEventListener('keydown', clearPointerFocus);
+  tab.addEventListener('blur', clearPointerFocus);
+  tab.addEventListener('pointerdown', event => beginTabDrag(event, item, doc));
+  tab.oncontextmenu = event => { event.preventDefault(); showTabMenu(doc, tab, {x:event.clientX,y:event.clientY}); };
+  tab.onkeydown = event => {
+    const { key } = event;
+    if (key === 'ContextMenu' || event.shiftKey && key === 'F10') {
+      event.preventDefault(); showTabMenu(doc, tab); return;
+    }
+    if (event.altKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(key)) {
+      event.preventDefault();
+      const sibling = key === 'ArrowLeft' ? item.previousElementSibling : item.nextElementSibling;
+      if (sibling) {
+        const boxes = new Map([...list.children].map(child => [child, child.getBoundingClientRect()]));
+        list.insertBefore(item, key === 'ArrowLeft' ? sibling : sibling.nextElementSibling);
+        animateTabPositions(boxes, list); commitTabOrder(list); tab.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (key === 'Delete' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault(); closeAndFocus(); return;
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    const tabs = [...documents.values()], index = tabs.indexOf(doc);
+    if (index < 0) return;
+    const offset = key === 'ArrowLeft' ? -1 : 1;
+    const next = key === 'Home' ? tabs[0] : key === 'End' ? tabs.at(-1) : tabs[(index + offset + tabs.length) % tabs.length];
+    // Advance focus before IPC so the next key starts at the intended tab.
+    requestTabActivation(next, { focusNow: true });
+  };
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'tab-close icon-button'; close.title = `Close ${doc.name}`; close.setAttribute('aria-label', close.title); close.tabIndex = -1; close.append(icon('close'));
+  const closeAndFocus = () => {
+    enqueue(async () => {
+      if (!(await closeWorkspaceDocument(doc))) return;
+      (selectedTab || $('new')).focus({ preventScroll: true });
+    });
+  };
+  close.onclick = closeAndFocus;
+  const item = document.createElement('div'); item.className = 'tab-item'; item.append(tab, close); item.onauxclick = event => { if(event.button===1){event.preventDefault();closeAndFocus();} }; item.onmousedown = event => {if(event.button===1)event.preventDefault();};
+  return item;
+}
+function syncActiveTab(refreshGeometry = false) {
   const next = current.documentId && $(`tab-${current.documentId}`) || null;
   const view = $('document-view');
-  if (next === selectedTab && (next || !view.hasAttribute('aria-labelledby'))) return;
+  if (next === selectedTab && (next || !view.hasAttribute('aria-labelledby'))) {
+    if (next && refreshGeometry) syncActiveTabGeometry(next);
+    return;
+  }
   if (selectedTab) {
     selectedTab.setAttribute('aria-selected', 'false');
     selectedTab.tabIndex = -1;
@@ -453,13 +478,17 @@ function syncActiveTab() {
     next.nextElementSibling.tabIndex = 0;
     view.setAttribute('role', 'tabpanel');
     view.setAttribute('aria-labelledby', next.id);
-    const list = $('tab-list'), bounds = list.getBoundingClientRect(), selected = next.getBoundingClientRect();
-    if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
-    else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
+    syncActiveTabGeometry(next);
   } else {
     view.removeAttribute('role');
     view.removeAttribute('aria-labelledby');
+    syncTabIndicator();
   }
+}
+function syncActiveTabGeometry(tab) {
+  const list = $('tab-list'), bounds = list.getBoundingClientRect(), selected = tab.getBoundingClientRect();
+  if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
+  else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
   syncTabIndicator();
 }
 let tabIndicatorFrame = 0, observedTabItem = null;
@@ -493,11 +522,20 @@ const tabIndicatorObserver = new ResizeObserver(entries => {
 });
 tabIndicatorObserver.observe($('tab-list'));
 window.addEventListener('resize', () => syncTabIndicator(true));
+const tabPositionAnimations = new WeakMap();
 function animateTabPositions(before, list) {
   if (reducedMotion.matches) return;
   for (const child of list.children) {
-    const previous = before.get(child) || before.get(child.firstElementChild.dataset.documentId), now = child.getBoundingClientRect();
-    if (previous && previous.left !== now.left && typeof child.animate === 'function') child.animate([{transform:`translateX(${previous.left-now.left}px)`},{transform:'translateX(0)'}], {duration:180,easing:motionEase});
+    const previous = before.get(child) || before.get(child.firstElementChild.dataset.documentId);
+    if (!previous || typeof child.animate !== 'function') continue;
+    // `before` includes the visible offset of any in-flight movement. Measure
+    // the destination without that offset, keeping the entrance fade intact.
+    tabPositionAnimations.get(child)?.cancel();
+    const offset = previous.left - child.getBoundingClientRect().left;
+    if (offset) tabPositionAnimations.set(child, child.animate([
+      { transform: `translateX(${offset}px)` }, { transform: 'translateX(0)' }
+    ], { duration: 180, easing: motionEase }));
+    else tabPositionAnimations.delete(child);
   }
 }
 function commitTabOrder(list) {

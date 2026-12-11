@@ -553,12 +553,19 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   const finishMounting = () => $('preview').classList.remove('is-mounting');
   // The native budgets are not the only ceiling: ProseMirror has to parse the
   // document again in JS, and the two-engine build refused anything over this
-  // size. Check it first so an oversized file never pays a native render probe
-  // it cannot use.
+  // size. Oversized files skip both the native probe and rich assets here.
   let limited = overRichByteLimit(current.content) ? 'source-bytes' : false, failed = false;
+  let assetsReady;
   if (!limited) {
     try {
-      const result = await checkPreview(documentAtOpen, documentAtOpen.content);
+      const check = checkPreview(documentAtOpen, documentAtOpen.content);
+      // Warm the shared assets during validation. Observe load failures even
+      // if validation sends this document to Source without awaiting them.
+      assetsReady = Promise.all([
+        loadAsset('vendor/editor/editor.js'),
+        loadAsset('vendor/editor/editor.css', true)
+      ]).then(() => true, () => false);
+      const result = await check;
       limited = result?.limited ? String(result.limited) : false;
       if (!limited && result?.blocks > MAX_AUTOMATIC_RICH_BLOCKS && !documentAtOpen.allowDenseRich) {
         if (allowDense) documentAtOpen.allowDenseRich = true;
@@ -573,15 +580,13 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     finishMounting();
     return;
   }
-  try {
-    await loadAsset('vendor/editor/editor.js');
-    await loadAsset('vendor/editor/editor.css', true);
-  } catch {
-    if (current === documentAtOpen && generation === renderGeneration) await showSourceFallback('assets', true);
+  const loaded = await assetsReady;
+  if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
+  if (!loaded) {
+    await showSourceFallback('assets', true);
     finishMounting();
     return;
   }
-  if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   documentLimited = false;
   $('editor-notice').hidden = true;
   let extensionCache = null;

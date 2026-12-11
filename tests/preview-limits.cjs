@@ -7,26 +7,40 @@ const { pathToFileURL } = require('node:url');
 // source inspection and recovery of the formatted editor remain available.
 const limited = '# Large document\n\nLIMIT\n\nCafé 日本語 😀 é\n\n' + 'Full source, never truncated. '.repeat(80) + '\n';
 const small = '# Small again\n\nBack under the limit.\n';
+const huge = '# Huge\n\n' + '日'.repeat(750_000) + '\n\nFALLBACK NEEDLE\n' + 'line\n'.repeat(300);
 (async () => {
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage(); const errors = [];
-    page.on('pageerror', error => errors.push(String(error)));
-    await page.addInitScript(() => {
-      window.docContent = ''; window.savedContent = null; window.checkFailure = false;
-      window.__TAURI__ = { core: { invoke: async (command, args = {}) => {
-        if (command === 'bootstrap') return { paths: [], platform: 'linux', theme: null };
-        if (command === 'open_document') return { path: '/tmp/doc.md', name: 'doc.md', content: window.docContent, lineEnding: 'LF' };
-        if (command === 'preview_check') {
-          if (window.checkFailure) throw new Error('Temporary render failure');
-          return { limited: args.content.includes('LIMIT') ? 'nodes' : null };
-        }
-        if (command === 'render_markdown') return { html: '<p>Safe render</p>' };
-        if (command === 'highlight_code') return { html: '' };
-        if (command === 'save_document') { window.savedContent = args.content; return { path: '/tmp/doc.md', name: 'doc.md' }; }
-        return null;
-      } }, event: { listen: async () => () => {} }, webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) } };
-    });
+    const errors = [];
+    async function createPage() {
+      const page = await browser.newPage();
+      page.on('pageerror', error => errors.push(String(error)));
+      await page.addInitScript(({ small, huge }) => {
+        const startup = new URLSearchParams(location.search).get('startup-check');
+        // Keep idle warming from masking a serialized foreground load.
+        if (startup) window.requestIdleCallback = () => 0;
+        window.docContent = startup === 'oversized' ? huge : startup ? small : '';
+        window.savedContent = null; window.checkFailure = false;
+        window.__TAURI__ = { core: { invoke: async (command, args = {}) => {
+          if (command === 'bootstrap') return { paths: startup ? ['/tmp/doc.md'] : [], platform: 'linux', theme: null };
+          if (command === 'open_document') return { path: '/tmp/doc.md', name: 'doc.md', content: window.docContent, lineEnding: 'LF' };
+          if (command === 'preview_check') {
+            if (startup && !window.finishStartupCheck) {
+              const limited = await new Promise(resolve => { window.finishStartupCheck = resolve; });
+              return { limited, blocks: limited ? 0 : 2 };
+            }
+            if (window.checkFailure) throw new Error('Temporary render failure');
+            return { limited: args.content.includes('LIMIT') ? 'nodes' : null, blocks: 2 };
+          }
+          if (command === 'render_markdown') return { html: '<p>Safe render</p>' };
+          if (command === 'highlight_code') return { html: '' };
+          if (command === 'save_document') { window.savedContent = args.content; return { path: '/tmp/doc.md', name: 'doc.md' }; }
+          return null;
+        } }, event: { listen: async () => () => {} }, webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) } };
+      }, { small, huge });
+      return page;
+    }
+    const page = await createPage();
     await page.goto(pathToFileURL(path.resolve('ui/index.html')).href);
     await page.waitForFunction(() => typeof busy !== 'undefined' && !busy);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/doc.md'); }, limited);
@@ -88,7 +102,6 @@ const small = '# Small again\n\nBack under the limit.\n';
     await page.locator('#source-snapshot-close').click();
     // A document the native probe accepts can still be too large for the JS
     // editor; the single-editor build must keep refusing to parse it.
-    const huge = '# Huge\n\n' + '日'.repeat(750_000) + '\n\nFALLBACK NEEDLE\n' + 'line\n'.repeat(300);
     await page.evaluate(text => { window.docContent = text; return requestOpen('/tmp/huge.md'); }, huge);
     const virtual = page.locator('#virtual-source .cm-content');
     await virtual.waitFor({ state: 'visible' });
@@ -123,7 +136,60 @@ const small = '# Small again\n\nBack under the limit.\n';
     await page.evaluate(() => { window.checkFailure = false; });
     await page.locator('#retry-preview').click();
     await page.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
+
+    const start = (page, scenario) => {
+      const url = pathToFileURL(path.resolve('ui/index.html'));
+      url.searchParams.set('startup-check', scenario);
+      return page.goto(url.href, { waitUntil: 'domcontentloaded' });
+    };
+    await start(page, 'allowed');
+    await page.waitForFunction(() => typeof window.finishStartupCheck === 'function');
+    await page.waitForFunction(() => window.FolioEditor &&
+      document.querySelector('link[href="vendor/editor/editor.css"]')?.sheet, null, { timeout: 3000 })
+      .catch(() => assert.fail('editor JS and CSS should load while the startup budget check is pending'));
+    assert.equal(await page.locator('#preview .ProseMirror').count(), 0, 'startup must not mount until the budget check succeeds');
+    await page.evaluate(() => window.finishStartupCheck(null));
+    await page.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#preview .ProseMirror h1').textContent(), 'Small again');
+
+    await start(page, 'oversized');
+    await virtual.waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => typeof window.finishStartupCheck), 'undefined', 'oversized startup skips the native check');
+    assert.equal(await page.locator('head [src="vendor/editor/editor.js"], head [href="vendor/editor/editor.css"]').count(), 0,
+      'oversized startup skips rich assets on the foreground path');
+
+    const deniedPage = await createPage();
+    const deniedSource = deniedPage.locator('#document-source');
+    let releaseStyles;
+    const stylesPending = new Promise(resolve => { releaseStyles = resolve; });
+    await deniedPage.route('**/vendor/editor/editor.css', async route => {
+      await stylesPending;
+      await route.continue();
+    });
+    const styles = deniedPage.locator('link[href="vendor/editor/editor.css"]');
+    try {
+      await start(deniedPage, 'denied');
+      await deniedPage.waitForFunction(() => typeof window.finishStartupCheck === 'function');
+      await styles.waitFor({ state: 'attached' });
+      await deniedPage.evaluate(() => window.finishStartupCheck('nodes'));
+      await deniedSource.waitFor({ state: 'visible', timeout: 3000 });
+      assert.equal(await deniedPage.locator('#preview .ProseMirror').count(), 0, 'native limits still deny rich mounting');
+      assert.equal(await deniedSource.inputValue(), small, 'native limits preserve the full source');
+      assert.equal(await styles.evaluate(link => link.sheet), null, 'Source does not wait for rich assets');
+    } finally { releaseStyles(); }
+    await deniedPage.unrouteAll({ behavior: 'wait' });
+
+    const failedPage = await createPage();
+    await failedPage.route('**/vendor/editor/editor.js', route => route.abort(), { times: 1 });
+    const failedAsset = failedPage.waitForEvent('requestfailed', request => request.url().endsWith('/vendor/editor/editor.js'));
+    await Promise.all([start(failedPage, 'asset-failure'), failedAsset]);
+    await failedPage.waitForFunction(() => typeof window.finishStartupCheck === 'function');
+    await failedPage.evaluate(() => window.finishStartupCheck(null));
+    await failedPage.locator('#document-source').waitFor({ state: 'visible' });
+    assert.match(await failedPage.locator('#editor-notice-message').textContent(), /could not load/);
+    await failedPage.locator('#retry-preview').click();
+    await failedPage.locator('#preview .ProseMirror h1').waitFor({ state: 'visible' });
     assert.deepEqual(errors, []);
-    console.log('PASS: large documents open in editable Source with Find, exact saves, and retryable formatted views.');
+    console.log('PASS: startup overlaps rich assets with the preview check; large documents support Source, Find, exact saves and retry.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

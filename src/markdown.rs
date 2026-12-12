@@ -352,10 +352,70 @@ fn highlight_key(lang: Option<&str>, code: &str) -> HighlightKey {
     (lang.unwrap_or_default().to_owned(), hasher.finish())
 }
 
-fn write_highlighted_uncached(lang: Option<&str>, code: &str) -> String {
+fn highlight_syntax(lang: Option<&str>, code: &str) -> String {
     let mut html = String::new();
     if SYNTAXES.write_highlighted(&mut html, lang, code).is_err() {
-        return code.to_owned();
+        return escape_html(code);
+    }
+    html
+}
+
+// Syntect labels Markdown fences but leaves their contents unstyled. Split
+// only complete examples, keeping every marker, space and newline editable.
+// Use the base highlighter directly so nested Markdown never recurses.
+fn write_highlighted_uncached(lang: Option<&str>, code: &str) -> String {
+    if !lang.is_some_and(|s| s.eq_ignore_ascii_case("markdown") || s.eq_ignore_ascii_case("md"))
+        || !(code.contains("```") || code.contains("~~~"))
+    {
+        return highlight_syntax(lang, code);
+    }
+
+    let mut html = String::new();
+    let mut lines = code.split_inclusive('\n');
+    let mut start = 0;
+    let mut offset = 0;
+    while let Some(line) = lines.next() {
+        let opening = offset;
+        offset += line.len();
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim_start_matches(' ');
+        let Some((marker, length)) = limits::fence_open(trimmed) else {
+            continue;
+        };
+        let info = &trimmed[length..];
+        if line.starts_with("    ") || (marker == b'`' && info.contains('`')) {
+            continue;
+        }
+        let body = offset;
+        for closing in lines.by_ref() {
+            let end = offset;
+            offset += closing.len();
+            if closing.starts_with("    ")
+                || !limits::is_fence_close(
+                    closing
+                        .trim_end_matches(['\r', '\n'])
+                        .trim_start_matches(' '),
+                    marker,
+                    length,
+                )
+            {
+                continue;
+            }
+            if let Some(language) = info.split_whitespace().next() {
+                if start < opening {
+                    html.push_str(&highlight_syntax(lang, &code[start..opening]));
+                }
+                html.push_str(&highlight_syntax(lang, line));
+                html.push_str(&highlight_syntax(Some(language), &code[body..end]));
+                html.push_str("<span class=\"punctuation code-fence\">");
+                html.push_str(&escape_html(closing));
+                html.push_str("</span>");
+                start = offset;
+            }
+            break;
+        }
+    }
+    if start < code.len() {
+        html.push_str(&highlight_syntax(lang, &code[start..]));
     }
     html
 }
@@ -2650,6 +2710,27 @@ mod tests {
             "an oversized fence must still be highlighted: {}",
             &html[..html.len().min(200)]
         );
+    }
+
+    #[test]
+    fn markdown_examples_highlight_complete_inner_fences_only() {
+        let code = "~~~bash\necho \"<tag>\"\n~~~~\n\n```js\nconst x = 2;\n```";
+        let html = highlight_code(code, Some("md"));
+        assert!(
+            html.contains("source shell bash") && html.contains("source js"),
+            "{html}"
+        );
+        assert!(html.contains("&lt;tag&gt;") && !html.contains("<tag>"));
+        for incomplete in [
+            "```bash\necho hi",
+            "````bash\necho hi\n```",
+            "~~~bash\necho hi\n```",
+        ] {
+            assert_eq!(
+                highlight_code(incomplete, Some("markdown")),
+                highlight_syntax(Some("markdown"), incomplete)
+            );
+        }
     }
 
     #[test]

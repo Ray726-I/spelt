@@ -7,6 +7,14 @@ const { openEditor } = require('./editor-browser.cjs');
 const source = [
   '# Code',
   '',
+  '````markdown',
+  'A shell example:',
+  '',
+  '```bash',
+  'echo "Nested fences must not terminate early!"',
+  '```',
+  '````',
+  '',
   '```js',
   'const answer = 42; // note',
   'console.log("hello");',
@@ -47,6 +55,19 @@ const source = [
       'the editable code text must remain intact');
     assert.equal(await js.locator('.code-highlight code').innerText(), await js.locator('.code-surface code').innerText(),
       'the highlight layer must mirror the editable text exactly');
+
+    const example = page.locator('.code-container[data-language="markdown"]');
+    await example.locator('.code-highlight span').first().waitFor();
+    const layer = example.locator('.code-highlight code');
+    assert.equal(await layer.textContent(), 'A shell example:\n\n```bash\necho "Nested fences must not terminate early!"\n```');
+    assert.equal(await layer.textContent(), await example.locator('.code-surface code').textContent());
+    assert.equal(await layer.locator('.shell .support').count(), 1, 'Bash inside Markdown has shell tokens');
+    assert.equal(await layer.evaluate(code => {
+      const command = getComputedStyle(code.querySelector('.shell .support'));
+      const string = getComputedStyle(code.querySelector('.shell .string'));
+      return command.color !== string.color && command.fontFamily === getComputedStyle(code).fontFamily;
+    }), true, 'the nested code uses monospace and distinguishes the command from the string');
+    assert.equal(await text(), source);
 
     // Typing in the block still edits the document and refreshes the overlay.
     await js.locator('.code-surface code').click();

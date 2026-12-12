@@ -513,7 +513,7 @@ fn container_prefix(line: &str, max_spaces: usize) -> (usize, &str) {
     (depth, &line[index..])
 }
 
-fn fence_open(remainder: &str) -> Option<(u8, usize)> {
+pub(super) fn fence_open(remainder: &str) -> Option<(u8, usize)> {
     let bytes = remainder.as_bytes();
     let character = *bytes.first()?;
     if !matches!(character, b'`' | b'~') {
@@ -523,7 +523,7 @@ fn fence_open(remainder: &str) -> Option<(u8, usize)> {
     (length >= 3).then_some((character, length))
 }
 
-fn is_fence_close(remainder: &str, character: u8, opening_length: usize) -> bool {
+pub(super) fn is_fence_close(remainder: &str, character: u8, opening_length: usize) -> bool {
     let bytes = remainder.as_bytes();
     let length = bytes.iter().take_while(|byte| **byte == character).count();
     length >= opening_length

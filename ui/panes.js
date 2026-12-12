@@ -125,6 +125,28 @@ function prefixCompanionIds(root) {
     if (attribute.value.includes('url(#')) element.setAttribute(attribute.name, attribute.value.replace(/url\(#([^)]+)\)/g, (url, id) => localIds.has(id) ? `url(#companion-${id})` : url));
   }
 }
+const PLACEHOLDER_IMAGE_SVG_PREFIX = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMjAiIGhlaWdodD0iNDgi';
+function wrapCompanionImages(root) {
+  for (const img of root.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (!src || src.startsWith(PLACEHOLDER_IMAGE_SVG_PREFIX) || img.closest('.image-viewer-host, .image-widget')) continue;
+    const anchor = img.parentElement?.tagName === 'A' ? img.parentElement : null;
+    if (anchor) {
+      const hasOtherContent = [...anchor.childNodes].some(node => node !== img && (node.nodeType !== Node.TEXT_NODE || node.nodeValue.trim() !== ''));
+      if (hasOtherContent) continue;
+    }
+    const target = anchor || img;
+    const parent = target.parentElement;
+    if (!parent) continue;
+    const host = document.createElement('span');
+    host.className = 'image-viewer-host';
+    const soloInBlock = (parent.tagName === 'P' || parent.tagName === 'FIGURE')
+      && [...parent.childNodes].every(node => node === target || (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim() === ''));
+    if (soloInBlock) host.dataset.block = 'true';
+    parent.insertBefore(host, target);
+    host.append(target);
+  }
+}
 async function renderReadingCompanion() {
   if (companionFollows) companionDocument = current;
   syncCompanionMachine();
@@ -152,6 +174,8 @@ async function renderReadingCompanion() {
   root.innerHTML = typeof result === 'string' ? result : result.html || '';
   companionProjectedGeneration = generation;
   if (!result?.namespacedIds) prefixCompanionIds(root);
+  wrapCompanionImages(root);
+  prepareProjectionBlocks(root);
   companionSyncPositions = [...root.querySelectorAll('p[data-sourcepos],h1[data-sourcepos],h2[data-sourcepos],h3[data-sourcepos],h4[data-sourcepos],h5[data-sourcepos],h6[data-sourcepos],pre[data-sourcepos],li[data-sourcepos],table[data-sourcepos]')].map(node => ({ node, line: parseInt(node.dataset.sourcepos, 10) })).filter(entry => Number.isFinite(entry.line)).sort((a,b) => a.line - b.line);
   $('companion-name').textContent = doc.name;
   // A pinned/following companion can switch documents while its find bar is
@@ -169,34 +193,10 @@ async function renderReadingCompanion() {
   scroll.scrollTop = replacement
     ? top + newRootOffset - oldRootOffset + offsetInContent(replacement, root.getBoundingClientRect().top) - oldOffset
     : top;
-  if (root.querySelector('[data-math-style]')) {
-    let katex;
-    try { katex = await loadKatex(); } catch {}
-    if (!valid()) return;
-    for (const node of root.querySelectorAll('[data-math-style]')) {
-      const source = node.textContent;
-      try {
-        if (!katex) { node.classList.add('math-error'); continue; }
-        katex.render(source, node, { displayMode: node.dataset.mathStyle === 'display', throwOnError: true });
-      } catch { node.textContent = source; node.classList.add('math-error'); }
-    }
-  }
-  for (const code of root.querySelectorAll('pre > code[class~="language-mermaid" i]')) {
-    if (!valid()) return; const source = code.textContent;
-    // Each occurrence owns a host, including duplicate sources. Insert reused
-    // SVGs after prefixing the fresh Markdown so their IDs stay prefixed once.
-    const reused = reusableDiagrams.get(source)?.shift();
-    if (reused) { code.parentElement.replaceWith(reused); continue; }
-    const host = document.createElement('div'); host.className = 'mermaid-host';
-    let outcome; try { if (!mermaidSourceTooLarge(source)) ({result:outcome} = await requestMermaidRender(source, signal, 'companion')); } catch {}
-    if (!valid() || !code.isConnected) return;
-    if (outcome?.ok && outcome.sanitized && outcome.svg) {
-      showDiagramSvg(host,outcome.svg); prefixCompanionIds(host);
-      host.dataset.mermaidSource = source; host.dataset.themeRevision = String(theme);
-    }
-    else showMermaidFallback(host,source,outcome?.error?.code === 'unsupported_external_images');
-    code.parentElement.replaceWith(host);
-  }
+  await renderProjectionMath(root, valid);
+  if (!valid()) return;
+  await renderProjectionDiagrams(root, { valid, signal, owner: 'companion', reusableDiagrams, theme });
+  if (!valid()) return;
   if (focusedPane === 'companion') focusPane('companion');
   scheduleCompanionSync();
 }

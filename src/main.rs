@@ -1591,6 +1591,8 @@ async fn render_markdown(
 #[derive(Serialize)]
 struct ResolvedDocumentImage {
     src: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[tauri::command]
@@ -1606,8 +1608,8 @@ async fn resolve_document_image(
         .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .map(|document| document.path);
-    let src = tauri::async_runtime::spawn_blocking(move || {
-        markdown::resolve_editor_image(
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        markdown::resolve_editor_image_detailed(
             &destination,
             path.as_deref().and_then(Path::parent),
             remote_images,
@@ -1615,7 +1617,10 @@ async fn resolve_document_image(
     })
     .await
     .map_err(|error| error.to_string())?;
-    Ok(ResolvedDocumentImage { src })
+    Ok(ResolvedDocumentImage {
+        src: resolved.src,
+        error: resolved.error,
+    })
 }
 
 #[derive(Serialize)]

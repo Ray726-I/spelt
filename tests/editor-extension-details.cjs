@@ -164,4 +164,52 @@ const section13 = `## 13. HTML embedded in Markdown
   } finally {
     await session.close();
   }
+
+  const nestedMath = [
+    '<details>',
+    '<summary>Outer</summary>',
+    '',
+    '<details>',
+    '<summary>Equation</summary>',
+    '',
+    'Inline $x^2$.',
+    '',
+    '$$',
+    String.raw`\det(A - \lambda I) = 0`,
+    '$$',
+    '',
+    '```mermaid',
+    'graph LR; A --> B;',
+    '```',
+    '',
+    '</details>',
+    '',
+    '</details>',
+    ''
+  ].join('\n');
+  const mathSession = await openEditor(nestedMath);
+  try {
+    const { page } = mathSession;
+    const details = page.locator('#preview .extension-preview details');
+    await details.first().locator('> summary').click();
+    await details.last().locator('> summary').click();
+    const display = details.last().locator('[data-math-style="display"] .katex-display');
+    await display.waitFor({ state: 'visible', timeout: 3000 });
+    assert.equal(await details.last().locator('[data-math-style="inline"] .katex').count(), 1);
+    const diagram = details.last().locator('.mermaid-host svg');
+    await diagram.waitFor({ state: 'visible' });
+
+    await page.evaluate(() => setDocumentMode('reading'));
+    await details.last().locator('> summary').click();
+    assert.equal(await display.isVisible(), false);
+    assert.equal(await diagram.isVisible(), false);
+    await details.last().locator('> summary').click();
+    await display.waitFor({ state: 'visible' });
+    await diagram.waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => current.content), nestedMath);
+    assert.deepEqual(mathSession.errors, []);
+    console.log('PASS: math and Mermaid render inside nested disclosures in Edit and Reading.');
+  } finally {
+    await mathSession.close();
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -4,6 +4,10 @@ mod markdown;
 fn main() {
     let source = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
     let allow_remote = std::env::args().any(|arg| arg == "--allow-remote");
+    let base = std::env::args()
+        .skip_while(|arg| arg != "--base")
+        .nth(1)
+        .map(std::path::PathBuf::from);
     if let Some(language) = std::env::args()
         .skip_while(|arg| arg != "--highlight-code")
         .nth(1)
@@ -13,17 +17,18 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--resolve-image") {
-        let src = markdown::resolve_editor_image(&source, None, allow_remote);
-        println!("{}", serde_json::json!({ "src": src }));
+        let resolved =
+            markdown::resolve_editor_image_detailed(&source, base.as_deref(), allow_remote);
+        println!("{}", serde_json::to_string(&resolved).unwrap());
         return;
     }
     let namespaced = std::env::args().any(|arg| arg == "--companion");
     let rendered = if namespaced {
-        markdown::render_companion(&source, None, allow_remote)
+        markdown::render_companion(&source, base.as_deref(), allow_remote)
     } else {
         markdown::render_with_blocks_checked(
             &source,
-            None,
+            base.as_deref(),
             allow_remote,
             &markdown::DEFAULT_RENDER_LIMITS,
             false,

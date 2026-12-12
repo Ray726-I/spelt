@@ -1094,14 +1094,32 @@ export function createRichEditor(parent, options) {
           if (current !== generation) return;
           if (suspended) { mediaOnResume.add(refresh); return; }
           if (image.blocked) {
-            const reason = document.createElement('span'); reason.textContent = `Remote image blocked · ${image.domain}. Loading may reveal your IP address.`;
+            const reason = document.createElement('span'); reason.className = 'image-reason';
+            reason.textContent = `Remote image blocked · ${image.domain}. Loading may reveal your IP address.`;
             dom.append(reason, button('Load image', () => render(true)));
           } else if (image.src && lease.assign(image.src)) {
             const img = document.createElement('img'); img.alt = node.attrs.alt || ''; img.title = node.attrs.title || ''; img.referrerPolicy = 'no-referrer';
-            img.addEventListener('error', () => { caption.textContent = 'Image could not be loaded. Its source is preserved.'; }); img.src = image.src; dom.prepend(img);
+            img.addEventListener('error', () => {
+              const reason = dom.querySelector(':scope > .image-reason') || document.createElement('span');
+              reason.className = 'image-reason';
+              reason.textContent = 'Image could not be loaded. Source is preserved.';
+              if (!reason.parentNode) dom.append(reason);
+            });
+            img.src = image.src; dom.prepend(img);
             if (printing && img.decode) await img.decode().catch(() => {});
-          } else caption.textContent = image.error || 'Image unavailable or image memory limit reached. Its source is preserved.';
-        } catch { if (current === generation) caption.textContent = 'Image unavailable. Its source is preserved.'; }
+          } else {
+            const reason = document.createElement('span'); reason.className = 'image-reason';
+            const message = String(image.error || 'Image unavailable or image memory limit reached.').trim();
+            reason.textContent = /source is preserved\.?$/i.test(message) ? message : `${message} Source is preserved.`;
+            dom.append(reason);
+          }
+        } catch {
+          if (current === generation) {
+            const reason = document.createElement('span'); reason.className = 'image-reason';
+            reason.textContent = 'Image unavailable. Source is preserved.';
+            dom.append(reason);
+          }
+        }
       }, { force: consent });
     };
     const refresh = () => render(); render(); mediaRefreshers.add(refresh);
@@ -1616,7 +1634,7 @@ export function createRichEditor(parent, options) {
       return out.collapsed ? null : out;
     };
     while ((text = walker.nextNode())) {
-      if (text.parentElement?.closest('.code-highlight,button,input,textarea,.katex-mathml')) continue;
+      if (text.parentElement?.closest('.code-highlight,button,input,textarea,.katex-mathml,.extension-notice,.image-reason')) continue;
       // KaTeX's visible glyph tree is aria-hidden because MathML supplies
       // accessibility. It is still the tree that selection must paint.
       if (text.parentElement?.closest('[aria-hidden="true"]') && !text.parentElement.closest('.katex-html')) continue;
@@ -1757,12 +1775,46 @@ export function createRichEditor(parent, options) {
   // render; anything else (or a malformed fragment) falls back to the
   // previous code-chip rendering, which is always safe to display.
   const INLINE_HTML_ELEMENTS = new Set(INLINE_HTML_SPAN_TAGS);
+  const SAFE_LANG_ATTR = /^[A-Za-z0-9-]{1,35}$/;
+  const SAFE_DIR_ATTRS = new Set(['ltr', 'rtl', 'auto']);
   const PROGRESS_BAR_ATTRIBUTES = new Set(['value', 'max']);
   const METER_BAR_ATTRIBUTES = new Set(['value', 'min', 'max', 'low', 'high', 'optimum']);
   function barNumber(value) {
     if (typeof value !== 'string' || value.trim() === '') return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
+  }
+  function positiveHtmlDimension(value) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!/^\d{1,5}$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return parsed >= 1 && parsed <= 10000 ? String(parsed) : null;
+  }
+  function parseStandaloneInlineImage(source) {
+    const tokens = scanHtmlTokens(source);
+    let img = null;
+    for (const token of tokens) {
+      if (token.type === 'text') {
+        if (token.value.trim() !== '') return null;
+        continue;
+      }
+      if (token.type === 'start' && token.name === 'img' && !img) {
+        img = token;
+        continue;
+      }
+      return null;
+    }
+    if (!img) return null;
+    const src = img.attrs.get('src');
+    if (!src || !safeDestination(src)) return null;
+    return {
+      src,
+      alt: img.attrs.get('alt') || '',
+      title: img.attrs.get('title') || '',
+      width: positiveHtmlDimension(img.attrs.get('width')),
+      height: positiveHtmlDimension(img.attrs.get('height'))
+    };
   }
   function renderInlineHtml(source) {
     // Build directly from the token stream, never from a parsed document. Only
@@ -1793,6 +1845,14 @@ export function createRichEditor(parent, options) {
           // keep working, script/data/file targets never do.
           if (href && safeDestination(href)) element.setAttribute('href', href);
         }
+        if (token.attrs.has('title')) {
+          const title = token.attrs.get('title');
+          if (title) element.setAttribute('title', title);
+        }
+        const lang = token.attrs.get('lang')?.trim();
+        if (lang && SAFE_LANG_ATTR.test(lang)) element.setAttribute('lang', lang);
+        const dir = token.attrs.get('dir')?.trim().toLowerCase();
+        if (dir && SAFE_DIR_ATTRS.has(dir)) element.setAttribute('dir', dir);
         // A progress/meter bar keeps only its own numeric attributes. Every
         // other attribute (handlers, style, class, arbitrary names) is dropped,
         // and a value that is not a finite number is dropped rather than
@@ -1842,6 +1902,7 @@ export function createRichEditor(parent, options) {
     dom.addEventListener('dragstart', guardMutation);
     // Modifier clicks open the link destination.
     dom.addEventListener('click', event => {
+      if (event.target instanceof Element && event.target.closest('button')) return;
       const anchor = event.target.closest('a');
       if (!anchor || !anchor.hasAttribute('href') || event.button !== 0) return;
       event.preventDefault(); event.stopPropagation();
@@ -1867,7 +1928,104 @@ export function createRichEditor(parent, options) {
       }
       scheduleLinkPopover(anchor, edit, event);
     });
+    const wrapLink = content => {
+      const link = node.marks.find(mark => mark.type.name === 'link');
+      if (!link) return content;
+      const anchor = document.createElement('a');
+      const href = link.attrs.href;
+      if (href && safeDestination(href)) anchor.setAttribute('href', href);
+      anchor.setAttribute('rel', 'noreferrer');
+      anchor.append(content);
+      return anchor;
+    };
+    let imageState = null;
+    const disposeImageState = () => {
+      if (!imageState) return;
+      imageState.generation++;
+      imageState.widget.dispose();
+      imageState.lease.release();
+      mediaRefreshers.delete(imageState.refresh);
+      mediaOnResume.delete(imageState.resume);
+      imageState = null;
+      dom.classList.remove('html-inline-image');
+    };
+    const renderInlineImage = (spec, consent = false) => {
+      if (!imageState) {
+        const state = {
+          generation: 0,
+          lease: options.reserveImage(),
+          widget: viewportWork(dom),
+          refresh: () => {
+            const currentSpec = parseStandaloneInlineImage(node.attrs.source);
+            if (currentSpec) renderInlineImage(currentSpec, false);
+          },
+          resume: null
+        };
+        state.resume = state.refresh;
+        imageState = state;
+        mediaRefreshers.add(state.refresh);
+      }
+      const state = imageState;
+      const current = ++state.generation;
+      dom.classList.add('html-inline-image');
+      dom.replaceChildren();
+      state.lease.assign('');
+      const fallbackChip = (label, reasonText = '') => {
+        const chip = document.createElement('span');
+        chip.className = 'inline-image-fallback';
+        chip.textContent = reasonText ? `${label}: ${reasonText}` : label;
+        if (reasonText) chip.title = reasonText;
+        return chip;
+      };
+      if (!state.lease.allowed) {
+        dom.append(wrapLink(fallbackChip(spec.alt || 'Image', 'Image limit reached.')));
+        return;
+      }
+      state.widget.schedule(async printing => {
+        try {
+          const image = await options.resolveImage(spec.src, consent);
+          if (!imageState || imageState !== state || current !== state.generation) return;
+          if (suspended) { mediaOnResume.add(state.resume); return; }
+          dom.replaceChildren();
+          if (image.blocked) {
+            const box = document.createElement('span');
+            box.className = 'inline-image-fallback';
+            const label = document.createElement('span');
+            label.textContent = spec.alt || `Blocked remote image · ${image.domain}`;
+            box.title = `Remote image blocked · ${image.domain}`;
+            box.append(wrapLink(label), ' ', button('Load image', () => renderInlineImage(spec, true)));
+            dom.append(box);
+          } else if (image.src && state.lease.assign(image.src)) {
+            const img = document.createElement('img');
+            img.alt = spec.alt;
+            if (spec.title) img.title = spec.title;
+            if (spec.width) img.setAttribute('width', spec.width);
+            if (spec.height) img.setAttribute('height', spec.height);
+            img.referrerPolicy = 'no-referrer';
+            img.addEventListener('error', () => {
+              if (!imageState || imageState !== state || current !== state.generation) return;
+              dom.replaceChildren(wrapLink(fallbackChip(spec.alt || 'Image', 'Image could not be loaded.')));
+            });
+            img.src = image.src;
+            dom.append(wrapLink(img));
+            if (printing && img.decode) await img.decode().catch(() => {});
+          } else {
+            dom.append(wrapLink(fallbackChip(spec.alt || 'Image', image.error || 'Image unavailable.')));
+          }
+        } catch {
+          if (imageState === state && current === state.generation) {
+            dom.replaceChildren(wrapLink(fallbackChip(spec.alt || 'Image', 'Image unavailable.')));
+          }
+        }
+      }, { force: consent });
+    };
     const render = () => {
+      const imageSpec = parseStandaloneInlineImage(node.attrs.source);
+      if (imageSpec) {
+        renderInlineImage(imageSpec, false);
+        return;
+      }
+      disposeImageState();
       dom.replaceChildren();
       const rendered = renderInlineHtml(node.attrs.source);
       let content = null;
@@ -1885,20 +2043,18 @@ export function createRichEditor(parent, options) {
       // Preserve an outer Markdown link mark exactly like the schema
       // serializer does: wrap the rendering in an anchor so the link stays
       // clickable and reveals its URL instead of going silently dead.
-      const link = node.marks.find(mark => mark.type.name === 'link');
-      if (link) {
-        const anchor = document.createElement('a');
-        const href = link.attrs.href;
-        if (href && safeDestination(href)) anchor.setAttribute('href', href);
-        anchor.setAttribute('rel', 'noreferrer');
-        anchor.append(content);
-        dom.append(anchor);
-      } else dom.append(content);
+      dom.append(wrapLink(content));
     };
     render();
     const refresh = () => syncEditability();
     refreshers.add(refresh);
-    return { dom, update(next) { if (next.type !== node.type) return false; node = next; render(); return true; }, ignoreMutation: () => true, destroy() { refreshers.delete(refresh); } };
+    return {
+      dom,
+      update(next) { if (next.type !== node.type) return false; node = next; render(); return true; },
+      stopEvent: event => Boolean(event.target instanceof Element && event.target.closest('button')),
+      ignoreMutation: () => true,
+      destroy() { disposeImageState(); refreshers.delete(refresh); }
+    };
   }
   // The native sanitizer replaces a blocked remote author-HTML image source
   // with an opaque local placeholder, so the projection carries no destination
@@ -1988,6 +2144,33 @@ export function createRichEditor(parent, options) {
         }
       } catch {}
     }
+  }
+  const OMITTED_HTML_CONTAINERS = new Set(['svg', 'math', 'script', 'style', 'iframe', 'video', 'audio', 'object', 'canvas', 'form', 'template', 'noscript']);
+  const OMITTED_HTML_SINGLETONS = new Set(['embed', 'source', 'track', 'param', 'textarea', 'select', 'button']);
+  function omittedHtmlTags(source, projection) {
+    const seen = [], recorded = new Set(), stack = [];
+    for (const token of scanHtmlTokens(source)) {
+      if (token.type === 'end') {
+        const index = stack.lastIndexOf(token.name);
+        if (index >= 0) stack.length = index;
+        continue;
+      }
+      if (token.type !== 'start') continue;
+      const tag = token.name;
+      if (stack.length) {
+        if (OMITTED_HTML_CONTAINERS.has(tag) && !token.selfClosing) stack.push(tag);
+        continue;
+      }
+      if (OMITTED_HTML_CONTAINERS.has(tag)) {
+        if (!recorded.has(tag)) { recorded.add(tag); seen.push(tag); }
+        if (!token.selfClosing) stack.push(tag);
+      } else if (OMITTED_HTML_SINGLETONS.has(tag) && !recorded.has(tag)) {
+        recorded.add(tag); seen.push(tag);
+      }
+    }
+    return seen.filter(tag => {
+      try { return !projection.querySelector(tag); } catch { return true; }
+    });
   }
   function rawView(node, editor, getPos) {
     if (node.attrs.kind === 'source-edit') {
@@ -2216,35 +2399,92 @@ export function createRichEditor(parent, options) {
         summary.contentEditable = 'false';
       });
     }
+    const isHtmlBlock = node.attrs.kind === 'html';
+    let notice;
+    if (isHtmlBlock) {
+      dom.dataset.extensionKind = 'html';
+      notice = document.createElement('div');
+      notice.className = 'extension-notice';
+      notice.contentEditable = 'false';
+      notice.setAttribute('role', 'note');
+      notice.hidden = true;
+      dom.append(notice);
+    }
     const widget = viewportWork(dom);
+    const isEscapedHtml = node.attrs.kind === 'escaped-html';
+    let diagramAbort = null;
     let destroyed = false;
     const render = () => {
       if (destroyed) return;
+      if (isEscapedHtml) {
+        const pre = document.createElement('pre');
+        pre.className = 'escaped-html-example';
+        const code = document.createElement('code');
+        code.textContent = decodeHTML(node.textContent.replace(/\n$/, ''));
+        pre.append(code);
+        projection.classList.add('projected-code');
+        projection.replaceChildren(pre);
+        projection.title = 'Right-click to edit Markdown';
+        return;
+      }
       if (suspended) { mediaOnResume.add(render); return; }
+      diagramAbort?.abort();
+      diagramAbort = null;
       const current = ++generation;
       const source = node.textContent;
+      const isCurrent = () => generation === current && source === node.textContent;
+      const isMounted = () => !suspended && dom.isConnected;
       projection.title = 'Right-click to edit Markdown';
       invalidateTasks();
       return widget.schedule(async () => {
         try {
           const html = await options.renderExtension(source, sourceFrame());
-          if (generation !== current || source !== node.textContent) return;
-          if (suspended || !dom.isConnected) { mediaOnResume.add(render); return; }
+          if (!isCurrent()) return;
+          if (!isMounted()) { mediaOnResume.add(render); return; }
           const openStates = disclosureSource === source
             ? [...projection.querySelectorAll('details')].map(details => details.open)
             : null;
           projection.innerHTML = html;
+          options.prepareProjectionBlocks?.(projection);
           if (openStates) {
             const nextDetails = [...projection.querySelectorAll('details')];
             if (nextDetails.length === openStates.length) {
               nextDetails.forEach((details, index) => { details.open = openStates[index]; });
             }
           }
-          if (!projection.hasChildNodes()) projection.textContent = /^---\r?\n/.test(source) ? 'Front matter' : 'Markdown block';
+          let omitted = [];
+          if (isHtmlBlock) {
+            omitted = omittedHtmlTags(source, projection);
+            if (omitted.length) {
+              const tags = omitted.map(tag => `<${tag}>`).join(', ');
+              notice.textContent = omitted.length === 1 && omitted[0] === 'svg'
+                ? 'Preview omits <svg> for safety. Use a Markdown image to display an SVG file.'
+                : `Preview omits ${tags} for safety.`;
+            } else {
+              notice.textContent = '';
+            }
+            notice.hidden = !notice.textContent;
+          }
+          if (!projection.hasChildNodes() && !omitted.length) {
+            projection.textContent = /^---\r?\n/.test(source) ? 'Front matter' : 'Markdown block';
+          }
           mountedSource = source; disclosureSource = source; syncDisclosures(); syncTaskControls();
-          await mountAuthorImages(source, projection, () => generation !== current, render);
+          const valid = () => isCurrent() && isMounted();
+          if (projection.querySelector('pre > code[class~="language-mermaid" i]')) diagramAbort = new AbortController();
+          await Promise.all([
+            options.renderProjectionMath?.(projection, valid),
+            diagramAbort && options.renderProjectionDiagrams?.(projection, { valid, signal: diagramAbort.signal }),
+            mountAuthorImages(source, projection, () => !isCurrent(), render)
+          ]);
+          if (isCurrent() && !isMounted()) mediaOnResume.add(render);
         } catch {
-          if (current === generation) projection.textContent = 'Rendered view unavailable. Right-click to edit Markdown.';
+          if (current === generation) {
+            projection.textContent = 'Rendered view unavailable. Right-click to edit Markdown.';
+            if (isHtmlBlock) {
+              notice.textContent = '';
+              notice.hidden = true;
+            }
+          }
         }
       });
     };
@@ -2262,14 +2502,20 @@ export function createRichEditor(parent, options) {
       syncEditability();
       for (const checkbox of verifiedTaskControls) checkbox.disabled = options.isLocked();
     };
-    refreshers.add(refresh); mediaRefreshers.add(refreshMedia); refreshMedia();
+    refreshers.add(refresh);
+    if (isHtmlBlock || isEscapedHtml) refresh();
+    if (isEscapedHtml) render();
+    else {
+      mediaRefreshers.add(refreshMedia);
+      refreshMedia();
+    }
     const removeListeners = () => { widget.dispose(); refreshers.delete(refresh); mediaRefreshers.delete(refreshMedia); mediaOnResume.delete(render); };
     // The context menu reveals literal Markdown in the shared editor. Task
     // checkboxes commit only their verified source marker.
     return {
       dom,
       update(next) {
-        if (next.type !== node.type || next.attrs.kind === 'source-edit') return false;
+        if (next.type !== node.type || next.attrs.kind !== node.attrs.kind) return false;
         const same = next.sameMarkup(node) && next.textContent === node.textContent;
         if (!same) {
           const self = expectedSelfToggle;
@@ -2296,6 +2542,7 @@ export function createRichEditor(parent, options) {
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return false;
         if (target.closest('button, input[type="checkbox"]')) return true;
+        if (notice?.contains(target) && event.type !== 'contextmenu') return true;
         const summary = target.closest('summary');
         if (summary && projection.contains(summary) && !target.closest('a[href]')) {
           if (['mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup', 'dblclick'].includes(event.type)) {
@@ -2307,7 +2554,7 @@ export function createRichEditor(parent, options) {
         }
         return false;
       },
-      destroy() { destroyed = true; generation++; removeListeners(); }
+      destroy() { destroyed = true; generation++; diagramAbort?.abort(); removeListeners(); }
     };
   }
   function dividerTransaction(state, start, end) {
@@ -5299,7 +5546,7 @@ export function createRichEditor(parent, options) {
   view.dom.addEventListener('mousedown', event => {
     // Rendered projections must not arm a secondary-button selection: its
     // later mouseup would steal focus from the context menu.
-    if (event.button === 2 && event.target instanceof Element && event.target.closest('.math-inline,.math-block,.html-inline,.extension-preview')) {
+    if (event.button === 2 && event.target instanceof Element && event.target.closest('.math-inline,.math-block,.html-inline,.extension-preview,.extension-notice')) {
       event.preventDefault(); event.stopPropagation();
       return;
     }

@@ -328,6 +328,7 @@ function mergeHtmlContainers(expanded, offsets, state) {
       const endMap = topBlocks[range.end].map;
       if (startMap && endMap) {
         const merged = new state.Token('raw_block', '', 0);
+        merged.meta = { kind: 'html' };
         merged.map = [startMap[0], endMap[1]];
         merged.content = state.src.slice(offsets[startMap[0]], offsets[endMap[1]] ?? state.src.length);
         mergedExpanded.push(merged);
@@ -374,6 +375,17 @@ tokenizer.inline.ruler.before('html_inline', 'folio_html_span', (state, silent) 
   }
   return false;
 });
+
+// Only top-level paragraphs made entirely of escaped tag lines are examples.
+// Keep this in step with preserve_escaped_html in the native renderer.
+function isEscapedHtmlExample(raw) {
+  const lines = raw.replace(/\n$/, '').split('\n');
+  return lines.length > 1 && lines.every(line => {
+    const text = line.trim();
+    return /^&lt;\/?[a-z][a-z0-9:_-]*(?=[ \t/]|&gt;)/i.test(text) && text.endsWith('&gt;');
+  });
+}
+
 tokenizer.core.ruler.after('inline', 'folio_structure', state => {
   const expanded = [];
   for (let i = 0; i < state.tokens.length; i++) {
@@ -401,6 +413,16 @@ tokenizer.core.ruler.after('inline', 'folio_structure', state => {
     const token = containerMerged[i];
     if (token.level === 0 && token.map && token.nesting !== -1 && !['fence', 'code_block', 'math_block', 'raw_block', 'html_block'].includes(token.type)) {
       const raw = state.src.slice(offsets[token.map[0]], offsets[token.map[1]] ?? state.src.length);
+      if (token.type === 'paragraph_open' && token.map[1] > token.map[0] + 1 &&
+          raw.trimStart().startsWith('&lt;') && isEscapedHtmlExample(raw)) {
+        const example = new state.Token('raw_block', '', 0);
+        example.content = raw;
+        example.map = token.map;
+        example.meta = { kind: 'escaped-html' };
+        result.push(example);
+        i += 2; // Paragraph open, inline content, paragraph close.
+        continue;
+      }
       // A shortcode needs at least one non-hyphen character.  Otherwise the
       // delimiter row of a center-aligned GFM table (`|:---:|`) is mistaken
       // for `:emoji:` syntax and the table is replaced by a raw block.

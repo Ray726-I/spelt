@@ -595,6 +595,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     content: documentBuffer(current), transitionLocked, sourceOnly: documentMode === 'source', richParent: $('preview'), scroller: $('reader-scroll'),
     onChange(content) { if (current !== documentAtOpen) return; current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
     onPresentation: editorPresentation, message: toast, loadKatex, katexReady: () => katexStylesLoaded && window.katex,
+    prepareProjectionBlocks, renderProjectionMath, renderProjectionDiagrams,
     remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
     revealSource: (from, to) => revealSourceForEdit(from, to), editValue, editClipboard,
     openLink(href) { const anchor = document.createElement('a'); anchor.setAttribute('href', href); followPreviewLink(anchor); },
@@ -675,7 +676,9 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
         documentId: documentAtOpen.documentId, destination, remoteImages: allowRemote
       });
       const src = result?.src;
-      if (!src || !/^(?:data:image\/(?:png|jpeg|gif|webp|svg\+xml|avif|bmp|x-icon);base64,|https:\/\/)/i.test(src)) return { error: 'Image unavailable or blocked. Source is preserved.' };
+      if (!src || !/^(?:data:image\/(?:png|jpeg|gif|webp|svg\+xml|avif|bmp|x-icon);base64,|https:\/\/)/i.test(src)) {
+        return { error: result?.error || 'Image unavailable or blocked.' };
+      }
       return { src };
     }
   };

@@ -515,7 +515,15 @@ fn remote_image_url(destination: &str) -> bool {
         || normalized.starts_with('\\')
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ResolvedImage {
+    pub src: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Resolve a single rich-editor image without building an HTML document.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_editor_image(
     destination: &str,
     base: Option<&Path>,
@@ -544,6 +552,67 @@ pub fn resolve_editor_image(
         false,
         &DEFAULT_RENDER_LIMITS,
     ))
+}
+
+/// Resolve a single rich-editor image with an explicit failure reason for UI placeholders.
+pub fn resolve_editor_image_detailed(
+    destination: &str,
+    base: Option<&Path>,
+    allow_remote: bool,
+) -> ResolvedImage {
+    if destination.is_empty() || destination.len() > DEFAULT_RENDER_LIMITS.max_source_bytes {
+        return ResolvedImage {
+            src: None,
+            error: Some("Invalid image destination.".into()),
+        };
+    }
+    if remote_image_url(destination) {
+        if !allow_remote {
+            return ResolvedImage {
+                src: None,
+                error: Some("Remote images are blocked.".into()),
+            };
+        }
+        let normalized = destination.replace('\\', "/");
+        let parsed = if normalized.trim_start().starts_with("//") {
+            tauri::Url::parse(&format!("https:{}", normalized.trim_start()))
+        } else {
+            tauri::Url::parse(&normalized)
+        };
+        return match parsed {
+            Ok(url)
+                if url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none() =>
+            {
+                ResolvedImage {
+                    src: Some(url.to_string()),
+                    error: None,
+                }
+            }
+            _ => ResolvedImage {
+                src: None,
+                error: Some("Remote image must use a plain HTTPS URL without credentials.".into()),
+            },
+        };
+    }
+    let base = base.and_then(|path| path.canonicalize().ok());
+    match images::resolve_image_detailed(
+        destination,
+        base.as_deref(),
+        false,
+        &DEFAULT_RENDER_LIMITS,
+    ) {
+        Ok(src) => ResolvedImage {
+            src: Some(src),
+            error: None,
+        },
+        Err(error) => ResolvedImage {
+            src: None,
+            error: Some(error),
+        },
+    }
 }
 
 /// URL parsing ignores ASCII tab/newline/carriage-return characters inside a
@@ -1469,6 +1538,66 @@ mod tests {
             resolve_editor_image("https://user@example.test/a.png", None, true),
             None
         );
+
+        let unsaved = resolve_editor_image_detailed("image.png", None, false);
+        assert_eq!(unsaved.src, None);
+        assert_eq!(
+            unsaved.error.as_deref(),
+            Some("Save this document before loading local images.")
+        );
+
+        let missing = resolve_editor_image_detailed("missing.png", Some(&nested), false);
+        assert_eq!(
+            missing.error.as_deref(),
+            Some("Local image file not found.")
+        );
+
+        let outside_existing = resolve_editor_image_detailed("../image.png", Some(&nested), false);
+        let outside_missing =
+            resolve_editor_image_detailed("../does-not-exist.png", Some(&nested), false);
+        assert_eq!(
+            outside_existing.error.as_deref(),
+            Some("Image is outside the document folder.")
+        );
+        assert_eq!(outside_existing.error, outside_missing.error);
+
+        fs::write(nested.join("bitmap.bmp"), b"BM").unwrap();
+        let unsupported = resolve_editor_image_detailed("bitmap.bmp", Some(&nested), false);
+        assert_eq!(
+            unsupported.error.as_deref(),
+            Some(
+                "Unsupported image format (.bmp). Supported formats: PNG, JPEG, GIF, WebP, and SVG."
+            )
+        );
+
+        let bad_remote =
+            resolve_editor_image_detailed("https://user@example.test/a.png", None, true);
+        assert_eq!(
+            bad_remote.error.as_deref(),
+            Some("Remote image must use a plain HTTPS URL without credentials.")
+        );
+
+        let tiny_limit = RenderLimits {
+            max_image_file_bytes: 4,
+            ..DEFAULT_RENDER_LIMITS
+        };
+        let oversized = images::resolve_image_detailed(
+            "image.png",
+            Some(&root.path().canonicalize().unwrap()),
+            false,
+            &tiny_limit,
+        );
+        assert_eq!(
+            oversized.unwrap_err(),
+            "Image exceeds the 4 byte size limit."
+        );
+
+        let ok = resolve_editor_image_detailed("image.png", Some(&base), false);
+        assert!(ok
+            .src
+            .as_deref()
+            .is_some_and(|src| src.starts_with("data:image/png;base64,")));
+        assert_eq!(ok.error, None);
     }
 
     #[test]
@@ -2984,6 +3113,26 @@ mod tests {
         assert!(
             html.contains(LOCAL_IMAGE_PLACEHOLDER),
             "over-budget local files must use the safe placeholder: {html}"
+        );
+    }
+
+    #[test]
+    fn preserves_inline_html_title_lang_and_dir_attributes() {
+        let rendered = render(
+            "Text <abbr title=\"HyperText Markup Language\">HTML</abbr> and <bdo dir=\"rtl\">abc</bdo> and <span lang=\"fr\">bonjour</span>.",
+            None,
+        );
+        assert!(
+            rendered.contains("<abbr title=\"HyperText Markup Language\">HTML</abbr>"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("<bdo dir=\"rtl\">abc</bdo>"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("<span lang=\"fr\">bonjour</span>"),
+            "{rendered}"
         );
     }
 

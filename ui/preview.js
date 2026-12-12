@@ -32,6 +32,50 @@ function loadKatex() {
   }
   return katexLoading;
 }
+
+// Keep controls outside scrolling code and table content. Mermaid replaces its own pre.
+function prepareProjectionBlocks(root) {
+  for (const pre of root.querySelectorAll('pre')) {
+    if (!pre.querySelector(':scope > code') || pre.querySelector(':scope > code[class~="language-mermaid" i]') ||
+        pre.closest('td,th,.projected-code')) continue;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'projected-code';
+    pre.replaceWith(wrapper);
+    wrapper.append(pre);
+  }
+  for (const table of root.querySelectorAll('table')) {
+    if (table.closest('td,th,.projected-table')) continue;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'projected-table';
+    table.replaceWith(wrapper);
+    wrapper.append(table);
+  }
+}
+
+async function renderProjectionMath(root, isCurrent) {
+  const formulas = root.querySelectorAll('[data-math-style]');
+  if (!formulas.length) return;
+  let katex;
+  try { katex = await loadKatex(); } catch {}
+  if (!isCurrent()) return;
+  for (const formula of formulas) {
+    const source = formula.textContent;
+    try {
+      if (!katex) { formula.classList.add('math-error'); continue; }
+      katex.render(source, formula, {
+        displayMode: formula.dataset.mathStyle === 'display', throwOnError: true, trust: false, strict: 'warn'
+      });
+      if (formula.dataset.mathStyle === 'display' && formula.parentElement.matches('p') &&
+          [...formula.parentElement.childNodes].every(node => node === formula || !node.textContent.trim())) {
+        formula.classList.add('math-block', 'math-formula');
+      }
+    } catch {
+      formula.textContent = source;
+      formula.classList.add('math-error');
+    }
+  }
+}
+
 let outlineEntries = [], outlineActiveFrame = null, outlineActiveIndex = -1;
 // While a tab switch rebuilds the editor the reader passes through
 // intermediate scroll positions (cleared content, then restored offset). The
@@ -283,5 +327,28 @@ function showDiagramSvg(host, markup) {
   if (width > 0) {
     drawing.style.width = `clamp(clamp(${Math.ceil(width * .5)}px, calc(${Math.ceil(width)}px - 100%), ${Math.ceil(width * .75)}px), 100%, ${Math.ceil(width)}px)`;
     drawing.style.maxWidth = 'none';
+  }
+}
+
+async function renderProjectionDiagrams(root, { valid, signal, owner = 'primary', reusableDiagrams, theme = diagramThemeRevision }) {
+  for (const code of root.querySelectorAll('pre > code[class~="language-mermaid" i]')) {
+    if (!valid()) return;
+    const source = code.textContent;
+    const reused = reusableDiagrams?.get(source)?.shift();
+    if (reused) { code.parentElement.replaceWith(reused); continue; }
+    const host = document.createElement('div');
+    host.className = 'mermaid-host';
+    let outcome;
+    try {
+      if (!mermaidSourceTooLarge(source)) ({ result: outcome } = await requestMermaidRender(source, signal, owner));
+    } catch {}
+    if (!valid() || !code.isConnected) return;
+    if (outcome?.ok && outcome.sanitized && outcome.svg) {
+      showDiagramSvg(host, outcome.svg);
+      if (owner === 'companion') prefixCompanionIds(host);
+      host.dataset.mermaidSource = source;
+      host.dataset.themeRevision = String(theme);
+    } else showMermaidFallback(host, source, outcome?.error?.code === 'unsupported_external_images');
+    code.parentElement.replaceWith(host);
   }
 }

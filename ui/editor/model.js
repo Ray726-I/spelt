@@ -49,7 +49,7 @@ export const parser = new MarkdownParser(schema, tokenizer, {
   th: { block: 'table_header', getAttrs: tableAttrs }, td: { block: 'table_cell', getAttrs: tableAttrs },
   s: { mark: 'strike' },
   raw_block: { block: 'raw_block', noCloseToken: true, getAttrs: token => token.meta?.kind ? { kind: token.meta.kind } : null },
-  html_block: { block: 'raw_block', noCloseToken: true },
+  html_block: { block: 'raw_block', noCloseToken: true, getAttrs: () => ({ kind: 'html' }) },
   html_inline: { node: 'raw_inline', getAttrs: token => ({ source: token.content }) },
   math_inline: { node: 'math_inline', getAttrs: token => ({ tex: token.content, delimiter: token.meta?.delimiter || '$' }) },
   softbreak: { node: 'soft_break' },

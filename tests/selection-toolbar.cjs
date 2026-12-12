@@ -30,6 +30,8 @@ const { openEditor } = require('./editor-browser.cjs');
     };
 
     await selectSource('Unformatted', 11);
+    await page.locator('#selection-count').waitFor({timeout:1500});
+    assert.equal(await page.locator('#selection-count').innerText(),'1 word selected');
     assert.equal(await bold.getAttribute('aria-pressed'), 'false', 'plain text is not bold');
     const before = await page.evaluate(() => editor.getSelection());
     await bold.click();

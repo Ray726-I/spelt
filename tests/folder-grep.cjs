@@ -29,6 +29,7 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.locator('#folder-search-results .grep-match').first().waitFor();
   await page.locator('#folder-search-input').fill('Needle');
   await page.locator('#folder-search-results .grep-match').nth(1).waitFor();
+  assert.ok(await page.locator('.grep-file .tree-extension').first().count());
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   assert.equal(await page.evaluate(() => document.activeElement?.querySelector('.grep-line')?.textContent), '4');

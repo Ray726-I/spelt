@@ -4552,6 +4552,8 @@ body.focus-mode .app-menubar { display:none; }
 .grep-match:hover,.grep-match:focus-visible { background:var(--hover); }
 .grep-line { flex:none; min-width:20px; text-align:right; color:var(--muted); }
 .grep-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.grep-match:focus .grep-snippet { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere }
+.status-start:has(#selection-count:not([hidden])) :is(#word-count,.status-divider,#reading-time) { display:none }
 .grep-snippet mark { color:var(--fg); background:var(--selection); border-bottom:1px solid var(--accent); }
 body.focus-mode #folder-search { display:none!important; }
 @media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .rail-dock::before { left:0; } .grep-match { min-height:44px; } }

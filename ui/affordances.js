@@ -396,6 +396,38 @@ function folderPathFilter(folder, options) {
   };
 }
 
+// Read only the selected text, after keyboard repeats and pointer drags settle.
+let selectionTimer, selectionGeneration = 0, selectionWorker;
+function scheduleSelectionStats() {
+  clearTimeout(selectionTimer);
+  const generation = ++selectionGeneration;
+  selectionTimer = setTimeout(async () => {
+    const label = $('selection-count');
+    let text = '';
+    if (focusedPane === 'main' && documentMode === 'source') {
+      const { anchor, head } = sourceCaret($('document-source'));
+      const from = Math.min(anchor, head), to = Math.max(anchor, head);
+      if (from !== to) {
+        const buffer = documentBuffer(current);
+        text = typeof buffer === 'string' ? buffer.slice(from, to) : buffer.doc.sliceString(from, to);
+      }
+    } else {
+      const selection = getSelection();
+      const pane = $(focusedPane === 'main' ? 'preview' : 'companion-preview');
+      if (selection && !selection.isCollapsed && pane.contains(selection.anchorNode) && pane.contains(selection.focusNode)) {
+        text = selection.toString();
+      }
+    }
+    const words = text.length < 65536 ? countWords(text) : await (selectionWorker ??= scanWorker(countWords)).run(text);
+    if (generation !== selectionGeneration) return;
+    label.hidden = !words;
+    if (words) label.textContent = words.toLocaleString() + (words === 1 ? ' word selected' : ' words selected');
+  }, 110);
+}
+for (const event of ['selectionchange','focusin','select','input']) {
+  document.addEventListener(event, scheduleSelectionStats, true);
+}
+
 initializeSearchOptions();
 initializeTabScrolling();
 initializeDocumentAffordances();

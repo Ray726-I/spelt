@@ -85,7 +85,10 @@ function syncVirtualSource(locked) {
             { anchor: before.anchor, head: before.head }, composition);
         } else publishFallbackContent(next);
       },
-      select: selection => editor?.setSourceSelection?.(selection)
+      select: selection => {
+        editor?.setSourceSelection?.(selection);
+        scheduleSelectionStats();
+      }
     }, virtualSessions.get(owner));
     if (refocus) virtualSource.focus();
     virtualSource.scroller.addEventListener('scroll', () => {

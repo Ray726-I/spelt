@@ -38,6 +38,9 @@ const source = [
       await wrap.click();
       assert.ok(await wrapped(pre));
       assert.equal(await pre.locator('code').textContent(), example);
+      await host.getByRole('button', {name:'Copy code'}).click({timeout:1600});
+      assert.equal(await page.evaluate(() => window.copiedCode), example);
+      await page.evaluate(() => { window.copiedCode = null; });
       await pre.click({ button: 'right' });
       await page.locator('.folio-document-menu').getByRole('menuitem', { name: 'Copy code' }).click({ timeout: 2500 });
       assert.equal(await page.evaluate(() => window.copiedCode), example, 'wrapping adds no line breaks to the clipboard');

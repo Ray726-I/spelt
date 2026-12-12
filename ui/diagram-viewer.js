@@ -23,7 +23,7 @@
   const tables = '.tableWrapper, .projected-table, .code-container[data-table-view]';
   const codeBlocks = '.projected-code, .code-container:not(.mermaid-host,[data-table-view],[data-language="math"])';
   const hostSelector = `.mermaid-host, .math-block, ${imageHosts}, ${tables}, ${codeBlocks}`;
-  const controls = '.diagram-expand, .block-width, .block-wrap';
+  const controls = '.diagram-expand, .block-width, .block-wrap, .block-copy';
   const wideBlocks = new Map();
 
   function kindFor(host) {
@@ -160,6 +160,7 @@
       group.append(button);
       return button;
     }
+    if (kind === 'code') action('block-copy', 'Copy code');
     if (kind === 'code') setWrap(host, action('block-wrap', 'Wrap lines'), defaultWrap());
     if (canWiden) {
       const width = action('block-width', kind === 'math' ? 'Enlarge formula in place' : `Full width for ${kind}`);
@@ -616,7 +617,20 @@
         if (event.detail && (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 6)) return;
       }
       event.preventDefault(); event.stopPropagation();
-      if (button.matches('.block-wrap')) setWrap(host, button, host.dataset.wrapLines !== 'true');
+      if (button.matches('.block-copy')) {
+        const code = renderedContent(host);
+        if (!code) return;
+        navigator.clipboard.writeText(code.textContent).then(() => {
+          clearTimeout(button.resetCopy);
+          button.title = 'Copied';
+          button.setAttribute('aria-label', button.title);
+          button.resetCopy = setTimeout(() => {
+            button.title = 'Copy code';
+            button.setAttribute('aria-label', button.title);
+          }, 1400);
+        }).catch(toast);
+      }
+      else if (button.matches('.block-wrap')) setWrap(host, button, host.dataset.wrapLines !== 'true');
       else if (button.matches('.block-width')) setWide(host, !wideBlocks.has(host));
       else open(host, button);
     }, true);

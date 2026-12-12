@@ -117,7 +117,12 @@ async function searchFolderContents(restoreMatch = null) {
     for (const hit of hits) {
       if (!groups.has(hit.path)) {
         const group = document.createElement('section'), title = document.createElement('h3');
-        group.className = 'grep-file'; title.textContent = hit.path.slice(folder.length).replace(/^[/\\]/, '') || hit.name || basename(hit.path);
+        group.className = 'grep-file';
+        const label = document.createElement('span');
+        label.className = 'tree-label';
+        title.append(label);
+        const name = hit.path.slice(folder.length).replace(/^[/\\]/, '') || hit.name || basename(hit.path);
+        setTreeLabel(title, { name });
         title.title = hit.path; group.append(title); results.append(group); groups.set(hit.path, group);
       }
       const button = document.createElement('button'); button.className = 'grep-match'; button.type = 'button';

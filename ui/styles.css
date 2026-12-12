@@ -2639,7 +2639,7 @@ body {
   align-items:center;
   padding:8px 0;
   background:var(--surface);
-  border-right:1px solid var(--line)
+  border-right:1px solid color-mix(in srgb,var(--fg) 7%,transparent)
 }
 
 .rail-dock {
@@ -2767,7 +2767,6 @@ body.focus-mode .navigation-rail { display:none; }
 #outline .sidebar-head {
   min-height:44px;
   padding:8px 8px 8px 12px;
-  border-bottom:1px solid var(--line);
   align-items:center
 }
 
@@ -2801,11 +2800,9 @@ body.focus-mode .navigation-rail { display:none; }
   text-overflow:ellipsis
 }
 
-#file-browser .sidebar-head,
 #folder-search .sidebar-head {
   min-height:44px;
   padding:8px 8px 8px 14px;
-  border-bottom:1px solid var(--line);
   align-items:center
 }
 
@@ -2815,14 +2812,12 @@ body.focus-mode .navigation-rail { display:none; }
   min-width:0
 }
 
-#file-browser .sidebar-heading h2,
 #folder-search .sidebar-heading h2 {
   font-size:13px;
   font-weight:600;
   color:var(--fg)
 }
 
-#file-browser .sidebar-meta,
 #folder-search .sidebar-meta {
   margin:2px 0 0;
   font-size:11.5px
@@ -2854,8 +2849,8 @@ body.focus-mode .navigation-rail { display:none; }
 }
 
 /* Folding the panel away: the glyph drifts toward the rail it collapses into. */
-.sidebar-actions .icon-button.tiny:hover .icon,
-.sidebar-actions .icon-button.tiny:focus-visible .icon {
+.sidebar-actions .sidebar-collapse:hover .icon,
+.sidebar-actions .sidebar-collapse:focus-visible .icon {
   transform:translateX(-1.5px)
 }
 
@@ -2998,94 +2993,114 @@ body.focus-mode .navigation-rail { display:none; }
 
 .sidebar-empty span { display:block; }
 
-/* File tree: chevrons and glyphs sit in fixed columns so names line up, and
-   the selected row is a soft pill rather than an edge bar. */
-#file-browser .sidebar-scroll {
-  padding-top:4px
+/* Files: the workspace name is the header. Reserve the same leading
+   column for disclosure arrows on every row, including root-level files. */
+#file-browser .sidebar-head {
+  flex:none;
+  min-height:46px;
+  padding:9px 7px 5px 15px;
+  gap:4px
 }
-
-.folder-entry {
+#file-browser #folder-name {
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  text-align:start;
+  font-size:14px;
+  font-weight:650;
+  color:var(--fg);
+  letter-spacing:0;
+  text-transform:none
+}
+#file-browser .sidebar-actions { gap:0 }
+#dock-open-folder { margin:0 10px; justify-content:flex-start; gap:8px }
+#dock-open-folder .icon { width:16px; height:16px }
+#folder-quick-open {
   display:flex;
+  flex:none;
+  gap:8px;
+  align-items:center;
+  text-align:left;
+  margin:0 10px 6px;
+  padding:0 9px;
+  min-height:30px;
+  color:var(--muted);
+  font-size:12px;
+  background:color-mix(in srgb,var(--fg) 5%,transparent);
+  border:0;
+  border-radius:5px
+}
+#folder-quick-open .icon { width:15px; height:15px }
+.tree-shortcut { font:11px var(--font-mono); margin-left:auto }
+#folder-quick-open:hover { color:var(--fg); background:var(--hover) }
+#folder-quick-open:focus-visible { outline:2px solid var(--focus-ring); outline-offset:1px }
+#file-browser .sidebar-scroll { padding:2px 6px 18px }
+.folder-entry {
+  --indent:min(calc(var(--depth,0) * clamp(12px, 8%, 16px)), 34%);
+  display:flex;
+  position:relative;
   align-items:center;
   gap:7px;
   width:100%;
-  min-height:30px;
-  padding:5px 9px 5px calc(7px + var(--depth,0) * 14px);
+  min-height:28px;
+  padding:4px 5px 4px calc(18px + var(--indent));
   border:0;
-  border-radius:7px;
+  border-radius:4px;
   text-align:left;
   font-size:12.5px;
+  line-height:1.4;
+  letter-spacing:0;
   font-weight:450;
-  color:color-mix(in srgb,var(--fg) 88%,var(--bg));
+  color:color-mix(in srgb,var(--fg) 91%,var(--surface));
   overflow:hidden;
-  transition:background-color .12s ease,color .12s ease
+  transition:background-color .1s ease,color .1s ease
 }
-
-.folder-entry:hover {
-  background:color-mix(in srgb,var(--fg) 5%,transparent)
-}
-
-.folder-entry .icon {
-  width:18px;
-  height:18px;
-  flex:none;
-  color:var(--muted)
-}
-
-.folder-entry>span:last-child {
-  min-width:0;
-  overflow:hidden;
-  text-overflow:ellipsis;
-  white-space:nowrap
-}
-
-.folder-entry.directory {
-  font-weight:550;
-  color:var(--fg)
-}
-
-.folder-entry.directory .tree-folder {
-  color:color-mix(in srgb,var(--yellow) 72%,var(--fg))
-}
-
-.tree-chevron {
-  width:12px!important;
-  height:12px!important;
-  opacity:.6;
+.folder-entry:hover { background:color-mix(in srgb,var(--fg) 5%,transparent) }
+.folder-entry .icon { width:16px; height:16px; flex:none; color:var(--muted) }
+.folder-entry .tree-chevron {
+  position:absolute;
+  left:calc(3px + var(--indent));
+  width:12px;
+  height:12px;
+  opacity:.7;
   transition:transform .12s ease,opacity .12s ease
 }
-
-.folder-entry:hover .tree-chevron { opacity:.9; }
-
-.folder-entry[aria-expanded="true"] .tree-chevron { transform:rotate(90deg); }
-
-.tree-spacer {
-  width:12px;
-  flex:none
+.folder-entry:hover .tree-chevron { opacity:1 }
+.folder-entry[aria-expanded="true"] .tree-chevron { transform:rotate(90deg) }
+.folder-entry:not([data-depth="0"])::before {
+  content:"";
+  position:absolute;
+  top:0;
+  bottom:0;
+  left:calc(var(--indent) - 7px);
+  width:1px;
+  background:color-mix(in srgb,var(--fg) 16%,transparent)
 }
-
-.folder-entry[data-depth="0"] > .tree-spacer {
-  display:none
-}
-
+.tree-label { display:flex; flex:1; min-width:0; white-space:pre; overflow:hidden }
+.tree-stem { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.tree-tail { flex:none }
+.tree-extension { color:var(--muted) }
+.folder-entry.directory { font-weight:580; color:var(--fg) }
+.folder-entry.directory .tree-folder { color:color-mix(in srgb,var(--yellow) 72%,var(--fg)) }
+.folder-entry[aria-expanded="true"] .tree-folder { color:color-mix(in srgb,var(--yellow) 88%,var(--fg)) }
 .folder-entry.selected {
   color:var(--fg);
-  background:color-mix(in srgb,var(--accent) 14%,transparent)
+  background:color-mix(in srgb,var(--accent) 13%,transparent);
+  box-shadow:inset 2px 0 var(--accent);
+  font-weight:580
 }
-
-/* Type identity remains legible in monochrome; color reinforces the shape. */
-.file-kind-markdown { color:color-mix(in srgb,var(--accent) 65%,var(--fg)); }
-.folder-entry .tree-file.file-kind-markdown { color:color-mix(in srgb,var(--accent) 65%,var(--fg)); }
-.folder-entry.selected .tree-file { color:var(--accent); }
-.folder-entry[aria-expanded="true"] .tree-folder { color:color-mix(in srgb,var(--yellow) 85%,var(--fg)); }
-
-.folder-entry.selected:hover {
-  background:color-mix(in srgb,var(--accent) 18%,transparent)
-}
-
-.folder-entry:focus-visible {
-  outline:2px solid var(--focus-ring);
-  outline-offset:-2px
+.file-kind-markdown { color:color-mix(in srgb,var(--accent) 65%,var(--fg)) }
+.folder-entry .tree-file.file-kind-markdown { color:color-mix(in srgb,var(--muted) 80%,var(--accent)) }
+.folder-entry.selected .tree-file { color:var(--accent) }
+.folder-entry.selected .tree-extension { color:inherit }
+.folder-entry.selected:hover { background:color-mix(in srgb,var(--accent) 17%,transparent) }
+.folder-entry:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px }
+@media(pointer:coarse) {
+  #folder-quick-open { min-height:44px }
+  #file-browser .sidebar-head { flex-wrap:wrap }
+  #file-browser .sidebar-heading { flex-basis:95px }
+  #file-browser .sidebar-actions { margin-left:auto }
+  .tree-shortcut { display:none }
 }
 
 /* Drag handle: invisible until touched. Its hairline is the panel divider. */

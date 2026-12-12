@@ -204,8 +204,7 @@
       <aside id="file-browser" class="sidebar" aria-label="File tree" hidden>
         <div class="sidebar-head">
           <div class="sidebar-heading">
-            <h2>Files</h2>
-            <p id="folder-name" class="sidebar-meta"></p>
+            <h2 id="folder-name" dir="auto">Files</h2>
           </div>
           <div class="sidebar-actions">
             <button id="folder-new" class="icon-button tiny" aria-label="New file or folder" title="New file or folder" aria-haspopup="menu" aria-expanded="false" aria-controls="tree-menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
@@ -217,9 +216,15 @@
             </button>
           </div>
         </div>
+        <button id="dock-open-folder" class="button ghost" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-folder-open"/></svg>Open folder
+        </button>
+        <button id="folder-quick-open" type="button" aria-label="Quick open" aria-haspopup="dialog" aria-controls="command-dialog" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <span>Quick open</span><span class="tree-shortcut" aria-hidden="true">Ctrl P</span>
+        </button>
         <p id="folder-scan-status" class="folder-search-status" role="status" hidden></p>
         <div id="folder-items" class="sidebar-scroll" role="tree" aria-label="Markdown files in folder"></div>
-        <button id="dock-open-folder" class="button ghost" hidden>Open folder</button>
       </aside>
       <div id="folder-divider" class="sidebar-resizer" role="separator" aria-label="Resize folder sidebar" aria-orientation="vertical" tabindex="0" hidden></div>
 

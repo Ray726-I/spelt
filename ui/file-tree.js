@@ -209,6 +209,7 @@ async function trashTreeEntry(entry) {
   } finally { setTransitionLocked(false); }
 }
 function initializeFileTree() {
+  $('folder-quick-open').onclick = () => openCommands('files');
   $('folder-new').onclick = event => { event.stopPropagation(); if (!$('tree-menu').hidden) closeTreeMenu(true); else if (activeFolder) showTreeMenu({ ...activeFolder, directory: true }, $('folder-new'), null, true); };
   $('tree-menu').onkeydown = event => {
     event.stopPropagation(); const items = [...$('tree-menu').querySelectorAll('button')], index = items.indexOf(document.activeElement);

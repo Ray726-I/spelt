@@ -265,6 +265,11 @@ function renderNavigationDock() {
   $('folder-divider').hidden = $('file-browser').hidden;
   $('dock-open-folder').hidden = Boolean(activeFolder);
   $('folder-refresh').hidden = !activeFolder;
+  $('folder-quick-open').hidden = !activeFolder;
+  if (!activeFolder) {
+    $('folder-name').textContent = 'Files';
+    $('folder-name').removeAttribute('title');
+  }
   $('folder-new').hidden = !activeFolder;
   for (const tab of document.querySelectorAll('[data-dock-tab]')) {
     // Contents has nothing to list without a document or headings; keep the
@@ -715,12 +720,48 @@ function createFolderRow(entry) {
     const folder = icon('folder'); folder.classList.add('tree-folder');
     button.append(chevron, folder);
   } else {
-    const spacer = document.createElement('span'); spacer.className = 'tree-spacer';
     const glyph = fileIcon(entry.name || entry.path); glyph.classList.add('tree-file');
-    button.append(spacer, glyph);
+    button.append(glyph);
   }
-  button.append(document.createElement('span'));
+  const label = document.createElement('span');
+  label.className = 'tree-label';
+  button.append(label);
   return button;
+}
+// Split once, then let flex sizing elide the stem as the dock is resized.
+// Keeping the ending helps distinguish dated versions and similar IDs.
+function setTreeLabel(button, entry) {
+  const label = button.lastElementChild;
+  const name = entry.name || basename(entry.path);
+  if (button.getAttribute('aria-label') === name) return;
+  button.setAttribute('aria-label', name);
+  const dot = entry.directory ? -1 : name.lastIndexOf('.');
+  const ext = dot > 0 && name.length - dot <= 10 ? name.slice(dot) : '';
+  const base = name.slice(0, name.length - ext.length);
+  // Prefer a complete last word (README, test-1) when it fits. For
+  // longer strings such as UUIDs keep the last five characters.
+  let tail = '';
+  if (base.length > 12 && ext.length <= 5) {
+    tail = base.match(/[-_. ]([a-z0-9]{4,7}|[a-z]{2,4}-[0-9]{1,2})$/i)?.[1]
+      || base.match(/[a-z0-9_-]{5}$/i)?.[0] || '';
+  }
+  label.replaceChildren();
+  const stem = document.createElement('span');
+  stem.className = 'tree-stem';
+  stem.textContent = base.slice(0, base.length - tail.length);
+  label.append(stem);
+  if (tail || ext) {
+    const ending = document.createElement('span');
+    ending.className = 'tree-tail';
+    ending.textContent = tail;
+    if (ext) {
+      const suffix = document.createElement('span');
+      suffix.className = 'tree-extension';
+      suffix.textContent = ext;
+      ending.append(suffix);
+    }
+    label.append(ending);
+  }
 }
 function renderFolderEntries({ animate = false } = {}) {
   renderNavigationDock();
@@ -751,7 +792,7 @@ function renderFolderEntries({ animate = false } = {}) {
       button.style.setProperty('--depth', depth);
       button.setAttribute('aria-level', String(depth + 1));
       button.dataset.path = button.title = entry.path;
-      button.lastElementChild.textContent = entry.name;
+      setTreeLabel(button, entry);
       folderRowEntries.set(button, entry);
     }
     if (entry.directory) {
@@ -2240,6 +2281,7 @@ async function start() {
     listen('system-theme', event => { omarchy = event.payload; if (selectedTheme === 'omarchy') applyTheme('omarchy', false); else if ($('command-dialog').open) renderCommands(); })
   ]);
   const state = (await invoke('bootstrap')) || {}; setPlatform(state.platform); nativePlatform = state.platform; omarchy = state.theme;
+  if (['macos', 'darwin'].includes(nativePlatform)) $('folder-quick-open').querySelector('.tree-shortcut').textContent = '⌘ P';
   $('welcome-open-modifier').textContent = ['macos', 'darwin'].includes(state.platform) ? '⌘' : 'Ctrl';
   await initializeNativeMenu();
   if (preferences.get('theme', null) === null && omarchy?.colors) selectedTheme = 'omarchy';

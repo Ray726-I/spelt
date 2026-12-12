@@ -30,6 +30,63 @@ tokenizer.block.ruler.before('fence', 'folio_frontmatter', (state, start, end, s
   }
   return true;
 });
+// Keep the types recognized as fenced and indented callouts in sync with
+// alert_type in the native renderer. Other directive names remain ordinary text.
+const ADMONITION_TYPES = new Set([
+  'note', 'info', 'abstract', 'summary', 'tldr', 'example', 'quote', 'cite',
+  'tip', 'hint', 'success', 'check', 'done', 'important', 'todo', 'question', 'help', 'faq',
+  'warning', 'attention', 'caution', 'danger', 'error', 'bug', 'failure', 'fail', 'missing'
+]);
+const isAdmonition = info => ADMONITION_TYPES.has(info.trimStart().split(/[\s\[]/, 1)[0].toLowerCase());
+tokenizer.block.ruler.before('fence', 'folio_admonition', (state, start, end, silent) => {
+  if (state.level !== 0) return false;
+  const header = state.src.slice(state.bMarks[start], state.eMarks[start]);
+  const fence = /^ {0,3}(:{3,})(.*)$/.exec(header);
+  let last = start + 1;
+  if (fence && isAdmonition(fence[2])) {
+    const width = fence[1].length;
+    let codeFence = null;
+    for (; last < end; last++) {
+      const line = state.src.slice(state.bMarks[last], state.eMarks[last]);
+      const code = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (codeFence) {
+        if (code?.[1][0] === codeFence[0] && code[1].length >= codeFence.length && !code[2].trim()) codeFence = null;
+        continue;
+      }
+      if (code && (code[1][0] === '~' || !code[2].includes('`'))) {
+        codeFence = code[1];
+        continue;
+      }
+      const marker = /^ {0,3}(:{3,})(.*)$/.exec(line);
+      if (!marker || marker[1].length < width) continue;
+      if (marker[2].trim()) {
+        if (isAdmonition(marker[2])) return false;
+        continue;
+      }
+      break;
+    }
+    if (last === end) return false;
+    last++;
+  } else if (header.startsWith('!!! ') && isAdmonition(header.slice(4))) {
+    let contentEnd = last;
+    for (; last < end; last++) {
+      const line = state.src.slice(state.bMarks[last], state.eMarks[last]);
+      if (!line.trim()) continue;
+      if (!line.startsWith('    ')) break;
+      contentEnd = last + 1;
+    }
+    last = contentEnd;
+    if (last === start + 1) return false;
+  } else return false;
+  if (!silent) {
+    const token = state.push('raw_block', '', 0);
+    token.content = state.src.slice(state.bMarks[start], state.bMarks[last] ?? state.src.length);
+    token.map = [start, last];
+    token.meta = { kind: 'admonition' };
+    state.line = last;
+  }
+  return true;
+}, { alt: ['paragraph'] });
 tokenizer.block.ruler.before('fence', 'folio_math', (state, start, end, silent) => {
   const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
   const bracket = line.startsWith('\\[');

@@ -116,7 +116,8 @@ const RAW_TASK_MARKER = /^[ xX]$/;
 export function rawTaskMarkers(source) {
   if (typeof source !== 'string' || !source) return [];
   let tokens;
-  try { tokens = rawTaskTokenizer.parse(source, {}); } catch { return null; }
+  const projected = source.startsWith('!!! ') ? source.replace(/^ {4}/gm, '') : source;
+  try { tokens = rawTaskTokenizer.parse(projected, {}); } catch { return null; }
   const starts = [0];
   for (let index = 0; index < source.length; index++) if (source[index] === '\n') starts.push(index + 1);
   const markers = [];

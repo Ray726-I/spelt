@@ -1,9 +1,8 @@
 use comrak::{
     adapters::SyntaxHighlighterAdapter,
     arena_tree::NodeEdge,
-    nodes::{AstNode, NodeValue},
+    nodes::{AstNode, NodeHtmlBlock, NodeValue},
     options::{Plugins, RenderPlugins},
-    parse_document,
     plugins::syntect::SyntectAdapter,
     Arena, Options,
 };
@@ -21,6 +20,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "markdown/admonitions.rs"]
+mod admonitions;
 #[path = "markdown/author_html.rs"]
 mod author_html;
 #[path = "markdown/images.rs"]
@@ -174,7 +175,7 @@ pub fn preview_check(source: &str, limits: &RenderLimits) -> Result<usize, Previ
     options.render.r#unsafe = true;
     options.render.sourcepos = true;
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &options);
+    let root = admonitions::parse(&arena, source, &options);
     check_node_budget(root, limits)?;
     Ok(root.children().count())
 }
@@ -191,7 +192,7 @@ pub fn edit_blocks_checked(
     preflight(source, limits)?;
     let options = markdown_options();
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &options);
+    let root = admonitions::parse(&arena, source, &options);
     check_node_budget(root, limits)?;
     let line_starts = LineIndex::new(source);
     Ok(blocks_from_root(root, source, &line_starts))
@@ -264,7 +265,7 @@ pub fn set_task_checked_with_limits(
     }
     let options = markdown_options();
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &options);
+    let root = admonitions::parse(&arena, source, &options);
     if check_node_budget(root, limits).is_err() {
         return source.to_owned();
     }
@@ -728,7 +729,7 @@ fn render_projection(
         },
     };
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &options);
+    let root = admonitions::parse(&arena, source, &options);
     check_node_budget(root, limits)?;
     let fragment_ids = author_html::strip_author_markers(root);
     let blocks = if include_blocks {
@@ -737,6 +738,8 @@ fn render_projection(
     } else {
         Vec::new()
     };
+    preserve_escaped_html(root, source);
+    admonitions::render(&arena, root, source);
     let task_indices: HashMap<_, _> = root
         .descendants()
         .filter(|node| matches!(node.data().value, NodeValue::TaskItem(_)))
@@ -788,9 +791,11 @@ pub fn render_for_export(
         },
     };
     let arena = Arena::new();
-    let root = parse_document(&arena, source, &options);
+    let root = admonitions::parse(&arena, source, &options);
     check_node_budget(root, limits)?;
     let fragment_ids = author_html::strip_author_markers(root);
+    preserve_escaped_html(root, source);
+    admonitions::render(&arena, root, source);
     rewrite_raw_export_images(root, base.as_deref(), limits);
     let nonce = export_marker_nonce();
     let jobs = replace_export_jobs(root, &nonce);
@@ -819,6 +824,60 @@ pub fn render_for_export(
     // never renders markup the sanitized document did not preserve.
     let (html, jobs) = reconcile_export_jobs(html, jobs, &nonce);
     Ok((html, jobs))
+}
+
+// Match the editor's escaped HTML example blocks, leaving ordinary Markdown
+// paragraphs and real HTML to Comrak. The original AST supplies the line range.
+fn preserve_escaped_html<'a>(root: &'a AstNode<'a>, source: &str) {
+    if !source.contains("&lt;") {
+        return;
+    }
+    let lines = LineIndex::new(source);
+    for node in root.children() {
+        let position = node.data().sourcepos;
+        if !matches!(node.data().value, NodeValue::Paragraph)
+            || position.start.line == position.end.line
+        {
+            continue;
+        }
+        let mut start = position.start;
+        start.column = 1;
+        let Some(raw) = lines
+            .offset(source, start)
+            .zip(lines.end_offset(source, position.end))
+            .and_then(|(from, to)| source.get(from..to))
+        else {
+            continue;
+        };
+        if !raw.trim_start().starts_with("&lt;") || !raw.lines().all(escaped_html_tag_line) {
+            continue;
+        }
+        while let Some(child) = node.first_child() {
+            child.detach();
+        }
+        // Keep the authored entities so the HTML parser decodes them once as
+        // text. Escape literal '<' so any tags in the example stay inert.
+        node.data_mut().value = NodeValue::HtmlBlock(NodeHtmlBlock {
+            block_type: 0,
+            literal: format!(
+                "<pre class=\"escaped-html-example\" data-sourcepos=\"{position}\"><code>{}</code></pre>",
+                raw.replace('<', "&lt;")
+            ),
+        });
+    }
+}
+
+fn escaped_html_tag_line(line: &str) -> bool {
+    let line = line.trim();
+    let Some(tag) = line.strip_prefix("&lt;") else {
+        return false;
+    };
+    let tag = tag.strip_prefix('/').unwrap_or(tag);
+    let after_name =
+        tag.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'));
+    tag.starts_with(|c: char| c.is_ascii_alphabetic())
+        && (after_name.starts_with([' ', '\t', '/']) || after_name.starts_with("&gt;"))
+        && line.ends_with("&gt;")
 }
 
 fn export_marker_nonce() -> String {
@@ -1287,7 +1346,88 @@ fn sanitizer_builder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use comrak::parse_document;
     use std::fs;
+
+    #[test]
+    fn github_alert_names_accept_adjacent_obsidian_fold_markers() {
+        let source = concat!(
+            "> [!note]- Read &amp; review\n> Body.\n",
+            "> > [!WARNING]+\n> > Inner body.\n\n",
+            "> [!TIP] - Literal dash\n> Ordinary alert.\n",
+        );
+        let (export, _) = render_for_export(source, None, &DEFAULT_RENDER_LIMITS).unwrap();
+        for html in [render_companion(source, None, false).unwrap(), export] {
+            assert_eq!(
+                html.matches("<details class=\"markdown-alert").count(),
+                2,
+                "{html}"
+            );
+            assert_eq!(html.matches(" open=\"\"").count(), 1, "{html}");
+            assert!(html.contains(">Read &amp; review</summary>"), "{html}");
+            assert!(html.contains(">Warning</summary>"), "{html}");
+            assert!(html.contains(">- Literal dash</p>"), "{html}");
+            assert!(html.contains("Inner body."), "{html}");
+        }
+    }
+
+    #[test]
+    fn admonitions_preserve_code_boundaries_and_task_offsets() {
+        let source = concat!(
+            ":::note Unclosed\n\nOrdinary text.\n\n",
+            ":::warning[Code fence]\n\n```text\n:::\n```\n\nAfter code.\n:::\n\n",
+            "!!! info \"Indented task\"\n    - [ ] Complete this\nAfter indentation.\n\n",
+            "> [!abstract]- Nested\n> > [!bug]+ Inner\n> > Body.\n",
+        );
+        let (export, _) = render_for_export(source, None, &DEFAULT_RENDER_LIMITS).unwrap();
+        for html in [render_companion(source, None, false).unwrap(), export] {
+            assert!(html.contains(":::note Unclosed"), "{html}");
+            assert!(
+                html.contains("markdown-alert-title\">Code fence</p>"),
+                "{html}"
+            );
+            assert!(html.contains(":::"), "{html}");
+            assert!(html.contains("After code.</p>\n</div>"), "{html}");
+            assert!(
+                html.contains("markdown-alert-title\">Indented task</p>"),
+                "{html}"
+            );
+            assert!(
+                html.contains("</div>\n<p data-sourcepos=\"16:1-16:18\">After indentation.</p>"),
+                "{html}"
+            );
+            assert_eq!(
+                html.matches("<details class=\"markdown-alert").count(),
+                2,
+                "{html}"
+            );
+            assert_eq!(html.matches(" open=\"\"").count(), 1, "{html}");
+        }
+        assert_eq!(
+            set_task_checked(source, 0, true),
+            source.replace("[ ] Complete", "[x] Complete")
+        );
+    }
+
+    #[test]
+    fn escaped_html_examples_preserve_indent_in_preview_and_export() {
+        let source = concat!(
+            "Ordinary prose with &lt;kbd&gt;.\r\ncontinues here.\r\n\r\n",
+            " &lt;figure&gt;\r\n",
+            "   &lt;img src=&quot;https://example.com/a.png&quot;&gt;\r\n",
+            "    &lt;figcaption&gt;Café &amp;lt;tag&amp;gt; <b>literal</b>&lt;/figcaption&gt;\r\n",
+            " &lt;/figure&gt;\r\n\r\n",
+            "<details><summary>Real HTML</summary></details>\r\n",
+        );
+        let (export, _) = render_for_export(source, None, &DEFAULT_RENDER_LIMITS).unwrap();
+        for html in [render_companion(source, None, false).unwrap(), export] {
+            assert!(html.contains("<code> &lt;figure&gt;\n   &lt;img src=\"https://example.com/a.png\"&gt;\n    &lt;figcaption&gt;Café &amp;lt;tag&amp;gt; &lt;b&gt;literal&lt;/b&gt;&lt;/figcaption&gt;\n &lt;/figure&gt;</code>"), "{html}");
+            assert!(html.contains("<details><summary>Real HTML</summary></details>"));
+            assert!(html.contains("continues here.</p>"));
+            assert_eq!(html.matches("class=\"escaped-html-example\"").count(), 1);
+            assert!(!html.contains("<img") && !html.contains("<a href="));
+        }
+    }
 
     #[test]
     fn companion_namespaces_fragment_targets_and_references_together() {

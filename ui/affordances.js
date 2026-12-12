@@ -78,7 +78,7 @@ function initializeDocumentAffordances() {
     { id:'more',icon:'i-more',label:'More formatting',group:4,overflow:true },
   ];
   const formatButtons=new Map();
-  let lastGroup=0;
+  let lastGroup=0, hoverTimer=0;
   for(const action of FORMAT_ACTIONS) {
     if(action.group!==lastGroup&&lastGroup) {
       const rule=document.createElement('span');rule.className='selection-format-separator';rule.setAttribute('aria-hidden','true');bubble.append(rule);
@@ -91,7 +91,7 @@ function initializeDocumentAffordances() {
     button.innerHTML=`<svg class="icon" aria-hidden="true"><use href="#${action.icon}"/></svg>`;
     if(action.mark||action.id==='quote') button.setAttribute('aria-pressed','false');
     if(action.overflow) button.setAttribute('aria-haspopup','menu');
-    let hoverTimer=0;
+
     const run=()=>{
       if(!documentWritable())return;
       if(action.overflow) {
@@ -146,6 +146,7 @@ function initializeDocumentAffordances() {
   document.body.append(bubble);
   let selectionMayReturn = false;
   function hideFormatToolbar(keepSelection = false) {
+    clearTimeout(hoverTimer); hoverTimer = 0;
     if (!keepSelection) selectionMayReturn = false;
     if (!bubble.hidden) bubble.hidden = true;
   }
@@ -173,9 +174,19 @@ function initializeDocumentAffordances() {
       }
     }
   }
+  let fromSearch = false;
+  $('find-input').addEventListener('focus', () => { fromSearch = true; hideFormatToolbar(); });
+  $('preview').addEventListener('pointerdown', () => { fromSearch = false; }, true);
+  $('preview').addEventListener('keydown', event => {
+    if (event.key !== 'Escape') fromSearch = false;
+  }, true);
   let bubbleFrame=0;
   const updateBubble=()=>{
     bubbleFrame=0;const selection=getSelection();
+    if (fromSearch || !$('view-menu').hidden || document.querySelector('dialog[open]')) {
+      hideFormatToolbar();
+      return;
+    }
     if(documentMode!=='edit'||!documentWritable()||!selection||selection.isCollapsed||!$('preview').contains(selection.anchorNode)||!$('preview').contains(selection.focusNode)||selection.anchorNode.parentElement?.closest('pre,.code-container,.folio-source-edit')){hideFormatToolbar();return;}
     if(!selection.rangeCount) { hideFormatToolbar(); return; }
     const range=selection.getRangeAt(0);
@@ -249,6 +260,9 @@ function initializeDocumentAffordances() {
     if(!bubbleFrame)bubbleFrame=requestAnimationFrame(updateBubble);
   };
   document.addEventListener('selectionchange',schedule);
+  document.addEventListener('focusin', event => {
+    if (event.target.closest('#view-menu, dialog')) hideFormatToolbar();
+  });
   $('reader-scroll').addEventListener('scroll',()=>{if(selectionMayReturn)schedule();},{passive:true,capture:true});
   window.addEventListener('resize',schedule);
   // Clicking chrome, a menu or the companion must not leave the formatting

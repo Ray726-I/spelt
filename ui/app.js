@@ -1433,6 +1433,7 @@ function openFind() {
   syncFindControl();
 }
 function clearHighlights() {
+  mainFindFolds.reset();
   virtualSource?.match(null, false);
   $('source-find-overlay').hidden = true;
   editor?.clearHighlight?.();

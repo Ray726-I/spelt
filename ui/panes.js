@@ -378,6 +378,7 @@ let companionMatches = [], companionMatchIndex = -1, companionFindOwner = null;
 function updateCompanionFind({ index = 0, reveal = true } = {}) {
   const find = $('companion-find');
   if (!find) return;
+  companionFindFolds.reset();
   const query = find.querySelector('input').value.toLowerCase();
   $('companion-preview').querySelector('.companion-find-current')?.classList.remove('companion-find-current');
   const preview = $('companion-preview');
@@ -402,6 +403,7 @@ function selectCompanionMatch(index, reveal) {
   companionMatches[companionMatchIndex]?.classList.remove('companion-find-current');
   companionMatchIndex = index;
   const node = companionMatches[companionMatchIndex];
+  companionFindFolds.reveal(node);
   node.classList.add('companion-find-current');
   if (reveal) node.scrollIntoView({ block: 'center' });
   $('companion-find').querySelector('[role=status]').textContent = `${companionMatchIndex + 1} / ${companionMatches.length} blocks`;
@@ -416,6 +418,7 @@ function openCompanionFind() {
   if(typeof syncFindControl==='function')syncFindControl();
 }
 function closeCompanionFind(focusCompanion = focusedPane === 'companion') {
+  companionFindFolds.reset();
   const find = $('companion-find');
   if (!find) return;
   find.hidden = true;

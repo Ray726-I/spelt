@@ -596,6 +596,8 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     onChange(content) { if (current !== documentAtOpen) return; current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
     onPresentation: editorPresentation, message: toast, loadKatex, katexReady: () => katexStylesLoaded && window.katex,
     prepareProjectionBlocks, renderProjectionMath, renderProjectionDiagrams,
+    revealFindNode: node => mainFindFolds.reveal(node),
+    refreshFindHint: () => syncFindSourceHint(),
     remoteImages: () => remoteImages, themeRevision: () => diagramThemeRevision,
     revealSource: (from, to) => revealSourceForEdit(from, to), editValue, editClipboard,
     openLink(href) { const anchor = document.createElement('a'); anchor.setAttribute('href', href); followPreviewLink(anchor); },

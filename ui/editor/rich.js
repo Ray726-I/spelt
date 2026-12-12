@@ -1842,7 +1842,31 @@ export function createRichEditor(parent, options) {
   // reading selection uses. Keyboard focus and the scroll position stay
   // untouched while the hit remains visibly marked.
   let searchHighlight = null;
+  // Rendered HTML and Mermaid do not share text offsets with Markdown.
+  // Resolve an unambiguous literal hit within its own block, never a nearby block.
+  function projectedHit(from, to) {
+    const owner = sourceMapping(model, from).owner;
+    if (!owner || to > owner.sourceTo || !['raw_block', 'code_block'].includes(owner.type)) return;
+    const block = view.nodeDOM(owner.pmFrom);
+    const projection = block?.matches?.('.mermaid-host') ? block : block?.querySelector?.('.extension-preview');
+    if (!projection) return;
+    const needle = model.source.slice(from, to);
+    const source = model.source.slice(owner.sourceFrom, owner.sourceTo);
+    if (!needle || source.indexOf(needle) !== source.lastIndexOf(needle)) return null;
+    const walker = document.createTreeWalker(projection, NodeFilter.SHOW_TEXT);
+    for (let text; (text = walker.nextNode());) {
+      const index = text.data.indexOf(needle);
+      if (index < 0 || text.parentElement.closest('style,script,title,button,[hidden],.katex-mathml')) continue;
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + needle.length);
+      return range;
+    }
+    return null;
+  }
   function searchDomRange(from, to) {
+    if (searchHighlight?.range) return searchHighlight.range;
+    if (searchHighlight?.range === null) return null;
     if (!Number.isInteger(from) || !Number.isInteger(to) || to <= from) return null;
     let start, end;
     try {
@@ -1910,6 +1934,15 @@ export function createRichEditor(parent, options) {
   }
   function setSearchHighlight(from, to) {
     searchHighlight = Number.isInteger(from) && Number.isInteger(to) && to > from ? { from, to } : null;
+    if (searchHighlight) {
+      const range = searchHighlight.range = projectedHit(from, to);
+      if (range) {
+        const element = range.startContainer.parentElement;
+        options.revealFindNode?.(element);
+        if (range.getClientRects().length) element.scrollIntoView({block:'nearest', inline:'nearest'});
+        else searchHighlight.range = null;
+      }
+    }
     if (!searchHighlight) applyFolioRanges([]);
     else if (!paintSearchHighlight()) applyFolioRanges([]);
   }
@@ -2619,6 +2652,10 @@ export function createRichEditor(parent, options) {
           }
           mountedSource = source; disclosureSource = source; syncDisclosures(); syncTaskControls();
           const valid = () => isCurrent() && isMounted();
+          if (searchHighlight && valid() && dom === view.nodeDOM(sourceMapping(model, searchHighlight.from).owner?.pmFrom ?? 0)) {
+            setSearchHighlight(searchHighlight.from, searchHighlight.to);
+            options.refreshFindHint?.();
+          }
           if (projection.querySelector('pre > code[class~="language-mermaid" i]')) diagramAbort = new AbortController();
           await Promise.all([
             options.renderProjectionMath?.(projection, valid),
@@ -5771,6 +5808,9 @@ export function createRichEditor(parent, options) {
     },
     coordsAtPosition,
     sourceRangeVisible(from, to) {
+      if (searchHighlight?.from === from && searchHighlight.to === to && searchHighlight.range !== undefined) {
+        return Boolean(searchHighlight.range?.getClientRects().length);
+      }
       if (from === to) return sourceMapping(model, from).exact;
       const start = sourceMapping(model, from, { bias: 'right' });
       const end = sourceMapping(model, to, { bias: 'left' });

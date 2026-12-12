@@ -15,6 +15,41 @@ function loadAsset(url, style = false) {
   assetLoads.set(url, promise);
   return promise;
 }
+// Only undo disclosure changes that Find still owns. A user's own toggle wins.
+function findDisclosures() {
+  const opened = new Set();
+  function release(event) {
+    const fold = event.currentTarget;
+    if (fold.open && event.type === 'toggle') return;
+    opened.delete(fold);
+    fold.removeEventListener('toggle', release);
+    fold.removeEventListener('click', manual, true);
+  }
+  function manual(event) {
+    if (event.target.closest('summary')?.parentElement === event.currentTarget) release(event);
+  }
+  return {
+    reveal(node) {
+      for (let fold = node.closest('details'); fold; fold = fold.parentElement?.closest('details')) {
+        if (fold.open || fold.querySelector(':scope > summary')?.contains(node)) continue;
+        opened.add(fold);
+        fold.open = true;
+        fold.addEventListener('toggle', release);
+        fold.addEventListener('click', manual, true);
+      }
+    },
+    reset() {
+      for (const fold of opened) {
+        fold.removeEventListener('toggle', release);
+        fold.removeEventListener('click', manual, true);
+        fold.open = false;
+      }
+      opened.clear();
+    }
+  };
+}
+const mainFindFolds = findDisclosures(), companionFindFolds = findDisclosures();
+
 let katexLoading = null, katexStylesLoaded = false;
 function loadKatex() {
   if (window.katex && katexStylesLoaded) return Promise.resolve(window.katex);

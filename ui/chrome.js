@@ -290,7 +290,7 @@ function syncDocumentMode() {
       button.disabled = !documentWritable() || documentMode === 'reading' || (!editor && !usableSource);
     }
     if (action === 'find') button.disabled = !current.active && !activeFolder;
-    if (action === 'line') button.disabled = !current.active;
+    if (['line', 'last-edit', 'check-links'].includes(action)) button.disabled = !current.active;
   });
   syncVisitButtons();
   updateSourcePosition();
@@ -908,6 +908,7 @@ function runAppAction(action) {
     reading: () => setDocumentMode(documentMode === 'reading' ? 'edit' : 'reading'), focus: toggleFocus, fullscreen: () => invoke('toggle_fullscreen'),
     'zoom-in': () => zoomWindow(.1), 'zoom-out': () => zoomWindow(-.1), 'zoom-reset': () => zoomWindow(0, true),
     back: () => navigateDocumentHistory(-1), forward: () => navigateDocumentHistory(1),
+    'last-edit': goToLastEdit, 'check-links': checkLinks,
     heading: () => openCommands('headings'), line: goToLine,
     top: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = 0; }, bottom: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),

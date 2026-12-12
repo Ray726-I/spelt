@@ -28,6 +28,8 @@ mod author_html;
 mod images;
 #[path = "markdown/limits.rs"]
 mod limits;
+#[path = "markdown/link_index.rs"]
+pub mod link_index;
 
 use limits::{preflight, LineIndex};
 pub use limits::{PreviewLimitError, PreviewLimitKind, RenderLimits, DEFAULT_RENDER_LIMITS};

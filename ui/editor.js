@@ -40,6 +40,7 @@ function changeContent(content) {
   publishFallbackContent(content);
 }
 function publishFallbackContent(content) {
+  noteEdit(sourceCaret($('document-source')).head);
   setDocumentBuffer(current, content);
   documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
   if (documentLimited) {
@@ -594,7 +595,7 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   editorDocument = current; editorPath = current.path;
   const editorOptions = {
     content: documentBuffer(current), transitionLocked, sourceOnly: documentMode === 'source', richParent: $('preview'), scroller: $('reader-scroll'),
-    onChange(content) { if (current !== documentAtOpen) return; current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
+    onChange(content, head) { if (current !== documentAtOpen) return; noteEdit(head); current.outlineRevision = ++outlineRevision; setDocumentBuffer(current, content); documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats(); scheduleEditorOutline(); if (!$('find-bar').hidden) scheduleFindRefresh(); },
     onPresentation: editorPresentation, message: toast, loadKatex, katexReady: () => katexStylesLoaded && window.katex,
     prepareProjectionBlocks, renderProjectionMath, renderProjectionDiagrams,
     revealFindNode: node => mainFindFolds.reveal(node),

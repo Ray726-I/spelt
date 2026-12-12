@@ -41,7 +41,7 @@ export function create(options) {
   let disposed = false, mediaEpoch = 0, imageCount = 0, imageBytes = 0, cachedImageBytes = 0;
   const consent = new Set(), imageCache = new Map();
   function selection() { return sourceOnly ? sourceSelection : (richEditor?.selection() || sourceSelection); }
-  function notify() { options.onChange(content); }
+  function notify() { options.onChange(content, sourceSelection.head); }
   function sourceText() { return content.toString(); }
   const isLocked = () => locked || transitionLocked;
   const isUserLocked = () => locked;

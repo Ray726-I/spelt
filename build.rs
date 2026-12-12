@@ -52,6 +52,7 @@ fn main() {
             "sync_native_menu",
             "open_link",
             "resolve_document_link",
+            "check_document_links",
             "open_document_attachment",
             "pick_open_target",
             "mermaid_render_request",

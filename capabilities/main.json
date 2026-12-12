@@ -53,6 +53,7 @@
       "allow-sync-native-menu",
       "allow-open-link",
       "allow-resolve-document-link",
+      "allow-check-document-links",
       "allow-open-document-attachment",
       "allow-pick-open-target",
       "allow-mermaid-render-request",

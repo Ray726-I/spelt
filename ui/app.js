@@ -1183,6 +1183,8 @@ function allCommands() {
     { label: 'Toggle outline', icon: 'outline', action: () => runAppAction('outline') },
     { label: 'Go back', icon: 'arrow-left', action: () => runAppAction('back') },
     { label: 'Go forward', icon: 'arrow-right', action: () => runAppAction('forward') },
+    { label: 'Check local links…', icon: 'check', detail: 'Find missing files, images and headings', action: checkLinks },
+    { label: 'Go to last edit', icon: 'edit', action: goToLastEdit },
     { label: 'Go to line…', shortcut: 'Ctrl+G', icon: 'code', action: goToLine },
     { label: 'Go to heading', icon: 'outline', action: () => runAppAction('heading') },
     { label: 'Go to top', icon: 'arrow-up', action: () => runAppAction('top') },

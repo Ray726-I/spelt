@@ -3,6 +3,7 @@
 mod document;
 mod export;
 mod file_operations;
+mod link_check;
 mod markdown;
 mod native_menu;
 mod native_move;
@@ -15,6 +16,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use document::Document;
 #[cfg(target_os = "linux")]
 use gtk::{gdk::EventType, prelude::*};
+use link_check::check_document_links;
 use native_menu::sync_native_menu;
 use renderer::{AcceptOutcome, CancelRequest, PickerKind, RenderRequest, RenderResult, Transport};
 use serde::Serialize;
@@ -2691,6 +2693,7 @@ fn has_uri_scheme(link: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
+const LINK_MISSING: &str = "Linked file not found.";
 fn resolve_link_path(base: &Path, link: &str) -> Result<PathBuf, String> {
     if has_uri_scheme(link) || Path::new(link).is_absolute() {
         return Err("Unsupported file link.".into());
@@ -2704,10 +2707,13 @@ fn resolve_link_path(base: &Path, link: &str) -> Result<PathBuf, String> {
         return Err("Unsupported file link.".into());
     }
     let base = base.canonicalize().map_err(|e| e.to_string())?;
-    let path = base
-        .join(decoded.as_ref())
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
+    let path = base.join(decoded.as_ref()).canonicalize().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            LINK_MISSING.to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
     if !path.starts_with(&base) {
         return Err("This link points outside the document folder.".into());
     }
@@ -4110,6 +4116,7 @@ fn main() {
             sync_native_menu,
             open_link,
             resolve_document_link,
+            check_document_links,
             open_document_attachment,
             pick_open_target,
             mermaid_render_request,

@@ -144,3 +144,19 @@ $('line-dialog').querySelector('form').onsubmit = event => {
   jumpToSource(offset);
   updateSourcePosition();
 };
+
+let lastEdit;
+function noteEdit(offset) {
+  if (Number.isInteger(offset)) lastEdit = { id: current.documentId, offset };
+}
+function goToLastEdit() {
+  return enqueue(async () => {
+    const place = lastEdit;
+    const doc = place && (place.id === current.documentId ? current : documents.get(place.id));
+    if (!doc) { toast('No recent edit in the open documents.'); return; }
+    if (focusedPane !== 'main') focusPane('main');
+    if (doc !== current && !await activateDocument(doc)) return;
+    rememberPlace();
+    jumpToSource(Math.min(documentBuffer(current).length, place.offset));
+  });
+}

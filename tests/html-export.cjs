@@ -19,7 +19,7 @@ const fixture = process.env.FOLIO_EXPORT_FIXTURE
   || path.join(root, 'target', 'debug', 'examples', process.platform === 'win32' ? 'export-fixture.exe' : 'export-fixture');
 if (!fs.existsSync(fixture)) throw new Error(`Build the export fixture first: cargo build --example export-fixture (${fixture})`);
 
-const source = `# Export\n\nInline $\\sqrt{x}$ and display $$y^2$$.\n\n\`\`\`math\nz^2\n\`\`\`\n\nInline $w^2$ too.\n\nInline $\\text{a url(x) b}$.\n\n![local](pixel.png)\n\n<img src="pixel.png" alt="raw">\n\n![remote](https://example.com/remote.png)\n\n\`\`\`mermaid\ngraph TD;\nA-->B;\n\`\`\`\n\n\`\`\`mermaid\nnot a diagram\n\`\`\`\n\n\`\`\`mermaid\ngraph TD;\nC-->D;\n\`\`\`\n\n> Outer quote\n>\n> > Nested quote\n`;
+const source = `# Export\n\nInline $\\sqrt{x}$ and display $$y^2$$.\n\n\`\`\`math\nz^2\n\`\`\`\n\nInline $w^2$ too.\n\nInline $\\text{a url(x) b}$.\n\n![local](pixel.png)\n\n<img src="pixel.png" alt="raw">\n\n![remote](https://example.com/remote.png)\n\n\`\`\`mermaid\ngraph TD;\nA-->B;\n\`\`\`\n\n\`\`\`mermaid\nnot a diagram\n\`\`\`\n\n\`\`\`mermaid\ngraph TD;\nC-->D;\n\`\`\`\n\n> Outer quote\n>\n> > Nested quote\n\n> [!note]- Offline disclosure\n> Hidden content.\n`;
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ5WQAAAABJRU5ErkJggg==',
@@ -207,7 +207,7 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
     assert.equal(rendered.scripts, 0, 'the export contains no scripts');
     assert.equal(rendered.katex, 4, 'math renders like the preview');
     assert.equal(rendered.literalUrl, true, 'the native artifact preserves literal url() prose inside math');
-    assert.equal(rendered.mathBlocks, 1, 'block math keeps its boxed preview style');
+    assert.equal(rendered.mathBlocks, 1, 'block math keeps its preview wrapper');
     assert.equal(rendered.mathFallback, 1, 'hostile math falls back to readable source');
     assert.equal(rendered.diagrams, 1, 'the successful diagram is present in the final artifact');
     assert.equal(rendered.diagramText, 'A to B', 'the successful diagram SVG renders offline');
@@ -223,15 +223,24 @@ const hostileMath = '<span class="katex"><script>alert(1)</script><img src="http
     assert.equal(rendered.marker, false, 'no render markers leak into the file');
     assert.equal(rendered.hostile, false, 'no hostile markup or URL survives');
     assert.deepEqual(offlineRequests, [], 'viewing the export makes no network requests');
+    const disclosure = offline.locator('details.markdown-alert');
+    assert.equal(await disclosure.evaluate(node => node.open), false, 'offline callout starts collapsed');
+    const summary = disclosure.locator('summary');
+    assert.equal(await summary.evaluate(node => getComputedStyle(node, '::before').content), '""',
+      'the standalone file includes the disclosure chevron');
+    await summary.focus();
+    await offline.keyboard.press('Enter');
+    assert.equal(await disclosure.locator('p').isVisible(), true, 'offline callouts open without scripts');
+
     const quotes = await offline.evaluate(() => {
       const outer = getComputedStyle(document.querySelector('.markdown > blockquote'));
       const nested = getComputedStyle(document.querySelector('blockquote blockquote'));
       const probe = document.createElement('span');
-      probe.style.backgroundColor = 'color-mix(in srgb,var(--accent) 10%,transparent)';
+      probe.style.backgroundColor = 'color-mix(in srgb,var(--fg) 5%,var(--bg))';
       document.body.append(probe);
-      return [outer.backgroundColor, getComputedStyle(probe).backgroundColor, outer.borderStartStartRadius, nested.backgroundColor];
+      return [outer.backgroundColor, getComputedStyle(document.querySelector('.markdown-alert')).backgroundColor, getComputedStyle(probe).backgroundColor, outer.borderStartStartRadius, nested.backgroundColor];
     });
-    assert.deepEqual(quotes, [quotes[1], quotes[1], '0px', 'rgba(0, 0, 0, 0)'], 'Quiet Tint follows the exported accent and nests without another wash');
+    assert.deepEqual(quotes, [quotes[2], quotes[2], quotes[2], '0px', 'rgba(0, 0, 0, 0)'], 'Quotes and alerts share a neutral background with no nested wash');
 
     // Real bundled-KaTeX corpus roundtrip. This catches presentation
     // attributes/styles that the native sanitizer must support without

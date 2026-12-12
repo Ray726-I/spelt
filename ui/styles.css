@@ -225,9 +225,14 @@
 #reader-scroll[data-startup-focus]:focus { outline:none; }
 .ProseMirror { outline:none; white-space:pre-wrap; overflow-wrap:break-word; min-height:50vh; }
 .ProseMirror>:first-child { margin-top:0; }
-.markdown .ProseMirror table { display:table; width:100%; max-width:none; table-layout:auto; margin:0; }
-.markdown .ProseMirror .tableWrapper { overflow-x:auto; margin:1.4em 0; }
-.markdown .ProseMirror td,.markdown .ProseMirror th { min-width:5em; overflow-wrap:anywhere; vertical-align:top; }
+.markdown .ProseMirror .tableWrapper>table { display:table; width:100%; max-width:none; table-layout:auto; margin:0; }
+.markdown .ProseMirror .tableWrapper { overflow-x:auto; margin:1.25em 0; }
+/* The editor stylesheet assumes every table has a scrolling wrapper.
+   Tables rendered inside HTML and callouts have to scroll themselves. */
+.markdown .extension-preview table { table-layout:auto; overflow-x:auto; }
+.markdown .ProseMirror td,.markdown .ProseMirror th { min-width:5em; max-width:36ch; overflow-wrap:break-word; }
+/* Only links can shrink below the width of a word. */
+.markdown .ProseMirror :is(td,th) a { overflow-wrap:anywhere; }
 .markdown .ProseMirror td>p,.markdown .ProseMirror th>p { margin:0; }
 .markdown .ProseMirror .selectedCell:after { background:var(--selection); opacity:.6; }
 /* Task checkboxes: the box and check are drawn on the list item, so the
@@ -1068,49 +1073,8 @@ kbd {
   text-decoration-thickness:2px
 }
 
-.markdown code {
-  font-family:var(--font-mono);
-  font-size:.83em;
-  color:inherit;
-  background:var(--hover);
-  border:0;
-  border-radius:5px;
-  padding:.12em .3em
-}
-
 .markdown ul li::marker,.markdown ol li::marker {
   color:var(--accent)
-}
-
-.markdown pre {
-  overflow-x:auto;
-  position:relative;
-  border:1px solid var(--line);
-  background:color-mix(in srgb,var(--surface) 60%,var(--bg));
-  border-radius:10px;
-  margin:1.5em 0;
-  padding:24px 22px 19px;
-  line-height:1.6;
-  tab-size:4
-}
-
-.markdown pre[data-language]:not([data-language=""])::before {
-  content:attr(data-language);
-  display:block;
-  font:10px "Cantarell",sans-serif;
-  letter-spacing:.06em;
-  text-transform:uppercase;
-  color:var(--accent);
-  margin-bottom:10px
-}
-
-.markdown pre code {
-  font-size:.8em;
-  background:none;
-  border:none;
-  border-radius:0;
-  padding:0;
-  white-space:pre
 }
 
 .markdown .keyword,.markdown .storage {
@@ -1148,117 +1112,12 @@ kbd {
   color:var(--green)
 }
 
-.markdown .markdown-alert {
-  padding:15px 18px;
-  color:var(--fg)
-}
-
-.markdown .markdown-alert-title {
-  display:flex;
-  align-items:center;
-  gap:.45em;
-  margin:0 0 .35em;
-  color:var(--accent);
-  font-weight:700
-}
-
-/* Alert title icons: small outline glyphs that inherit the per-type title
-   color via currentColor. Decorative only (aria-hidden in markup); the body
-   paragraphs that follow are untouched so they stay aligned. */
-.markdown .markdown-alert-icon {
-  width:1.05em;
-  height:1.05em;
-  flex:none;
-  fill:none;
-  stroke:currentColor;
-  stroke-width:1.8;
-  stroke-linecap:round;
-  stroke-linejoin:round
-}
-
-@media(forced-colors:active) {
-  .markdown .markdown-alert-icon {
-    forced-color-adjust:auto
-  }
-}
-
-.markdown .markdown-alert-warning {
-  border-color:var(--yellow)
-}
-
-.markdown .markdown-alert-caution {
-  border-color:var(--red)
-}
-
-.markdown table {
-  border-collapse:collapse;
-  display:block;
-  overflow-x:auto;
-  width:fit-content;
-  max-width:100%;
-  margin:1.4em 0;
-  font-size:.88em
-}
-
-.markdown th,.markdown td {
-  padding:10px 15px;
-  border:1px solid var(--line);
-  text-align:left
-}
-
-.markdown th {
-  background:var(--hover);
-  font-weight:700
-}
-
-.markdown thead th {
-  border-bottom:2px solid color-mix(in srgb,var(--accent) 45%,var(--line))
-}
-
-.markdown tr:nth-child(even) {
-  background:color-mix(in srgb,var(--fg) 3%,var(--bg))
-}
-
 .markdown img {
   display:block;
   max-width:100%;
   height:auto;
   border-radius:8px;
   margin:1.2em 0
-}
-
-.markdown hr {
-  border:0;
-  border-top:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));
-  margin:2em 0
-}
-
-.markdown details {
-  margin:1.15em 0;
-  padding:.6em .95em;
-  border:1px solid var(--line);
-  border-radius:10px;
-  background:color-mix(in srgb,var(--surface) 35%,transparent)
-}
-
-.markdown details>summary {
-  cursor:pointer;
-  font-weight:500;
-  color:var(--fg);
-  border-radius:4px
-}
-
-.markdown details>summary:focus-visible {
-  outline:2px solid var(--focus-ring);
-  outline-offset:2px
-}
-
-.markdown details[open]>summary {
-  margin-bottom:.75em
-}
-
-.markdown details>:last-child {
-  margin-bottom:0
 }
 
 .markdown [align="left"] {
@@ -2184,52 +2043,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   text-decoration:none
 }
 
-.markdown .markdown-alert {
-  border-left:3px solid var(--accent);
-  border-radius:10px;
-  background:var(--hover)
-}
-
-.markdown .markdown-alert-note {
-  border-color:var(--blue)
-}
-
-.markdown .markdown-alert-tip {
-  border-color:var(--green)
-}
-
-.markdown .markdown-alert-important {
-  border-color:var(--purple)
-}
-
-.markdown .markdown-alert-warning {
-  border-color:var(--yellow)
-}
-
-.markdown .markdown-alert-caution {
-  border-color:var(--red)
-}
-
-.markdown .markdown-alert-note>.markdown-alert-title {
-  color:var(--blue)
-}
-
-.markdown .markdown-alert-tip>.markdown-alert-title {
-  color:var(--green)
-}
-
-.markdown .markdown-alert-important>.markdown-alert-title {
-  color:var(--purple)
-}
-
-.markdown .markdown-alert-warning>.markdown-alert-title {
-  color:var(--yellow)
-}
-
-.markdown .markdown-alert-caution>.markdown-alert-title {
-  color:var(--red)
-}
-
 .markdown {
   color:var(--read-body,var(--fg));
   font-weight:400;
@@ -2281,34 +2094,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   color:var(--read-accent,var(--accent))
 }
 
-
-.markdown th {
-  color:var(--read-strong,var(--fg))
-}
-
-.markdown thead th {
-  background:color-mix(in srgb,var(--accent) 7%,var(--hover))
-}
-
-.markdown .markdown-alert-note>.markdown-alert-title {
-  color:var(--read-blue,var(--blue))
-}
-
-.markdown .markdown-alert-tip>.markdown-alert-title {
-  color:var(--read-green,var(--green))
-}
-
-.markdown .markdown-alert-important>.markdown-alert-title {
-  color:var(--read-purple,var(--purple))
-}
-
-.markdown .markdown-alert-warning>.markdown-alert-title {
-  color:var(--read-yellow,var(--yellow))
-}
-
-.markdown .markdown-alert-caution>.markdown-alert-title {
-  color:var(--read-red,var(--red))
-}
 
 :root[data-document-width="full"] .markdown {
   max-width:none;
@@ -2434,21 +2219,8 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   margin:.35em 0
 }
 
-.markdown pre {
-  padding:18px 20px
-}
-
-.markdown pre code {
-  font-size:.85em
-}
-
 .markdown img {
   border:1px solid var(--line)
-}
-
-.markdown hr {
-  width:min(100%,36ch);
-  margin:2.4em auto
 }
 
 /* Full width gives prose a generous measure while tables, code, diagrams, and
@@ -3578,7 +3350,7 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 }
 
 .markdown h1 {
-  font-size:2.05em;
+  font-size:1.88em;
   letter-spacing:-.024em
 }
 
@@ -3590,9 +3362,14 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   font-size:1.2em
 }
 
-.markdown h4,.markdown h5,.markdown h6 {
-  font-size:1.03em
+.markdown h4 { font-size:1.05em }
+.markdown h5,.markdown h6 {
+  margin:1.4em 0 .5em;
+  line-height:1.35;
+  font-size:1em;
+  scroll-margin-top:28px
 }
+.markdown h6 { font-size:.93em; color:var(--muted) }
 
 .markdown p,.markdown li,.markdown dd {
   font-family:var(--font-reading)
@@ -3602,14 +3379,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 .live-code textarea,.mermaid-source,
 .file-dialog-path input {
   font-family:var(--font-mono)
-}
-
-.markdown :not(pre)>code {
-  font-size:.84em
-}
-
-.markdown pre code {
-  font-size:.86em
 }
 
 .live-editor {
@@ -4648,7 +4417,8 @@ html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-rea
 html[data-heading-style="plain"] .markdown h2 { border-left:0; padding-left:0; }
 html[data-heading-style="plain"] .markdown h2::before { display:none; }
 html[data-plain-tables] .markdown table { background:transparent; box-shadow:none; }
-html[data-plain-tables] .markdown td,html[data-plain-tables] .markdown th { border-color:transparent; background:transparent; }
+html[data-plain-tables] .markdown :is(tr,td,th) { border-color:transparent; background:transparent; }
+html[data-plain-tables] .markdown table tr > :is(td,th):not(:first-child) { border-left-color:transparent; }
 html[data-plain-code] .markdown pre { background:transparent; border-color:transparent; box-shadow:none; }
 html[data-plain-code] .markdown pre code span { color:inherit!important; }
 html[data-plain-tasks] .markdown input[type="checkbox"] { appearance:none; border:1px solid var(--muted); background:transparent; border-radius:2px; }
@@ -4927,7 +4697,7 @@ main { display:flex; flex-direction:column; }
 #document-mode-menu [data-document-mode]::before { content:'✓'; width:16px; visibility:hidden; }
 #document-mode-menu [data-document-mode][aria-checked="true"]::before { visibility:visible; }
 .markdown ul li::marker,.markdown ol li::marker { color:var(--muted); }
-.markdown th,.markdown td { border-left:0; border-right:0; }
+
 #outline,#file-browser,#folder-search,.navigation-rail,.top-rail,.document-tabs,.companion-head { user-select:none; -webkit-user-select:none; }
 .pane-resizing { cursor:col-resize!important; user-select:none!important; -webkit-user-select:none!important; }
 .markdown .folio-many-blocks p, .pane-resizing .markdown p { text-wrap: wrap; }

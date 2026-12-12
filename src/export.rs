@@ -281,6 +281,7 @@ fn build_document(body: &str, has_math: bool, theme: &ExportTheme) -> Result<Str
     css.push('}');
     css.push_str(BASE_CSS);
     css.push_str(include_str!("../ui/markdown-quotes.css"));
+    css.push_str(include_str!("../ui/markdown-blocks.css"));
     css.push_str(&FONT_CSS);
     if has_math {
         css.push_str(&KATEX_CSS);
@@ -917,11 +918,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown ul,.markdown ol{padding-left:1.5em}
 .markdown li>input{accent-color:var(--accent);margin-right:.5em;width:14px;height:14px}
 .markdown a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-.markdown code{font-family:var(--font-mono);font-size:.83em;color:inherit;background:var(--hover);border:0;border-radius:5px;padding:.12em .3em}
 .markdown ul li::marker,.markdown ol li::marker{color:var(--accent)}
-.markdown pre{overflow-x:auto;position:relative;border:1px solid var(--line);background:color-mix(in srgb,var(--surface) 60%,var(--bg));border-radius:10px;margin:1.5em 0;padding:24px 22px 19px;line-height:1.6;tab-size:4}
-.markdown pre[data-language]:not([data-language=""])::before{content:attr(data-language);display:block;font-family:var(--font-ui);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);margin-bottom:10px}
-.markdown pre code{font-size:.8em;background:none;border:none;border-radius:0;padding:0;white-space:pre}
 .markdown .keyword,.markdown .storage{color:var(--purple)}
 .markdown .string{color:var(--green)}
 .markdown .comment{color:var(--muted);font-style:italic}
@@ -930,32 +927,14 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown .source.json .dictionary.key .string{color:var(--blue)}
 .markdown .source.diff .markup.deleted{color:var(--red)}
 .markdown .source.diff .markup.inserted{color:var(--green)}
-.markdown .markdown-alert{padding:15px 18px;color:var(--fg);border-left:3px solid var(--accent);border-radius:10px;background:var(--hover)}
-.markdown .markdown-alert-title{display:flex;align-items:center;gap:.45em;margin:0 0 .35em;color:var(--accent);font-weight:700}
-.markdown .markdown-alert-icon{width:1.05em;height:1.05em;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.markdown .markdown-alert-note{border-color:var(--blue)}
-.markdown .markdown-alert-tip{border-color:var(--green)}
-.markdown .markdown-alert-important{border-color:var(--purple)}
-.markdown .markdown-alert-warning{border-color:var(--yellow)}
-.markdown .markdown-alert-caution{border-color:var(--red)}
-.markdown table{border-collapse:collapse;display:block;overflow-x:auto;width:fit-content;max-width:100%;margin:1.4em 0;font-size:.88em}
-.markdown th,.markdown td{padding:10px 15px;border:1px solid var(--line);text-align:left}
-.markdown th{background:var(--hover);font-weight:700}
-.markdown thead th{border-bottom:2px solid color-mix(in srgb,var(--accent) 45%,var(--line))}
-.markdown tr:nth-child(even){background:color-mix(in srgb,var(--fg) 3%,var(--bg))}
 .markdown img{display:block;max-width:100%;height:auto;border-radius:8px;margin:1.2em 0}
-.markdown hr{border:0;border-top:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));margin:2em 0}
-.markdown details{margin:1.15em 0;padding:.6em .95em;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 35%,transparent)}
-.markdown details>summary{cursor:pointer;font-weight:500;color:var(--fg);border-radius:4px}
-.markdown details>summary:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
-.markdown details[open]>summary{margin-bottom:.75em}
-.markdown details>:last-child{margin-bottom:0}
 .markdown [align="left"]{text-align:left}
 .markdown [align="center"]{text-align:center}
 .markdown [align="right"]{text-align:right}
 .markdown [align="justify"]{text-align:justify}
 .markdown [align="center"]>img,.markdown [align="center"]>p>img,.markdown [align="center"]>a>img,.markdown [align="center"]>p>a>img{margin-left:auto;margin-right:auto}
 .markdown kbd{font-family:var(--font-mono);font-size:.8em;border:1px solid var(--line);padding:2px 5px;border-radius:4px;color:var(--muted);white-space:nowrap}
+.markdown abbr[title]{text-decoration:underline dotted;text-underline-offset:2px;cursor:help}
 .markdown mark{color:var(--fg);background:var(--selection);border-radius:3px}
 .markdown dl{margin:0 0 1.15em}
 .markdown dt{font-weight:700;margin-top:.5em}
@@ -968,7 +947,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown .footnote-backref{color:var(--muted);text-decoration:none}
 .markdown .katex{font-size:1.02em}
 .markdown .katex-display{max-width:100%;overflow-x:auto;overflow-y:hidden;padding:.15em 0}
-.markdown .math-block{margin:1.3em 0;padding:10px 18px;border:1px solid var(--line);background:color-mix(in srgb,var(--surface) 55%,var(--bg));border-radius:10px;overflow-x:auto}
+.markdown .math-block{margin:1.3em 0;padding:10px 18px;overflow-x:auto}
 .markdown .math-block .katex-display{margin:0}
 .markdown .math-source{font-family:var(--font-mono);font-size:.85em;color:var(--red)}
 .markdown .mermaid-host{margin:1.4em 0;padding:10px 0 14px;border:0;background:transparent;overflow-x:auto}
@@ -977,7 +956,6 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--text-size)/1.7 var
 .markdown pre.mermaid-source{margin:0;padding:12px 14px;font-size:12.5px;background:var(--bg)}
 .markdown .preview-limit{border:1px solid var(--line);border-radius:10px;padding:16px 18px;background:var(--hover)}
 @media (max-width:640px){.markdown{padding-left:18px;padding-right:18px}.markdown table{display:block}}
-@media (forced-colors:active){.markdown .markdown-alert-icon{forced-color-adjust:auto}}
 "#;
 
 fn tokenize_math_fragment(html: &str, callback: impl FnMut(Token)) {

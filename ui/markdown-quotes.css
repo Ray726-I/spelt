@@ -1,8 +1,8 @@
 .markdown blockquote {
   margin:1.35em 0;
-  border-inline-start:3px solid color-mix(in srgb,var(--accent) 78%,transparent);
+  border-inline-start:2px solid color-mix(in srgb,var(--fg) 35%,var(--bg));
   padding:.55em clamp(.7em,2vw,1em);
-  background:color-mix(in srgb,var(--accent) 10%,transparent)
+  background:color-mix(in srgb,var(--fg) 5%,var(--bg))
 }
 
 .markdown blockquote blockquote {

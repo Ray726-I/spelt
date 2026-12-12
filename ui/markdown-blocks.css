@@ -1,0 +1,182 @@
+/* Shared by the editor, companion preview and standalone HTML export. */
+.markdown details {
+  margin:1em 0;
+  padding-inline-start:1.25em
+}
+
+.markdown details>summary {
+  position:relative;
+  display:block;
+  list-style:none;
+  margin-inline-start:-1.25em;
+  padding-block:.15em;
+  padding-inline:1.25em 0;
+  line-height:1.45;
+  cursor:pointer;
+  color:var(--read-strong,var(--fg));
+  font-weight:560;
+  border-radius:3px
+}
+
+.markdown details>summary::-webkit-details-marker { display:none }
+
+/* Keep wrapped titles aligned with their text and the body below. */
+.markdown details>summary::before {
+  content:"";
+  position:absolute;
+  inset-inline-start:.22em;
+  top:.65em;
+  width:.44em;
+  height:.44em;
+  border:solid var(--muted);
+  border-width:0 2px 2px 0;
+  transform:rotate(-45deg)
+}
+
+.markdown details>summary:dir(rtl)::before { transform:rotate(135deg) }
+.markdown details[open]>summary::before { transform:rotate(45deg); top:.55em }
+.markdown details>summary:hover::before { border-color:currentColor }
+.markdown details>summary:focus-visible {
+  outline:2px solid var(--focus-ring,var(--accent));
+  outline-offset:2px
+}
+.markdown details[open]>summary { margin-bottom:.5em }
+.markdown details>:last-child { margin-bottom:0 }
+
+/* A note in the margin, with one level of indentation per nested callout. */
+.markdown .markdown-alert {
+  --alert-ink:var(--read-accent,var(--accent));
+  margin:1.15em 0;
+  padding:.6em .9em;
+  background:color-mix(in srgb,var(--fg) 5%,var(--bg));
+  border-inline-start:2px solid var(--alert-ink)
+}
+/* Only the outermost quote or callout owns a background. */
+.markdown :is(blockquote,.markdown-alert) :is(blockquote,.markdown-alert) {
+  background:transparent;
+  padding-block:.08em;
+  padding-inline-end:0
+}
+.markdown .markdown-alert-note { --alert-ink:var(--read-blue,var(--blue)) }
+.markdown .markdown-alert-tip { --alert-ink:var(--read-green,var(--green)) }
+.markdown .markdown-alert-important { --alert-ink:var(--read-purple,var(--purple)) }
+.markdown .markdown-alert-warning { --alert-ink:var(--read-yellow,var(--yellow)) }
+.markdown .markdown-alert-caution { --alert-ink:var(--read-red,var(--red)) }
+
+.markdown .markdown-alert>.markdown-alert-title {
+  margin:0 0 .25em;
+  color:var(--read-strong,var(--fg));
+  line-height:1.45;
+  font-weight:620
+}
+.markdown .markdown-alert>p.markdown-alert-title {
+  display:flex;
+  align-items:baseline;
+  gap:.4em
+}
+.markdown .markdown-alert-icon {
+  width:1em;
+  height:1em;
+  align-self:flex-start;
+  margin-top:.225em;
+  flex:none;
+  color:var(--alert-ink);
+  fill:none;
+  stroke:currentColor;
+  stroke-width:1.8;
+  stroke-linecap:round;
+  stroke-linejoin:round
+}
+.markdown .markdown-alert>summary::before { border-color:var(--alert-ink) }
+.markdown .markdown-alert>:where(p:not(.markdown-alert-title),ul,ol,pre,.markdown-alert) { margin-block:.6em }
+.markdown .markdown-alert>.markdown-alert-title+* { margin-top:0 }
+.markdown .markdown-alert>:last-child,
+.markdown details.markdown-alert:not([open])>summary { margin-bottom:0 }
+
+.markdown table {
+  border-collapse:collapse;
+  display:block;
+  overflow-x:auto;
+  width:fit-content;
+  max-width:100%;
+  margin:1.25em 0;
+  font-size:.9em;
+  font-variant-numeric:tabular-nums
+}
+.markdown th,.markdown td {
+  padding:.48em .72em;
+  border-block:1px solid var(--line);
+  text-align:left;
+  vertical-align:top
+}
+.markdown th {
+  font-weight:620;
+  color:var(--read-strong,var(--fg));
+  background:color-mix(in srgb,var(--fg) 5%,transparent);
+  border-bottom-color:color-mix(in srgb,var(--fg) 24%,var(--bg))
+}
+.markdown tr:nth-child(even) {
+  background:color-mix(in srgb,var(--fg) 2%,transparent)
+}
+
+.markdown code {
+  font-family:var(--font-mono);
+  font-size:.84em;
+  color:inherit;
+  background:color-mix(in srgb,var(--fg) 5%,transparent);
+  border:0;
+  border-radius:3px;
+  padding:.04em .19em
+}
+
+.markdown :is(h1,h2,h3,h4,h5,h6) code {
+  background:transparent;
+  padding:0;
+  font-weight:inherit
+}
+
+.markdown pre {
+  overflow-x:auto;
+  position:relative;
+  border:1px solid transparent;
+  background:color-mix(in srgb,var(--fg) 5%,var(--bg));
+  border-radius:5px;
+  margin:1.2em 0;
+  padding:.8em 1em;
+  line-height:1.6;
+  tab-size:4
+}
+
+.markdown pre[data-language]:not([data-language=""])::before {
+  content:attr(data-language);
+  display:block;
+  font:500 12px var(--font-mono);
+  color:var(--muted);
+  margin-bottom:10px
+}
+
+.markdown pre code {
+  font-size:.86em;
+  background:none;
+  border:none;
+  border-radius:0;
+  padding:0;
+  white-space:pre
+}
+
+/* Markdown syntax tokens share the document class name. Keep their text
+   aligned with the editable monospace layer beneath the highlighting. */
+.markdown pre code span.markdown {
+  font:inherit;
+  letter-spacing:inherit;
+  padding:0;
+  margin:0
+}
+:where(.markdown pre code) span.markdown { color:inherit }
+.markdown pre code .punctuation.code-fence { color:var(--muted) }
+
+.markdown hr {
+  border:0;
+  border-top:1px solid var(--line);
+  margin:2em 0
+}

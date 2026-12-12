@@ -486,14 +486,9 @@
 
 /* ── Document markdown & source presentation (theme-adaptive) ─────────────── */
 
-:root[data-retro-terminal]:not([data-heading-style="plain"]) .markdown h1 {
-  border-bottom:4px double color-mix(in srgb,var(--accent) 55%,var(--line));
-  padding-bottom:.24em;
-}
-
-:root[data-retro-terminal]:not([data-heading-style="plain"]) .markdown h2 {
-  border-bottom:1px dashed color-mix(in srgb,var(--fg) 30%,var(--line));
-  padding-bottom:.22em;
+:root[data-retro-terminal] .markdown h1 {
+  font-size:1.8em;
+  line-height:1.24;
 }
 
 :root[data-retro-terminal] .markdown a:hover {
@@ -502,11 +497,6 @@
   text-decoration:none;
   padding-inline:2px;
   margin-inline:-2px;
-}
-
-:root[data-retro-terminal]:not([data-plain-code]) .markdown :not(pre) > code {
-  border:1px solid var(--line);
-  padding:.08em .32em;
 }
 
 :root[data-retro-terminal]:not([data-plain-code]) .markdown pre {
@@ -536,8 +526,7 @@
 }
 
 :root[data-retro-terminal] .markdown blockquote {
-  border:1px solid var(--line);
-  border-inline-start:3px solid var(--accent);
+  border-inline-start:2px solid var(--accent);
 }
 
 :root[data-retro-terminal] .markdown blockquote blockquote {
@@ -549,8 +538,7 @@
 }
 
 :root[data-retro-terminal] .markdown .markdown-alert {
-  border:1px solid var(--line);
-  border-left:3px solid var(--accent);
+  border-left:2px solid var(--accent);
 }
 
 :root[data-retro-terminal] .markdown .markdown-alert-note { border-left-color:var(--blue); }
@@ -578,10 +566,6 @@
 
 :root[data-retro-terminal]:not([data-plain-tasks]) .markdown .task-item::before {
   border-radius:0;
-}
-
-:root[data-retro-terminal] .markdown hr {
-  border-top:1px dashed color-mix(in srgb,var(--fg) 30%,var(--line));
 }
 
 :root[data-retro-terminal] .markdown mark:not([data-find]) {
@@ -1395,15 +1379,8 @@
 }
 
 /* Document markdown & source presentation (CRT phosphor green) */
-:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]):not([data-heading-style="plain"]) .markdown h1 {
-  border-bottom:4px double #388e54;
-  padding-bottom:.24em;
-}
-
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]):not([data-heading-style="plain"]) .markdown h2 {
   color:#9efdb2;
-  border-bottom:1px dashed #2b6f41;
-  padding-bottom:.22em;
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .markdown h3,
@@ -1424,11 +1401,9 @@
   margin-inline:-2px;
 }
 
-:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]):not([data-plain-code]) .markdown :not(pre) > code {
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]):not([data-plain-code]) .markdown :not(pre,h1,h2,h3,h4,h5,h6) > code {
   background:#0b1c11;
-  border:1px solid #1f4d2d;
   color:#9efdb2;
-  padding:.08em .32em;
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]):not([data-plain-code]) .markdown pre {
@@ -1455,8 +1430,7 @@
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .markdown blockquote {
-  border:1px solid #1c4429;
-  border-inline-start:3px solid var(--accent);
+  border-inline-start:2px solid var(--accent);
   background:rgba(62,243,119,.055);
 }
 
@@ -1469,8 +1443,7 @@
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .markdown .markdown-alert {
-  border:1px solid #235734;
-  border-left:3px solid var(--accent);
+  border-left:2px solid var(--accent);
   background:#09170d;
 }
 
@@ -1537,7 +1510,7 @@
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .markdown hr {
-  border-top:1px dashed #2d7a45;
+  border-top:1px solid #235734;
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .markdown details {

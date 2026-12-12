@@ -1,15 +1,108 @@
-.mermaid-host,.image-widget,.math-block,.tableWrapper { position:relative; }
-.tableWrapper:has(>.diagram-expand) { display:flex; flex-direction:column; }
-.diagram-expand { position:absolute; z-index:3; top:8px; left:8px; display:grid; place-items:center; box-sizing:border-box; width:30px; height:30px; margin:0; padding:5px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); cursor:pointer; opacity:0; }
-/* Keep the button at the scrollport edge while the columns move beneath it. */
-.tableWrapper > .diagram-expand { --table-expand-size:30px; position:sticky; order:-1; align-self:flex-end; top:auto; left:calc(100% - var(--table-expand-size) - 2px); width:var(--table-expand-size); margin:2px; }
-/* Mirrored diagonal arrows: outward toward the top-left and bottom-right. */
-.diagram-expand::before { content:""; display:block; width:18px; height:18px; background:currentColor; -webkit-mask:var(--expand-glyph) center/contain no-repeat; mask:var(--expand-glyph) center/contain no-repeat; }
-.diagram-expand { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4H4v6m0-6 6.5 6.5M14 20h6v-6m0 6-6.5-6.5'/%3E%3C/svg%3E"); }
-.mermaid-host:hover>.diagram-expand,.mermaid-host:focus-within>.diagram-expand,.image-widget:hover>.diagram-expand,.image-widget:focus-within>.diagram-expand,.math-block:hover>.diagram-expand,.math-block:focus-within>.diagram-expand,.tableWrapper:hover>.diagram-expand,.tableWrapper:focus-within>.diagram-expand,.tableWrapper>.diagram-expand:focus-visible { opacity:1; }
-.diagram-expand:hover { color:var(--fg); background:var(--hover); border-color:var(--line); }
-.diagram-expand:focus-visible,.diagram-viewer button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; background:var(--hover); color:var(--fg); }
-.diagram-expand:focus-visible { border-color:var(--line); }
+.mermaid-host,.image-widget,.image-viewer-host,.math-block,.tableWrapper,.projected-table { position:relative; }
+.image-viewer-host { display:inline-block; max-width:100%; vertical-align:middle; }
+.image-viewer-host[data-block="true"] { display:block; width:fit-content; margin:1.2em 0; }
+.markdown [align="center"] .image-viewer-host[data-block="true"] { margin-left:auto; margin-right:auto; }
+.image-viewer-host img { margin:0; }
+.markdown [data-zoomable],.markdown [data-zoomable] * { cursor:zoom-in }
+.markdown [data-zoomable]:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px }
+
+/* A single, quiet group in the upper margin. Its hit area stays clear of
+   both the artwork and the editor's row and column handles. */
+.block-tools {
+  --tool-size:28px;
+  position:absolute; z-index:3; top:0; right:0;
+  display:flex; flex:none; align-items:center; width:max-content;
+  color:var(--muted); user-select:none; -webkit-user-select:none;
+  direction:ltr; line-height:1
+}
+.block-tools > button {
+  display:grid; place-items:center; box-sizing:border-box;
+  width:var(--tool-size); height:var(--tool-size);
+  margin:0; padding:0; border:1px solid var(--line); border-radius:5px;
+  color:inherit; background:var(--bg); cursor:pointer; opacity:0
+}
+.block-tools > button:first-child:not(:last-child) { border-radius:5px 0 0 5px }
+.block-tools > button + button { border-radius:0; border-left:0 }
+.block-tools > button + button:last-child { border-radius:0 5px 5px 0 }
+:is(:hover,:focus-within) > .block-tools > button { opacity:1 }
+.block-tools > button:is(:hover,:focus-visible) { background:var(--hover); color:var(--fg) }
+.block-tools > button:focus-visible,.diagram-viewer button:focus-visible {
+  outline:2px solid var(--focus-ring); outline-offset:-2px; background:var(--hover); color:var(--fg)
+}
+.block-tools > button[aria-pressed="true"] { color:var(--accent) }
+.projected-table { overflow-x:auto; width:fit-content; max-width:100%; margin-bottom:1.25em }
+.markdown .projected-table > table { margin:0 }
+@media screen {
+  .markdown { --tool-strip:32px }
+  /* Sticky within the horizontal scrollport. The buttons move together. */
+  :is(.tableWrapper,.projected-table):has(> .block-tools) { display:flex; flex-direction:column }
+  :is(.tableWrapper,.projected-table) > .block-tools {
+    position:sticky; order:-1; align-self:flex-end; top:auto; right:auto;
+    left:calc(100% - 2 * var(--tool-size)); margin-bottom:4px
+  }
+  :is(#preview,#companion-preview) :is(.tableWrapper,.projected-table,.math-block,.mermaid-host):has(> .block-tools) {
+    margin-top:0
+  }
+  /* Share the preceding paragraph's space instead of adding a blank line. */
+  .markdown :is(p,ul,ol,h1,h2,h3,h4,h5,h6):has(+ :is(.tableWrapper,.projected-table,.math-block,.mermaid-host) > .block-tools) {
+    margin-bottom:.25em
+  }
+  :is(#preview,#companion-preview) :is(.mermaid-host,.math-block):has(> .block-tools) {
+    padding-top:var(--tool-strip)
+  }
+  .markdown .math-block:has(> .block-tools) { background:transparent }
+  .markdown .code-container > .code-fence-info {
+    left:8px; right:auto; top:5px; text-align:left; max-width:calc(100% - 112px)
+  }
+  .code-container:has(> .code-table-toggle:not([hidden])) > .code-fence-info { width:6ch }
+  .code-container > .code-table-toggle { top:5px; left:8ch; right:auto }
+  .code-container[data-table-view] > .code-table-preview { padding-top:var(--tool-strip); margin-top:0 }
+  .projected-code { position:relative; margin:1.2em 0 }
+  .markdown .projected-code > pre { margin:0 }
+  /* Continuations sit inside the original line, without adding any text. */
+  .projected-code[data-wrap-lines="true"] > pre,
+  .code-viewer > pre[data-wrap-lines="true"] { text-indent:4ch hanging each-line }
+  .markdown .projected-code > pre,
+  .markdown .code-container > :is(.code-highlight,.code-surface) { padding-top:calc(var(--tool-strip) + 4px) }
+  :is(.code-container,.projected-code) > .block-tools { top:3px; right:4px }
+  .markdown :is(.code-container,.projected-code)[data-wrap-lines="true"] > pre,
+  .markdown :is(.code-container,.projected-code)[data-wrap-lines="true"] > pre > code {
+    white-space:pre-wrap; overflow-wrap:anywhere
+  }
+  .markdown :is(.code-container,.projected-code)[data-wrap-lines="false"] > pre,
+  .markdown :is(.code-container,.projected-code)[data-wrap-lines="false"] > pre > code {
+    white-space:pre; overflow-wrap:normal
+  }
+  .markdown .code-container[data-wrap-lines="false"] > .code-surface { overflow-x:auto }
+  .image-widget:has(> .block-tools),.image-viewer-host:has(> .block-tools) { padding-top:var(--tool-strip) }
+  .image-widget > .block-tools { right:4px; top:3px }
+  .image-viewer-host:has(> .block-tools) { min-width:var(--tool-strip) }
+  .markdown :is(.image-widget,.image-viewer-host):has(> .block-tools) img { margin-block-start:0 }
+  :is(#preview,#companion-preview) .viewer-wide {
+    margin-left:var(--wide-left,0px); margin-right:var(--wide-right,0px);
+    width:auto; max-width:none
+  }
+  .markdown .math-block.viewer-wide .katex-display { font-size:1.5em }
+  .markdown .mermaid-host.viewer-wide svg { width:100%!important; max-width:100%!important; height:auto!important }
+  .viewer-wide > .code-table-preview { overflow-x:auto }
+  .markdown .viewer-wide.projected-table > table,
+  .markdown .viewer-wide > .code-table-preview > table { display:table; width:100%; max-width:none }
+}
+.block-tools > button::before {
+  content:""; width:16px; height:16px; background:currentColor;
+  -webkit-mask:var(--expand-glyph) center/contain no-repeat;
+  mask:var(--expand-glyph) center/contain no-repeat
+}
+.block-wrap { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 18h4'/%3E%3C/svg%3E") }
+.diagram-expand { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5'/%3E%3C/svg%3E"); }
+.block-width { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h18M8 7l-5 5 5 5M16 7l5 5-5 5'/%3E%3C/svg%3E") }
+.block-width[aria-pressed="true"] { --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12h7m-5-5 5 5-5 5M22 12h-7m5-5-5 5 5 5'/%3E%3C/svg%3E") }
+.block-tools[data-kind="math"] .block-width {
+  --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='m15 15 6 6M7 10h6M10 7v6'/%3E%3C/svg%3E")
+}
+.block-tools[data-kind="math"] .block-width[aria-pressed="true"] {
+  --expand-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='m15 15 6 6M7 10h6'/%3E%3C/svg%3E")
+}
 .diagram-viewer-viewport:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
 .diagram-viewer { box-sizing:border-box; width:calc(100vw - 48px); max-width:1440px; height:calc(100vh - 64px); max-height:1100px; margin:auto; padding:0; border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--fg); overflow:hidden; box-shadow:0 16px 64px #0005; }
 .diagram-viewer[open] { display:flex; flex-direction:column; }
@@ -22,15 +115,27 @@
 .diagram-viewer-viewport { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; outline-offset:-3px; }
 .diagram-viewer-canvas { display:flex; align-items:center; justify-content:center; box-sizing:border-box; min-width:100%; min-height:100%; padding:24px; }
 .diagram-viewer-canvas>svg,.diagram-viewer-canvas>img { display:block; flex:none; margin:0; }
+.diagram-viewer-canvas.code-viewer { display:block; min-width:100%; width:max-content }
+.diagram-viewer-canvas.code-viewer:has(> pre[data-wrap-lines="true"]) { width:100% }
+.code-viewer > pre { margin:0; line-height:1.6; tab-size:4; white-space:pre }
+.code-viewer > pre[data-wrap-lines="true"] { white-space:pre-wrap; overflow-wrap:anywhere }
+.code-viewer code { font:inherit; font-family:var(--font-mono) }
+.diagram-viewer-controls button[aria-pressed="true"] { color:var(--accent); border-color:currentColor }
 .diagram-viewer-content { display:block; flex:none; position:relative; max-width:none; margin:0; padding:0; }
 .diagram-viewer .markdown.diagram-viewer-content { max-width:none; }
 .diagram-viewer-scaled { transform-origin:top left; }
 .diagram-viewer .markdown .katex-display { overflow:visible; max-width:none; }
 .diagram-viewer .diagram-viewer-scaled table { display:table; overflow:visible; max-width:none; margin:0; width:100%; table-layout:auto; }
-@media (hover:none) { .mermaid-host>.diagram-expand,.image-widget>.diagram-expand,.math-block>.diagram-expand,.tableWrapper>.diagram-expand { opacity:1; } }
+@media (hover:none) { .block-tools > button { opacity:1 } }
 @media (pointer:coarse) {
-  .diagram-expand,.diagram-viewer-controls .button { min-width:44px; min-height:44px; }
-  .tableWrapper > .diagram-expand { --table-expand-size:44px; }
+  .markdown { --tool-strip:48px }
+  .markdown .code-container > .code-fence-info { max-width:calc(100% - 148px) }
+  .block-tools { --tool-size:44px }
+  .diagram-viewer-controls .button { min-width:44px; min-height:44px }
 }
 @media (max-width:600px) { .diagram-viewer { width:calc(100vw - 16px); height:calc(100vh - 24px); } .diagram-viewer-toolbar { padding:10px; } }
-@media print { .diagram-expand,.diagram-viewer { display:none !important; } }
+@media print { .projected-table { overflow:visible } .block-tools,.diagram-viewer { display:none !important; } }
+
+.diagram-viewer > .folio-table-handle { position:fixed; background:var(--bg); z-index:2 }
+.diagram-viewer > .folio-table-handle:hover { color:var(--accent); background:var(--hover) }
+.diagram-viewer > .folio-table-handle[hidden] { display:none }

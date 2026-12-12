@@ -3,7 +3,7 @@ const { buildEditorBundle, openIsolatedEditor } = require('./editor-temp-bundle.
 
 // Code blocks soft-wrap by default; a Wrap lines entry in the code-block
 // context menu toggles horizontal scrolling without changing text or source.
-// No visible button is parked on the block.
+// The local toolbar starts in sync with this preference.
 const LONG = 'a'.repeat(150) + 'END_MARKER';
 const source = [
   '# Code wrap',
@@ -48,7 +48,7 @@ async function openCodeMenu(page) {
 
 async function wrapMenuItem(page) {
   const menu = await openCodeMenu(page);
-  const item = menu.getByRole('menuitemcheckbox', { name: /wrap lines/i });
+  const item = menu.getByRole('menuitemcheckbox', { name: 'Wrap lines by default', exact: true });
   assert.equal(await item.count(), 1, 'code context menu exposes Wrap lines');
   return { menu, item };
 }
@@ -72,10 +72,9 @@ async function wrapMenuItem(page) {
     assert.ok(initial.text.includes('\ttabbed = 2;'), 'tabs are preserved');
     assert.equal(await text(), source, 'wrapping must not change the Markdown source');
 
-    // No visible button is parked on the block.
-    assert.equal(await page.locator('.code-wrap-toggle').count(), 0, 'no visible Wrap toggle button in block');
-    assert.equal(await page.locator('.code-container button').count(), 0, 'code block exposes no visible buttons');
-    assert.equal(await page.evaluate(() => document.activeElement?.classList?.contains('code-wrap-toggle')), false, 'no toggle to steal focus on load');
+    // Local controls reflect the preference without taking focus.
+    assert.equal(await page.locator('.code-container .block-wrap').first().getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.classList?.contains('block-wrap')), false);
 
     // Context menu entry exists, reflects state, stays enabled.
     {
@@ -195,7 +194,7 @@ async function wrapMenuItem(page) {
     await page.waitForFunction(() => document.querySelector('.code-container'));
     const readState = await surfaceState(page);
     assert.equal(readState.canScroll, false, 'reading mode wraps by default too');
-    assert.equal(await page.locator('.code-wrap-toggle').count(), 0, 'reading mode has no visible toggle either');
+    assert.equal(await page.locator('.code-container .block-wrap').first().getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.code-fence-info').first().isDisabled(), true, 'fence info stays locked in Read mode');
     {
       const { item } = await wrapMenuItem(page);

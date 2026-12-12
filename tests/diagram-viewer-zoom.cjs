@@ -13,14 +13,14 @@ const { chromium } = require('playwright');
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   try {
-    await page.setContent('<article id="preview" class="markdown"><div class="mermaid-host"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1000"><rect x="100" y="100" width="700" height="300" fill="none" stroke="currentColor" stroke-width="8"/><rect x="1600" y="100" width="700" height="300" fill="none" stroke="currentColor" stroke-width="8"/><text x="260" y="280" font-size="96">diagram</text></svg></div></article>');
+    await page.setContent('<article id="preview" class="markdown" style="width:100%"><div class="mermaid-host"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1000"><rect x="100" y="100" width="700" height="300" fill="none" stroke="currentColor" stroke-width="8"/><rect x="1600" y="100" width="700" height="300" fill="none" stroke="currentColor" stroke-width="8"/><text x="260" y="280" font-size="96">diagram</text></svg></div></article>');
     await page.addStyleTag({ path: path.resolve('ui/styles.css') });
     await page.addStyleTag({ path: path.resolve('ui/diagram-viewer.css') });
     await page.addScriptTag({ path: path.resolve('ui/diagram-viewer.js') });
 
-    const expand = page.getByRole('button', { name: 'Expand diagram' });
+    const expand = page.getByRole('button', { name: 'Zoom diagram' });
     await expand.waitFor({ timeout: 3000 });
-    await expand.evaluate(button => button.click());
+    await expand.click();
     const dialog = page.getByRole('dialog', { name: 'Expanded diagram' });
     await dialog.waitFor();
     const viewport = dialog.getByRole('region', { name: 'Diagram. Use arrow keys to scroll.' });

@@ -50,6 +50,11 @@ const { openEditor } = require('./editor-browser.cjs');
    await action.waitFor();
    const rightInset = () => action.evaluate(button =>
      button.closest('.tableWrapper').getBoundingClientRect().right - button.getBoundingClientRect().right);
+   const widthButton = wrapper.locator('.block-width');
+   const widthInset = () => widthButton.evaluate(button =>
+     button.closest('.tableWrapper').getBoundingClientRect().right - button.getBoundingClientRect().right);
+   const initialWidthInset = await widthInset();
+   assert.ok(initialWidthInset >= 28, 'the two table controls do not overlap');
    const initialInset = await rightInset();
    assert.ok(initialInset >= 0 && initialInset <= 4, 'expand starts at the visible right edge');
    for (const fraction of [0.5, 1]) {
@@ -58,6 +63,7 @@ const { openEditor } = require('./editor-browser.cjs');
      return element.scrollLeft;
     }, fraction);
     assert.ok(scrollLeft > 0, 'the inline table actually scrolls');
+    assert.ok(Math.abs(await widthInset() - initialWidthInset) <= 1, 'the width control remains pinned');
     assert.ok(Math.abs(await rightInset() - initialInset) <= 1, 'expand stays at the visible right edge while scrolling');
    }
    await action.click();

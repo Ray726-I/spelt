@@ -383,9 +383,9 @@ export function createRichEditor(parent, options) {
     };
     const ignoreMutation = table.ignoreMutation.bind(table);
     table.ignoreMutation = mutation => {
-      if (mutation.target === table.dom && mutation.type === 'childList' && [...mutation.addedNodes, ...mutation.removedNodes].every(node => node.nodeType === 1 && node.classList.contains('diagram-expand'))) return true;
+      if (mutation.target === table.dom && mutation.type === 'childList' && [...mutation.addedNodes, ...mutation.removedNodes].every(node => node.nodeType === 1 && node.classList.contains('block-tools'))) return true;
       if (mutation.target === table.dom && mutation.type === 'attributes' && ['class', 'style'].includes(mutation.attributeName)) return true;
-      if (mutation.target instanceof Element && mutation.target.closest('.diagram-expand')) return true;
+      if (mutation.target instanceof Element && mutation.target.closest('.block-tools')) return true;
       return ignoreMutation(mutation);
     };
     mountedTables++;
@@ -1125,9 +1125,7 @@ export function createRichEditor(parent, options) {
     const refresh = () => render(); render(); mediaRefreshers.add(refresh);
     return { dom, update(next) { if (next.type !== node.type) return false; if (next.eq(node)) return true; node = next; render(); return true; }, stopEvent: () => true, ignoreMutation: () => true, destroy() { generation++; widget.dispose(); lease.release(); mediaRefreshers.delete(refresh); mediaOnResume.delete(refresh); } };
   }
-  // Code wrapping is a single global visual preference (folio.codeWrap,
-  // on by default). It never rewrites source bytes. The code-block context
-  // menu owns the only in-editor switch; the preferences panel mirrors it.
+  // The context menu and preferences set the default for all code blocks.
   function isCodeWrapOn() {
     return !document.documentElement.hasAttribute('data-code-nowrap');
   }
@@ -1295,7 +1293,7 @@ export function createRichEditor(parent, options) {
     let generation = 0, source = null, theme = null, abortController = null;
     let highlightGeneration = 0, highlightedSource = null, highlightedLanguage = null;
     const widget = viewportWork(dom);
-    dom.addEventListener('focusin', () => dom.classList.add('code-editing'));
+    dom.addEventListener('focusin', event => dom.classList.toggle('code-editing', !event.target.closest('.block-tools')));
     dom.addEventListener('focusout', () => requestAnimationFrame(() => { if (!dom.contains(document.activeElement)) dom.classList.remove('code-editing'); }));
     const clearHighlight = () => {
       highlightGeneration++;
@@ -5182,11 +5180,10 @@ export function createRichEditor(parent, options) {
     const surface = container.querySelector?.('.code-surface');
     if (!surface || surface.hidden) return null;
     const item = document.createElement('button');
-    item.type = 'button'; item.textContent = 'Wrap lines';
+    item.type = 'button'; item.textContent = 'Wrap lines by default';
     item.setAttribute('role', 'menuitemcheckbox');
     item.setAttribute('aria-checked', String(isCodeWrapOn()));
-    item.setAttribute('aria-label', 'Wrap lines');
-    item.title = 'Wrap long lines (persisted)';
+    item.title = 'Set wrapping for all blocks and the source editor';
     item.disabled = false;
     item.addEventListener('click', () => {
       closePopup();

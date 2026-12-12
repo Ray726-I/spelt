@@ -8,28 +8,24 @@ const { openEditor } = require('./editor-browser.cjs');
   const { page } = session;
   try {
     const host = page.locator('#preview .mermaid-host');
-    const expand = host.getByRole('button', { name: 'Expand diagram', exact: true });
+    const expand = host.locator('svg[data-zoomable]');
     await host.locator('svg').waitFor();
+    assert.equal(await host.locator('.diagram-expand').count(), 1, 'graph syntax gets a flowchart expand action');
     await expand.waitFor({ timeout: 2000 });
-    assert.equal(await expand.textContent(), '', 'expand control is icon-only');
-    assert.equal(await expand.getAttribute('title'), 'Expand diagram', 'icon retains a tooltip');
-    assert.equal(await expand.getAttribute('contenteditable'), 'false', 'the action is outside the editable document');
-    assert.equal(await expand.evaluate(button => getComputedStyle(button).opacity), '0', 'the action stays quiet at rest');
-    await host.hover();
-    assert.equal(await expand.evaluate(button => getComputedStyle(button).opacity), '1', 'hover reveals the action');
-    if (process.env.FOLIO_DIAGRAM_SCREENSHOT) await expand.screenshot({ path: `${process.env.FOLIO_DIAGRAM_SCREENSHOT}.control.png` });
-    await page.mouse.move(0, 0);
+    assert.equal(await expand.evaluate(node => getComputedStyle(node).cursor), 'zoom-in');
+    assert.equal(await expand.getAttribute('role'), 'button');
     await expand.focus();
-    assert.equal(await expand.evaluate(button => getComputedStyle(button).opacity), '1', 'keyboard focus reveals the action');
-    assert.equal(await expand.evaluate(button => getComputedStyle(button).outlineStyle), 'solid', 'the expand control draws a visible focus ring');
-    assert.notEqual(await expand.evaluate(button => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)', 'focus keeps a quiet fill');
+    assert.equal(await expand.evaluate(node => getComputedStyle(node).outlineStyle), 'solid');
+    await expand.click({ modifiers: ['Shift'] });
+    assert.equal(await page.locator('dialog.diagram-viewer[open]').count(), 0, 'modified clicks stay with the editor');
 
     // The editor deliberately retains an old SVG during a pending re-render.
     // Only the successful current projection may be expanded.
     await host.evaluate(node => { node.dataset.diagramState = 'rendering'; });
     await expand.waitFor({ state: 'detached' });
     await host.evaluate(node => { node.dataset.diagramState = 'error'; });
-    assert.equal(await expand.count(), 0, 'failed diagrams have no expand action');
+    assert.equal(await expand.count(), 0, 'failed diagrams have no zoom target');
+    assert.equal(await host.locator('.diagram-expand').count(), 0, 'failed diagrams have no expand action');
     await host.evaluate(node => { node.dataset.diagramState = 'rendered'; });
     await expand.waitFor();
     await host.locator('svg').evaluate(svg => {
@@ -79,15 +75,23 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(await page.evaluate(() => current.content), before, 'viewer interactions leave Markdown unchanged');
     await expand.click();
     await dialog.waitFor();
-    const panel = await dialog.boundingBox();
-    const inside = { x: panel.x + 30, y: panel.y + 100 };
-    await page.mouse.click(inside.x, inside.y);
-    assert.equal(await dialog.isVisible(), true, 'clicks inside the panel keep it open');
-    await page.mouse.move(inside.x, inside.y); await page.mouse.down();
-    await page.mouse.move(1, 1, { steps: 8 }); await page.mouse.up();
-    assert.equal(await dialog.isVisible(), true, 'dragging out of the panel does not dismiss it');
+    await dialog.getByRole('button', { name: 'Fit diagram' }).click();
+    await dialog.locator('svg').click();
+    assert.ok(await dialog.isVisible(), 'clicking the artwork keeps the viewer open');
+    const box = await viewport.boundingBox();
+    const art = await dialog.locator('svg').boundingBox();
+    await page.mouse.move(art.x + 55, art.y + 55); await page.mouse.down();
+    await page.mouse.move(box.x + 5, box.y + 5, { steps: 8 }); await page.mouse.up();
+    assert.ok(await dialog.isVisible(), 'a drag off the artwork does not dismiss it');
+    await page.mouse.click(box.x + 5, box.y + 5);
+    await dialog.waitFor({ state: 'hidden', timeout: 2000 });
+    await expand.click();
+    await dialog.waitFor();
     await page.mouse.click(1, 1);
     await dialog.waitFor({ state: 'hidden' });
+    // Native dialog.close() hides the panel before its queued close handler
+    // clears the clone and restores focus to the originating artwork.
+    await page.waitForFunction(() => !document.querySelector('.diagram-viewer svg'));
     assert.equal(await expand.evaluate(node => node === document.activeElement), true, 'backdrop dismissal restores opener focus');
     assert.equal(await page.evaluate(() => current.content), before, 'backdrop dismissal preserves the document');
 
@@ -121,7 +125,7 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(await touchPage.evaluate(() => matchMedia('(pointer:coarse)').matches), true);
     const touchExpand = touchPage.getByRole('button', { name: 'Expand diagram' });
     assert.equal(await touchExpand.evaluate(node => getComputedStyle(node).opacity), '1', 'touch exposes the action without hover');
-    assert.ok(await touchExpand.evaluate(node => node.offsetWidth >= 44 && node.offsetHeight >= 44), 'Expand has a 44px touch target');
+    assert.ok(await touchExpand.evaluate(node => node.getBoundingClientRect().width >= 44 && node.getBoundingClientRect().height >= 44), 'Expand has a 44px touch target');
     await touchExpand.tap();
     const touchDialog = touchPage.getByRole('dialog', { name: 'Expanded diagram' });
     await touchDialog.waitFor();
@@ -133,6 +137,7 @@ const { openEditor } = require('./editor-browser.cjs');
     await touchDialog.waitFor();
     await touchPage.touchscreen.tap(1, 1);
     await touchDialog.waitFor({ state: 'hidden' });
+    await touchPage.waitForFunction(() => !document.querySelector('.diagram-viewer svg'));
     assert.equal(await touchExpand.evaluate(node => node === document.activeElement), true, 'touch backdrop dismissal restores focus');
     const cloneCost = await touchPage.evaluate(async () => {
       const svg = document.querySelector('.mermaid-host svg');
@@ -147,11 +152,11 @@ const { openEditor } = require('./editor-browser.cjs');
       }
       svg.append(nodes);
       const viewer = document.querySelector('.diagram-viewer');
-      const opener = document.querySelector('.diagram-expand');
+      const activate = () => svg.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       const start = performance.now();
-      opener.click();
+      activate();
       const closed = new Promise(resolve => viewer.addEventListener('close', resolve, { once: true }));
-      viewer.close(); opener.click();
+      viewer.close(); activate();
       await closed; // Flush the old native close event after the new open.
       return performance.now() - start;
     });
@@ -163,7 +168,7 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.match(css, /@media screen\s*\{\s*#folio-expanded-\d+-fff\s*\{\s*stroke:#fff/, 'nested selectors keep their colors');
     assert.ok(cloneCost < 2000, `opening a 2000-ID diagram should remain responsive (took ${Math.round(cloneCost)}ms)`);
     await touchDialog.getByRole('button', { name: 'Close diagram' }).tap();
-    await touchPage.waitForFunction(() => !document.querySelector('.diagram-viewer svg') && document.activeElement.matches('.diagram-expand'));
+    await touchPage.waitForFunction(() => !document.querySelector('.diagram-viewer svg') && document.activeElement.matches('[data-zoomable]'));
     await touchPage.close();
     console.log('PASS: rendered diagram expansion, fit/zoom/scroll, keyboard focus, undo preservation, and file-switch cleanup.');
   } finally { await session.close(); }

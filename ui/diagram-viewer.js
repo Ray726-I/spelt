@@ -1,7 +1,7 @@
 (() => {
   const primary = document.getElementById('reader-scroll') || document.getElementById('preview');
   if (!primary) return;
-  let dialog, viewport, canvas, zoomStatus, zoomIn, zoomOut, title, fitButton, closeButton;
+  let dialog, viewport, canvas, zoomStatus, zoomIn, zoomOut, title, fitButton, wrapButton, closeButton;
   let origin = null, returnFocus = null, drawing = null, size = null, originalImage = null, originalImageSrc = null;
   let scale = 1, fitting = true, sequence = 0, viewerKind = 'diagram', mathFontSize = 16, nativePinch = null;
   const MIN_SCALE = .05, MAX_SCALE = 4, GUTTER = 48;
@@ -11,32 +11,166 @@
     if (host.dataset.diagramState && host.dataset.diagramState !== 'rendered') return null;
     return host.querySelector('svg');
   }
+  const PLACEHOLDER_IMAGE_SVG_PREFIX = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMjAiIGhlaWdodD0iNDgi';
+  const imageHosts = '.image-widget, .image-viewer-host, .extension-preview img, .html-inline-image img';
   function renderedImage(host) {
-    if (!host?.matches('.image-widget') || !host.isConnected) return null;
-    const image = host.querySelector('img');
+    if (!host?.matches(imageHosts) || !host.isConnected) return null;
+    const image = host instanceof HTMLImageElement ? host : host.querySelector('img');
+    const src = image?.getAttribute('src') || '';
+    if (!src || src.startsWith(PLACEHOLDER_IMAGE_SVG_PREFIX)) return null;
     return image?.complete && image.naturalWidth > 0 ? image : null;
   }
-  const hostSelector = '.mermaid-host, .image-widget, .math-block, .tableWrapper';
+  const tables = '.tableWrapper, .projected-table, .code-container[data-table-view]';
+  const codeBlocks = '.projected-code, .code-container:not(.mermaid-host,[data-table-view],[data-language="math"])';
+  const hostSelector = `.mermaid-host, .math-block, ${imageHosts}, ${tables}, ${codeBlocks}`;
+  const controls = '.diagram-expand, .block-width, .block-wrap';
+  const wideBlocks = new Map();
+
+  function kindFor(host) {
+    if (host.matches(tables)) return 'table';
+    if (host.matches(codeBlocks)) return 'code';
+    if (host.matches('.math-block')) return 'math';
+    return host.matches(imageHosts) ? 'image' : 'diagram';
+  }
+
+  function setWrap(host, button, enabled) {
+    host.dataset.wrapLines = String(enabled);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.title = enabled ? 'Turn off line wrapping' : 'Wrap lines';
+  }
+
+  // A block override lasts until the next explicit change to the global default.
+  const defaultWrap = () => !document.documentElement.hasAttribute('data-code-nowrap');
+  new MutationObserver(() => {
+    for (const button of document.querySelectorAll('.block-tools > .block-wrap')) {
+      setWrap(button.parentElement.parentElement, button, defaultWrap());
+    }
+  }).observe(document.documentElement, { attributes:true, attributeFilter:['data-code-nowrap'] });
+
+  function setWide(host, wide) {
+    wideBlocks.get(host)?.disconnect();
+    wideBlocks.delete(host);
+    host.classList.toggle('viewer-wide', wide);
+    const button = host.querySelector(':scope > .block-tools > .block-width');
+    if (button) {
+      button.setAttribute('aria-pressed', String(wide));
+      button.title = host.matches('.math-block')
+        ? (wide ? 'Restore formula size' : 'Enlarge formula in place')
+        : (wide ? 'Restore column width' : 'Use full width');
+    }
+    if (!wide) {
+      host.style.removeProperty('--wide-left');
+      host.style.removeProperty('--wide-right');
+      return;
+    }
+    // Measure both sides independently for nested blocks and split panes.
+    // Only widened blocks observe layout changes.
+    const pane = host.closest('.reader-scroll, .companion-reader-scroll');
+    if (!pane) return setWide(host, false);
+    const fitWidth = () => {
+      if (!host.getClientRects().length || !pane.clientWidth) return;
+      const edge = pane.getBoundingClientRect().left + pane.clientLeft;
+      const gutter = host.matches('.tableWrapper') ? 30 : 16;
+      const box = host.getBoundingClientRect(), style = getComputedStyle(host);
+      const left = box.left - parseFloat(style.marginLeft);
+      const right = box.right + parseFloat(style.marginRight);
+      host.style.setProperty('--wide-left', Math.min(0, edge + gutter - left) + 'px');
+      host.style.setProperty('--wide-right', Math.min(0, right - (edge + pane.clientWidth - gutter)) + 'px');
+    };
+    const resize = new ResizeObserver(fitWidth);
+    wideBlocks.set(host, resize);
+    resize.observe(pane);
+    resize.observe(host.parentElement);
+    fitWidth();
+  }
+
   function renderedContent(host) {
     if (!host?.isConnected) return null;
     if (host.matches('.math-block')) return host.matches('.math-formula') ? host : host.querySelector('.math-formula');
-    if (host.matches('.tableWrapper')) return host.querySelector('table');
+    if (host.matches(tables)) return host.querySelector('table');
+    if (host.matches(codeBlocks)) return host.querySelector(':scope > pre:not(.code-highlight) > code');
     return null;
+  }
+
+  // The artwork is its own keyboard and pointer target. Preserve the
+  // renderer's original attributes for cloned artwork and stale projections.
+  const zoomTargets = new WeakMap();
+  function restoreArtwork(host, copy) {
+    const state = zoomTargets.get(host);
+    if (!state) return;
+    const node = copy || state.node;
+    node.removeAttribute('data-zoomable');
+    for (const [key, value] of state.attributes) {
+      if (value === null) node.removeAttribute(key);
+      else node.setAttribute(key, value);
+    }
+    if (!copy) zoomTargets.delete(host);
+  }
+
+  function removeControls(host) {
+    restoreArtwork(host);
+    delete host.dataset.wrapLines;
+    if (wideBlocks.has(host)) setWide(host, false);
+    host.querySelector(':scope > .block-tools')?.remove();
   }
 
   function enhance(host) {
     if (!host?.matches(hostSelector)) return;
-    const image = host.matches('.image-widget');
-    const kind = image ? 'image' : host.matches('.math-block') ? 'math' : host.matches('.tableWrapper') ? 'table' : 'diagram';
-    const action = host.querySelector(':scope > .diagram-expand');
-    if (!(image ? renderedImage(host) : kind === 'diagram' ? renderedSvg(host) : renderedContent(host))) { action?.remove(); return; }
-    if (action) return;
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'diagram-expand';
-    button.contentEditable = 'false'; button.title = `Expand ${kind}`;
-    button.setAttribute('aria-label', button.title);
-    button.setAttribute('aria-haspopup', 'dialog');
-    host.append(button);
+    const kind = kindFor(host);
+    const existing = host.querySelector(':scope > .block-tools');
+    if (existing && existing.dataset.kind !== kind) removeControls(host);
+    if (kind === 'code' && existing?.dataset.kind === kind) return;
+    const media = renderedImage(host) || renderedSvg(host);
+    if (!media && !renderedContent(host)) {
+      removeControls(host);
+      return;
+    }
+    if (media) {
+      if (zoomTargets.get(host)?.node !== media) {
+        restoreArtwork(host);
+        // An authored link around an image still owns the click.
+        if (!media.closest('a[href]')) {
+          const attributes = ['role','tabindex','aria-label','aria-haspopup'].map(key => [key, media.getAttribute(key)]);
+          zoomTargets.set(host, { node: media, attributes });
+          media.setAttribute('data-zoomable', '');
+          media.setAttribute('role', 'button');
+          media.setAttribute('tabindex', '0');
+          media.setAttribute('aria-haspopup', 'dialog');
+          const description = media.alt || media.getAttribute('aria-label');
+          const label = kind === 'diagram' ? 'Zoom diagram' : 'Expand image';
+          media.setAttribute('aria-label', label + (description ? `, ${description}` : ''));
+        }
+      }
+    }
+    if (host.querySelector(':scope > .block-tools')) return;
+    const canWiden = !(host instanceof HTMLImageElement) && host.closest('.reader-scroll, .companion-reader-scroll') &&
+      !host.closest('td,th') && !host.matches('.image-viewer-host:not([data-block="true"])');
+    if (!canWiden && kind === 'image') return;
+
+    const group = document.createElement('span');
+    group.className = 'block-tools';
+    group.dataset.kind = kind;
+    group.contentEditable = 'false';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', `${kind} view`);
+    function action(className, title) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = className; button.title = title;
+      button.setAttribute('aria-label', title);
+      group.append(button);
+      return button;
+    }
+    if (kind === 'code') setWrap(host, action('block-wrap', 'Wrap lines'), defaultWrap());
+    if (canWiden) {
+      const width = action('block-width', kind === 'math' ? 'Enlarge formula in place' : `Full width for ${kind}`);
+      if (kind !== 'math') width.title = 'Use full width';
+      width.setAttribute('aria-pressed', 'false');
+    }
+    if (kind !== 'image') {
+      action('diagram-expand', `Expand ${kind}`).setAttribute('aria-haspopup', 'dialog');
+    }
+    host.append(group);
+    if (wideBlocks.has(host)) setWide(host, true);
   }
 
   function close() { if (dialog?.open) dialog.close(); }
@@ -89,16 +223,20 @@
     const oldScale = scale;
     fitting = fit;
     scale = fit ? nextScale : Math.min(MAX_SCALE, Math.max(MIN_SCALE, nextScale));
-    drawing.style.width = `${size.width * scale}px`;
-    drawing.style.height = `${size.height * scale}px`;
+    if (viewerKind === 'code') {
+      drawing.style.fontSize = `${size.font * scale}px`;
+    } else {
+      drawing.style.width = `${size.width * scale}px`;
+      drawing.style.height = `${size.height * scale}px`;
+      canvas.style.width = `${size.width * scale + GUTTER}px`;
+      canvas.style.height = `${size.height * scale + GUTTER}px`;
+    }
     const scaledContent = drawing.querySelector(':scope > .diagram-viewer-scaled');
     if (scaledContent && viewerKind === 'math') {
       scaledContent.style.transform = '';
       scaledContent.style.width = `${size.width * scale}px`;
       scaledContent.style.fontSize = `${mathFontSize * scale}px`;
     } else if (scaledContent) scaledContent.style.transform = `scale(${scale})`;
-    canvas.style.width = `${size.width * scale + GUTTER}px`;
-    canvas.style.height = `${size.height * scale + GUTTER}px`;
     zoomStatus.textContent = `${Math.round(scale * 100)}%`;
     zoomIn.disabled = scale >= MAX_SCALE;
     zoomOut.disabled = scale <= MIN_SCALE;
@@ -123,6 +261,7 @@
 
   function fit() {
     if (!drawing) return;
+    if (viewerKind === 'code') return applyScale(1, true);
     const maxFit = viewerKind === 'math' || viewerKind === 'diagram' ? 2 : 1;
     const widthFit = Math.max(1, viewport.clientWidth - GUTTER) / size.width;
     const heightFit = Math.max(1, viewport.clientHeight - GUTTER) / size.height;
@@ -154,7 +293,8 @@
     zoomIn = button('Zoom in', '+', () => applyScale(scale * 1.25));
     closeButton = button('Close diagram', 'Close', close); closeButton.autofocus = true;
     fitButton = button('Fit diagram', 'Fit', fit);
-    controls.append(fitButton, button('Actual size', '100%', () => applyScale(1)),
+    wrapButton = button('Wrap lines', 'Wrap', () => setWrap(drawing, wrapButton, drawing.dataset.wrapLines !== 'true'));
+    controls.append(fitButton, wrapButton, button('Actual size', '100%', () => applyScale(1)),
       zoomOut, zoomStatus, zoomIn, closeButton);
     toolbar.append(title, controls);
     viewport = document.createElement('div'); viewport.className = 'diagram-viewer-viewport'; viewport.tabIndex = 0;
@@ -241,21 +381,23 @@
       const previous = returnFocus; returnFocus = null;
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     });
-    // Native dialogs retarget backdrop events to the dialog element. Check
-    // coordinates too: blank space inside the panel is not the backdrop.
-    const outsidePanel = event => {
-      const bounds = dialog.getBoundingClientRect();
-      return event.clientX < bounds.left || event.clientX > bounds.right
-        || event.clientY < bounds.top || event.clientY > bounds.bottom;
+    // A press must start and end on empty space. Dragging off the artwork,
+    // using the toolbar, or moving a scrollbar must never close the viewer.
+    const emptySpace = event => {
+      if (event.target === dialog || event.target === canvas) return true;
+      if (event.target !== viewport) return false;
+      const rect = viewport.getBoundingClientRect();
+      return event.clientX < rect.left + viewport.clientWidth && event.clientY < rect.top + viewport.clientHeight;
     };
-    let backdropPress = false;
+    let blankPress = null;
     dialog.addEventListener('pointerdown', event => {
-      backdropPress = event.button === 0 && event.target === dialog && outsidePanel(event);
+      blankPress = event.button === 0 && emptySpace(event) ? { x: event.clientX, y: event.clientY } : null;
     });
-    dialog.addEventListener('pointercancel', () => { backdropPress = false; });
+    dialog.addEventListener('pointercancel', () => { blankPress = null; });
     dialog.addEventListener('click', event => {
-      const dismiss = backdropPress && event.target === dialog && outsidePanel(event);
-      backdropPress = false;
+      const dismiss = blankPress && emptySpace(event) &&
+        Math.hypot(event.clientX - blankPress.x, event.clientY - blankPress.y) < 6;
+      blankPress = null;
       if (dismiss) { event.preventDefault(); event.stopPropagation(); close(); return; }
       // A diagram is a static projection here; SVG links must not navigate.
       if (event.target.closest('a')) event.preventDefault();
@@ -265,7 +407,7 @@
     dialog.addEventListener('keydown', event => {
       event.stopPropagation();
       if (event.key !== 'Tab') return;
-      const controls = [...dialog.querySelectorAll('button:not(:disabled), [tabindex="0"]')];
+      const controls = [...dialog.querySelectorAll('button:not(:disabled):not([hidden]), [tabindex="0"]')];
       const first = controls[0], last = controls[controls.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -273,12 +415,27 @@
     new ResizeObserver(() => { if (dialog.open && fitting) fit(); }).observe(viewport);
   }
 
+  function viewerCopy(source) {
+    const copy = source.cloneNode(true);
+    copy.classList.remove('viewer-wide');
+    for (const element of [copy, ...copy.querySelectorAll('*')]) {
+      element.removeAttribute('id'); element.removeAttribute('contenteditable'); element.removeAttribute('tabindex');
+      element.classList.remove('selectedCell');
+      if (element.matches('input, button, select, textarea')) element.disabled = true;
+    }
+    copy.querySelectorAll('.block-tools').forEach(element => element.remove());
+    return copy;
+  }
+
   function open(host, button) {
     const svg = renderedSvg(host), image = renderedImage(host), content = renderedContent(host), source = svg || image || content;
     if (!source) return;
     if (!dialog) createViewer();
-    const kind = image ? 'image' : host.matches('.math-block') ? 'math' : host.matches('.tableWrapper') ? 'table' : 'diagram';
+    const kind = kindFor(host);
     viewerKind = kind;
+    wrapButton.hidden = kind !== 'code';
+    fitButton.hidden = kind === 'code';
+    canvas.classList.toggle('code-viewer', kind === 'code');
     const label = kind[0].toUpperCase() + kind.slice(1);
     dialog.setAttribute('aria-label', `Expanded ${kind}`); title.textContent = label;
     fitButton.setAttribute('aria-label', `Fit ${kind}`); fitButton.title = `Fit ${kind}`;
@@ -287,12 +444,25 @@
     viewport.setAttribute('aria-label', `${label}. Use arrow keys to scroll.`);
     if (image) {
       size = { width: image.naturalWidth, height: image.naturalHeight };
-      drawing = image.cloneNode(false); drawing.style.maxWidth = 'none'; drawing.style.maxHeight = 'none';
+      drawing = image.cloneNode(false); restoreArtwork(host, drawing); drawing.style.maxWidth = 'none'; drawing.style.maxHeight = 'none';
       originalImage = image; originalImageSrc = image.currentSrc || image.src;
       origin = host; returnFocus = button; canvas.replaceChildren(drawing);
       dialog.showModal(); openAtReadableSize(); return;
     }
     originalImage = null; originalImageSrc = null;
+    if (kind === 'code') {
+      // Reflow selectable text at the viewer width. Never interpret an HTML
+      // example as markup or copy editor controls into the dialog.
+      drawing = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = content.textContent;
+      drawing.append(code);
+      size = { font: parseFloat(getComputedStyle(content).fontSize) || 16 };
+      setWrap(drawing, wrapButton, host.dataset.wrapLines === 'true');
+      canvas.style.width = canvas.style.height = '';
+      origin = host; returnFocus = button; canvas.replaceChildren(drawing);
+      dialog.showModal(); fit(); return;
+    }
     if (content) {
       if (kind === 'math') mathFontSize = parseFloat(getComputedStyle(content).fontSize) || 16;
       const rect = content.getBoundingClientRect();
@@ -304,13 +474,7 @@
       size = mathRect && mathRect.width > 0
         ? { width: Math.max(1, formulaWidth || math.scrollWidth), height: Math.max(math.scrollHeight, mathRect.height) }
         : { width: Math.max(1, content.scrollWidth, rect.width), height: Math.max(1, content.scrollHeight, rect.height) };
-      const copy = content.cloneNode(true);
-      for (const element of [copy, ...copy.querySelectorAll('*')]) {
-        element.removeAttribute('id'); element.removeAttribute('contenteditable'); element.removeAttribute('tabindex');
-        element.classList.remove('selectedCell');
-        if (element.matches('input, button, select, textarea')) element.disabled = true;
-      }
-      copy.querySelectorAll('.diagram-expand').forEach(element => element.remove());
+      const copy = viewerCopy(content);
       drawing = document.createElement('div'); drawing.className = 'markdown diagram-viewer-content';
       const inner = document.createElement('div'); inner.className = 'diagram-viewer-scaled';
       inner.style.width = `${size.width}px`; inner.append(copy); drawing.append(inner);
@@ -330,6 +494,7 @@
     size = { width: viewBox?.width || svg.width?.baseVal?.value || rect.width || 300,
       height: viewBox?.height || svg.height?.baseVal?.value || rect.height || 150 };
     drawing = svg.cloneNode(true);
+    restoreArtwork(host, drawing);
     // Isolate fragment references and Mermaid's scoped style selectors from
     // the still-visible source SVG. No source text or renderer is involved.
     const prefix = `folio-expanded-${++sequence}-`, ids = new Map();
@@ -382,6 +547,9 @@
   // selection. The node view already ignores mutations outside its source.
   const observer = new MutationObserver(mutations => {
     if (origin && (!origin.isConnected || origin.closest('.parked-preview') || (originalImage && (!originalImage.isConnected || (originalImage.currentSrc || originalImage.src) !== originalImageSrc)))) close();
+    for (const host of wideBlocks.keys()) {
+      if (!host.isConnected) setWide(host, false);
+    }
     const changed = new Set();
     for (const mutation of mutations) {
       const target = mutation.target.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target.parentElement;
@@ -393,8 +561,8 @@
         for (const child of node.querySelectorAll(hostSelector)) changed.add(child);
       }
       // A code node can change its language and cease being a diagram.
-      if (mutation.type === 'attributes' && target?.querySelector(':scope > .diagram-expand') && !host) {
-        target.querySelector(':scope > .diagram-expand').remove();
+      if (mutation.type === 'attributes' && target !== host && (zoomTargets.has(target) || target?.querySelector(':scope > .block-tools'))) {
+        removeControls(target);
       }
     }
     for (const host of changed) enhance(host);
@@ -403,23 +571,45 @@
   function attachSurface(surface) {
     if (!surface || attached.has(surface)) return;
     attached.add(surface);
+    let press = null;
+    const plain = event => !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
     surface.addEventListener('pointerdown', event => {
-      if (event.target.closest('.diagram-expand')) event.stopPropagation();
+      press = event.button === 0 && plain(event) ? { x: event.clientX, y: event.clientY } : null;
+      if (event.target.closest(controls)) event.stopPropagation();
     }, true);
+    surface.addEventListener('pointercancel', () => { press = null; }, true);
     surface.addEventListener('keydown', event => {
-      if (event.target.closest('.diagram-expand')) event.stopPropagation();
+      // After closing a table the launcher regains focus. Keep document undo available.
+      if ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)) return;
+      if (event.target.closest(controls)) event.stopPropagation();
+      if (!event.target.matches('[data-zoomable]') || !plain(event) || !['Enter',' '].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      const host = event.target.closest(hostSelector);
+      if (!event.repeat && zoomTargets.get(host)?.node === event.target) open(host, event.target);
     }, true);
     surface.addEventListener('click', event => {
-      const button = event.target.closest('.diagram-expand');
+      const start = press;
+      press = null;
+      const button = event.target.closest(controls + ', [data-zoomable]');
       if (!button) return;
-      event.preventDefault(); event.stopPropagation(); open(button.closest(hostSelector), button);
+      const host = button.closest(hostSelector);
+      if (!host) return;
+      if (button.hasAttribute('data-zoomable')) {
+        if (zoomTargets.get(host)?.node !== button || event.button !== 0 || !plain(event) || event.target.closest('a[href]')) return;
+        // Keyboard and assistive technology can emit clicks without a press.
+        if (event.detail && (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 6)) return;
+      }
+      event.preventDefault(); event.stopPropagation();
+      if (button.matches('.block-wrap')) setWrap(host, button, host.dataset.wrapLines !== 'true');
+      else if (button.matches('.block-width')) setWide(host, !wideBlocks.has(host));
+      else open(host, button);
     }, true);
     for (const eventName of ['load', 'error']) surface.addEventListener(eventName, event => {
-      if (event.target instanceof HTMLImageElement) enhance(event.target.closest('.image-widget'));
+      if (event.target instanceof HTMLImageElement) enhance(event.target.closest(imageHosts));
     }, true);
     // Inspect only changed diagram hosts and newly inserted subtrees. Typing in
     // an unrelated paragraph never scans or rebuilds the document's diagrams.
-    observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'class', 'src'] });
+    observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'data-table-view', 'data-language', 'class', 'src'] });
     for (const host of surface.querySelectorAll(hostSelector)) enhance(host);
   }
   attachSurface(primary);

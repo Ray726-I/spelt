@@ -134,9 +134,13 @@
   .source-fallback textarea,
   #source-find-overlay span,
   .front-matter-toggle,
+  .extension-notice,
   .image-widget,
+  .inline-image-fallback,
   .math-edit,
   .code-fence-info,
+  .code-table-toggle,
+  .code-table-preview,
   .table-tools > div,
   #toast,
   .markdown pre,
@@ -1573,7 +1577,11 @@
   background:#08160c;
 }
 
-:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .front-matter-toggle {
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .front-matter-toggle,
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .extension-notice,
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .inline-image-fallback,
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .code-table-toggle,
+:root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .code-table-preview {
   border-color:#235734;
   background:#09160d;
 }

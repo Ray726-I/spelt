@@ -1143,6 +1143,60 @@ export function createRichEditor(parent, options) {
     const pref = document.getElementById('preference-code-wrap');
     if (pref) pref.checked = Boolean(on);
   }
+  function parseDelimitedTable(text, delimiter, maxRows = 500, maxCols = 64) {
+    const input = String(text || '');
+    if (!input.trim()) return { error: 'This code block is empty.' };
+    if (input.length > 200000) return { error: 'Table preview is limited to 200 KB.' };
+    const rows = [];
+    let row = [];
+    let field = '';
+    let quoted = false;
+    let totalRows = 0;
+    let truncated = false;
+    let colTruncated = false;
+    const pushField = () => {
+      if (row.length < maxCols) row.push(field);
+      else colTruncated = true;
+      field = '';
+    };
+    const pushRow = () => {
+      totalRows++;
+      if (rows.length <= maxRows) rows.push(row);
+      else truncated = true;
+      row = [];
+    };
+    for (let i = 0; i < input.length; i++) {
+      const ch = input[i];
+      if (quoted) {
+        if (ch === '"') {
+          if (input[i + 1] === '"') { field += '"'; i++; }
+          else quoted = false;
+        } else field += ch;
+        continue;
+      }
+      if (ch === '"' && field === '') { quoted = true; continue; }
+      if (ch === delimiter) { pushField(); continue; }
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && input[i + 1] === '\n') i++;
+        pushField();
+        pushRow();
+        continue;
+      }
+      field += ch;
+    }
+    if (quoted || field !== '' || row.length > 0) {
+      pushField();
+      pushRow();
+    }
+    if (!rows.length) return { error: 'This code block is empty.' };
+    const headers = rows[0];
+    const body = rows.slice(1);
+    if (!body.length && headers.length < 2) {
+      return { error: 'Add at least two columns or a data row to preview as a table.' };
+    }
+    const colCount = Math.min(maxCols, Math.max(headers.length, ...body.map(r => r.length)));
+    return { headers, rows: body, totalRows, truncated, colTruncated, colCount };
+  }
   function codeView(node, editor, getPos) {
     const dom = document.createElement('div'); dom.className = 'code-container';
     const fenceInfo = document.createElement('input');
@@ -1150,6 +1204,19 @@ export function createRichEditor(parent, options) {
     fenceInfo.setAttribute('aria-label', 'Code fence info');
     fenceInfo.title = 'Edit code fence info (Enter to apply, Escape to cancel)'; fenceInfo.placeholder = 'Language';
     fenceInfo.spellcheck = false; fenceInfo.contentEditable = 'false';
+    const tablePreview = document.createElement('div');
+    tablePreview.className = 'code-table-preview table-scroll';
+    tablePreview.contentEditable = 'false';
+    tablePreview.hidden = true;
+    let tableViewActive = false;
+    const tableToggle = document.createElement('button');
+    tableToggle.type = 'button';
+    tableToggle.className = 'code-table-toggle';
+    tableToggle.contentEditable = 'false';
+    tableToggle.hidden = true;
+    tableToggle.textContent = 'Table';
+    tableToggle.setAttribute('aria-pressed', 'false');
+    tableToggle.title = 'Toggle table preview';
     function fenceRange() {
       let pos;
       try { pos = getPos(); } catch { return null; }
@@ -1275,10 +1342,73 @@ export function createRichEditor(parent, options) {
         dom.classList.toggle('code-highlighted', highlightCode.textContent === sourceText && highlightCode.childNodes.length > 0);
       } catch { if (current === highlightGeneration) { highlightCode.replaceChildren(); dom.classList.remove('code-highlighted'); } }
     };
+    const renderDelimitedTable = language => {
+      const delimiter = language.toLowerCase() === 'tsv' ? '\t' : ',';
+      const parsed = parseDelimitedTable(node.textContent, delimiter);
+      tablePreview.replaceChildren();
+      if (parsed.error) {
+        const note = document.createElement('div');
+        note.className = 'code-table-note';
+        note.textContent = parsed.error;
+        tablePreview.append(note);
+        return;
+      }
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (let c = 0; c < parsed.colCount; c++) {
+        const th = document.createElement('th');
+        th.textContent = parsed.headers[c] ?? '';
+        headRow.append(th);
+      }
+      thead.append(headRow);
+      table.append(thead);
+      const tbody = document.createElement('tbody');
+      for (const record of parsed.rows) {
+        const tr = document.createElement('tr');
+        for (let c = 0; c < parsed.colCount; c++) {
+          const td = document.createElement('td');
+          td.textContent = record[c] ?? '';
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      tablePreview.append(table);
+      if (parsed.truncated || parsed.colTruncated) {
+        const note = document.createElement('div');
+        note.className = 'code-table-note';
+        const parts = [];
+        if (parsed.truncated) parts.push(`Showing first ${parsed.rows.length} of ${parsed.totalRows - 1} rows.`);
+        if (parsed.colTruncated) parts.push(`Showing first ${parsed.colCount} columns.`);
+        note.textContent = parts.join(' ');
+        tablePreview.append(note);
+      }
+    };
+    const syncTableToggle = () => {
+      tableToggle.textContent = tableViewActive ? 'Code' : 'Table';
+      tableToggle.setAttribute('aria-pressed', String(tableViewActive));
+      tableToggle.title = tableViewActive ? 'Show delimited code' : 'Preview as table';
+      dom.toggleAttribute('data-table-view', tableViewActive);
+    };
+    const exitTableView = () => {
+      tableViewActive = false;
+      tablePreview.hidden = true;
+      tablePreview.replaceChildren();
+      syncTableToggle();
+    };
+    tableToggle.addEventListener('click', () => {
+      tableViewActive = !tableViewActive;
+      syncTableToggle();
+      render();
+    });
     const render = () => {
       if (suspended) { mediaOnResume.add(render); return; }
       syncFenceInfo();
       const language = node.attrs.params.trim().split(/\s/)[0]; dom.dataset.language = language;
+      const isDelimited = /^(?:csv|tsv)$/i.test(language);
+      if (!isDelimited && tableViewActive) exitTableView();
+      tableToggle.hidden = !isDelimited;
       if (language === 'math') {
         clearHighlight(); abortController?.abort(); abortController = null; source = null; theme = null;
         dom.classList.remove('mermaid-host'); delete dom.dataset.mermaidSource; delete dom.dataset.diagramState;
@@ -1303,8 +1433,25 @@ export function createRichEditor(parent, options) {
         generation++; abortController?.abort(); abortController = null; source = null; theme = null;
         dom.classList.remove('mermaid-host'); delete dom.dataset.mermaidSource; delete dom.dataset.diagramState;
         code.className = /^[a-z0-9_+#.-]+$/i.test(language) ? `language-${language}` : '';
+        if (isDelimited && tableViewActive) {
+          clearHighlight();
+          renderDelimitedTable(language);
+          tablePreview.hidden = false;
+          pre.hidden = true;
+          if (tablePreview.parentNode !== dom || tableToggle.parentNode !== dom || pre.parentNode !== dom) {
+            dom.replaceChildren(fenceInfo, tableToggle, highlight, pre, tablePreview);
+          }
+          return;
+        }
+        tablePreview.hidden = true;
         pre.hidden = false;
-        if (pre.parentNode !== dom || highlight.nextSibling !== pre) dom.replaceChildren(fenceInfo, highlight, pre);
+        if (isDelimited) {
+          if (pre.parentNode !== dom || highlight.nextSibling !== pre || tableToggle.parentNode !== dom || tablePreview.parentNode !== dom) {
+            dom.replaceChildren(fenceInfo, tableToggle, highlight, pre, tablePreview);
+          }
+        } else if (pre.parentNode !== dom || highlight.nextSibling !== pre) {
+          dom.replaceChildren(fenceInfo, highlight, pre);
+        }
         if (highlightedSource !== null && (highlightedSource !== node.textContent || highlightedLanguage !== language)) clearHighlight();
         return widget.schedule(() => highlightFence(language), { delay: dom.classList.contains('code-editing') ? 250 : 60 });
       }
@@ -1359,7 +1506,7 @@ export function createRichEditor(parent, options) {
     const refreshLock = () => { fenceInfo.disabled = options.isLocked(); };
     render(); refreshers.add(refreshLock); mediaRefreshers.add(render); mediaOnSuspend.add(pause);
     requestAnimationFrame(() => { if (dom.isConnected) syncFenceInfo(); });
-    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
+    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source') || ((tableToggle.contains(event.target) || tablePreview.contains(event.target)) && event.type !== 'contextmenu'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
   }
   // Reading selections may start, cross and end inside a rendered projection
   // or inline element. ProseMirror maps any DOM position inside an atom to
@@ -1634,7 +1781,7 @@ export function createRichEditor(parent, options) {
       return out.collapsed ? null : out;
     };
     while ((text = walker.nextNode())) {
-      if (text.parentElement?.closest('.code-highlight,button,input,textarea,.katex-mathml,.extension-notice,.image-reason')) continue;
+      if (text.parentElement?.closest('.code-highlight,button,input,textarea,.katex-mathml,.extension-notice,.code-table-note,.image-reason')) continue;
       // KaTeX's visible glyph tree is aria-hidden because MathML supplies
       // accessibility. It is still the tree that selection must paint.
       if (text.parentElement?.closest('[aria-hidden="true"]') && !text.parentElement.closest('.katex-html')) continue;

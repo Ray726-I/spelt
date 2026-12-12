@@ -424,8 +424,17 @@
 .code-fence-info { position:absolute; z-index:2; top:8px; right:10px; width:12ch; max-width:40%; padding:2px 4px; border:1px solid transparent; border-radius:3px; background:transparent; color:var(--muted); text-align:right; font:500 11px/1.4 var(--font-mono); }
 .code-fence-info:hover { background:var(--hover); color:var(--fg); }
 .code-fence-info:focus-visible { outline:2px solid var(--focus-ring); outline-offset:1px; background:var(--panel); color:var(--fg); }
+.code-table-toggle { position:absolute; z-index:2; top:7px; right:calc(12ch + 20px); padding:2px 7px; border:1px solid var(--line); border-radius:4px; background:color-mix(in srgb,var(--panel) 90%,transparent); color:var(--muted); font:500 11px/1.4 var(--font-ui); cursor:pointer; user-select:none; }
+.code-table-toggle:hover { color:var(--fg); background:var(--hover); }
+.code-table-toggle:focus-visible { outline:2px solid var(--focus-ring); outline-offset:1px; color:var(--fg); }
+.code-table-toggle[aria-pressed="true"] { background:var(--selection); border-color:var(--accent); color:var(--fg); }
+.code-container[data-table-view]>.code-highlight { display:none; }
+.code-table-preview { margin:1em 0; padding:34px 12px 10px; border:1px solid var(--line); border-radius:8px; background:color-mix(in srgb,var(--surface) 40%,var(--bg)); }
+.code-table-note { margin-top:6px; font:12px/1.4 var(--font-ui); color:var(--muted); user-select:none; }
 .code-container>.code-highlight { position:absolute; inset:0; z-index:0; margin:0; overflow:hidden; pointer-events:none; user-select:none; }
 .code-container>.code-surface { position:relative; z-index:1; }
+/* Reserve the same first line on both layers for the language and CSV controls. */
+.markdown .code-container>:is(.code-surface,.code-highlight) { padding-top:32px; }
 /* Only hide the editable glyphs once a sanitized token layer is ready. Until
    then, and whenever the block has focus, the ordinary text is visible. */
 .code-container.code-highlighted:not(.code-editing)>.code-surface { background:transparent; border-color:transparent; }
@@ -4669,7 +4678,7 @@ body.focus-mode .app-menubar { display:none; }
 #print-source-fallback { display:none; }
 @media print {
   body { display:block; height:auto; overflow:visible; background:white; color:black; }
-  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#autosave-warning,#toast,dialog,.folio-table-tools,.math-edit,#document-tabs,#pane-divider,.companion-head,#companion-find { display:none!important; }
+  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#autosave-warning,#toast,dialog,.folio-table-tools,.math-edit,.code-table-toggle,#document-tabs,#pane-divider,.companion-head,#companion-find { display:none!important; }
   #workspace,#document-view,.document-body,.pane-layout,#reader-scroll { display:block!important; height:auto; overflow:visible; }
   body:not([data-print-pane="companion"]) #reading-companion,
   body:is([data-print-pane="companion"],[data-print-pane="source"]) #reader-scroll { display:none!important; }

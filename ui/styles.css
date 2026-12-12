@@ -4553,7 +4553,14 @@ body.focus-mode .app-menubar { display:none; }
 .grep-line { flex:none; min-width:20px; text-align:right; color:var(--muted); }
 .grep-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .grep-match:focus .grep-snippet { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere }
-.status-start:has(#selection-count:not([hidden])) :is(#word-count,.status-divider,#reading-time) { display:none }
+.status-start:has(#selection-count:not([hidden])) #reading-time { display:none }
+@media(min-width:701px) {
+  #selection-count { order:1 }
+  .status-start:has(#selection-count:not([hidden])) #line-ending { order:2 }
+}
+@media(max-width:700px) {
+  .status-start:has(#selection-count:not([hidden])) :is(#word-count,.status-divider,#line-ending) { display:none }
+}
 .grep-snippet mark { color:var(--fg); background:var(--selection); border-bottom:1px solid var(--accent); }
 body.focus-mode #folder-search { display:none!important; }
 @media(pointer:coarse) { .navigation-rail button { width:44px; height:44px; } .rail-dock::before { left:0; } .grep-match { min-height:44px; } }
@@ -4809,7 +4816,11 @@ body:has(.has-companion.pane-narrow) #pane-switch { display:inline-flex }
 .review-row span { display:block; margin-top:4px; font:12px var(--font-mono); color:var(--muted); overflow-wrap:anywhere }
 #line-number { display:block; width:100%; padding:8px; margin:8px 0 20px; color:var(--fg); background:var(--bg); border:1px solid var(--line); font:inherit }
 #source-position { white-space:nowrap; font:inherit; color:var(--muted) }
-.status-start:has(#source-position:not([hidden])) :is(#reading-time,.status-divider) { display:none }
+.status-start:has(#source-position:not([hidden])) #reading-time { display:none }
+#source-position { order:3 }
+@media(max-width:560px) {
+  .status-start:has(#source-position:not([hidden])) :is(#word-count,.status-divider,#line-ending) { display:none }
+}
 #reading-progress { font-variant-numeric:tabular-nums; color:var(--muted); }
 @media(pointer:coarse) { .outline-disclosure,.tab-scroll,.find-option,.selection-format-button { min-width:44px; min-height:44px; } }
 @media print { .selection-format,#reading-progress,.tab-scroll { display:none!important; } }

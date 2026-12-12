@@ -424,6 +424,34 @@ function renderTabs(appendedDoc = null) {
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
 }
+// Group once per list. Only walk up another directory for unresolved collisions.
+function fileQualifiers(items) {
+  const groups = new Map(), labels = new Map();
+  for (const item of items) {
+    const name = item.name || item.label;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(item);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const paths = group.map(item => (item.path || item.detail || '').split(/[/\\]/).filter(Boolean).slice(0,-1));
+    for (let depth = 1; ; depth++) {
+      const counts = new Map();
+      const parts = paths.map(path => path.slice(-depth).join('/'));
+      for (const part of parts) counts.set(part, (counts.get(part) || 0) + 1);
+      let deeper = false;
+      group.forEach((item,i) => {
+        if (labels.has(item)) return;
+        if (counts.get(parts[i]) === 1) labels.set(item, parts[i] || '/');
+        else if (depth < paths[i].length) deeper = true;
+        else labels.set(item, parts[i] ? '/' + parts[i] : 'Draft ' + (i+1));
+      });
+      if (!deeper) break;
+    }
+  }
+  return labels;
+}
+
 function buildTabItem(doc, list, qualifier) {
   const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
   tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;

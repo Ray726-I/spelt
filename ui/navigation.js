@@ -97,8 +97,7 @@ function sourceLines() {
   if (typeof buffer !== 'string') return buffer.doc;
   if (lineText !== buffer) {
     lineText = buffer;
-    lineStarts = [0];
-    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n', i + 1)) lineStarts.push(i + 1);
+    lineStarts = lineStartsFor(buffer);
   }
   return {
     lines: lineStarts.length,

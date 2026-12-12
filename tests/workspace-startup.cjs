@@ -103,7 +103,7 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.evaluate(path => releaseStartupOpen.get(path)(), duplicatePath);
     await page.waitForFunction(() => !restoringWorkspace && !busy);
     assert.deepEqual(await page.locator('#tab-list .document-tab > span').allTextContents(),
-      ['explicit.md', 'restored.md — tmp', 'restored.md — another'], 'duplicate basenames update both labels in restore order');
+      ['explicit.md', 'tmp / restored.md', 'another / restored.md'], 'duplicate basenames update both labels in restore order');
 
     const movementJump = await page.evaluate(() => {
       const list = $('tab-list'), row = $('tab-explicit').parentElement;

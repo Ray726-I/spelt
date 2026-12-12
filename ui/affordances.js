@@ -10,34 +10,6 @@ function fuzzyFileScore(query, text) {
   }
   return score-text.length/1000;
 }
-// Group once per list. Only walk up another directory for unresolved collisions.
-function fileQualifiers(items) {
-  const groups = new Map(), labels = new Map();
-  for (const item of items) {
-    const name = item.name || item.label;
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(item);
-  }
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const paths = group.map(item => (item.path || item.detail || '').split(/[/\\]/).filter(Boolean).slice(0,-1));
-    for (let depth = 1; ; depth++) {
-      const counts = new Map();
-      const parts = paths.map(path => path.slice(-depth).join('/'));
-      for (const part of parts) counts.set(part, (counts.get(part) || 0) + 1);
-      let deeper = false;
-      group.forEach((item,i) => {
-        if (labels.has(item)) return;
-        if (counts.get(parts[i]) === 1) labels.set(item, parts[i] || '/');
-        else if (depth < paths[i].length) deeper = true;
-        else labels.set(item, parts[i] ? '/' + parts[i] : 'Draft ' + (i+1));
-      });
-      if (!deeper) break;
-    }
-  }
-  return labels;
-}
-
 function quickOpenCommands() {
   const rows=new Map();
   for(const doc of documents.values())rows.set(pathKey(doc.path||doc.documentId),{label:doc.name,detail:doc.path||'Unsaved document',icon:'file',action:()=>enqueue(()=>activateDocument(doc))});
@@ -204,9 +176,9 @@ function initializeDocumentAffordances() {
   }
   let fromSearch = false;
   $('find-input').addEventListener('focus', () => { fromSearch = true; hideFormatToolbar(); });
-  $('preview').addEventListener('pointerdown', () => { fromSearch = false; }, true);
-  $('preview').addEventListener('keydown', event => {
-    if (event.key !== 'Escape') fromSearch = false;
+  // The active preview is replaced when a parked tab resumes.
+  for (const type of ['pointerdown','keydown']) document.addEventListener(type, event => {
+    if (fromSearch && event.key !== 'Escape' && $('preview')?.contains(event.target)) fromSearch = false;
   }, true);
   let bubbleFrame=0;
   const updateBubble=()=>{

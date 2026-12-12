@@ -687,6 +687,7 @@ function initializePreferencesPanel() {
     setDocumentWidth(false); applyDocumentPreferences();
   };
   $('preferences-workspace-reset').onclick = () => {
+    preferences.set('versionLimit', 0);
     preferences.set('autoSaveFiles', false);
     preferences.set('restoreSession', true);
     preferences.set('openInEditMode', true);

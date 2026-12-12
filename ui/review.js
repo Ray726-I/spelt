@@ -91,8 +91,9 @@ async function showVersions() {
     if (!dialog.open || generation !== reviewRequest) return;
     const note = versionLimit() ? '' : ' Recording is off in Settings → Workspace.';
     $('review-message').textContent = (rows.length ? 'Choose a save to compare with ' + owner.name + '.' : 'No versions at this file path yet.') + note;
-    for (const row of rows) {
-      reviewRow(new Date(row.time).toLocaleString(), row.bytes.toLocaleString() + ' bytes', () => {
+    for (const [index,row] of rows.entries()) {
+      const detail = index === 0 ? 'Newest snapshot' : index === 1 ? 'Previous snapshot' : index + ' snapshots earlier';
+      reviewRow(new Date(row.time).toLocaleString(), detail + ' · ' + row.bytes.toLocaleString() + ' bytes', () => {
         dialog.close();
         compareVersion(owner,row).catch(toast);
       });

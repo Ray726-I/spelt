@@ -2141,7 +2141,7 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (event.key === 'F11') { event.preventDefault(); invoke('toggle_fullscreen').catch(toast); return; }
-  if (event.key === 'F6' && companionDocument) { event.preventDefault(); const pane=focusedPane==='main'?'companion':'main'; focusPane(pane); $(pane==='main'?'reader-scroll':'companion-scroll').focus(); return; }
+  if (event.key === 'F6' && companionDocument) { event.preventDefault(); switchReadingPane(); return; }
   if (!control) return;
   const key = event.key.toLowerCase();
   if (key === ',' && !event.altKey && !event.shiftKey) {

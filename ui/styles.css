@@ -4613,6 +4613,23 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 .workspace-review { max-height:45vh; overflow:auto; display:grid; gap:12px; margin:18px 0; }
 .workspace-review label { display:flex; gap:12px; align-items:center; justify-content:space-between; }
 .workspace-review span { white-space:pre-line; overflow-wrap:anywhere; flex:1; font-size:13px; }
+#recovery-dialog { width:min(620px,calc(100vw - 32px)); max-width:none; box-sizing:border-box }
+#recovery-discard { margin-right:auto; background:transparent; color:var(--fg); border-color:var(--line) }
+#recovery-discard:hover { color:var(--danger); background:var(--hover) }
+body:has(#recovery-dialog[open]) .recovery-reminder { visibility:hidden }
+@media(max-width:600px) {
+  #recovery-dialog { padding:18px }
+  #recovery-dialog .workspace-actions { display:grid; grid-template-columns:1fr }
+  #recovery-discard { margin:0 0 6px }
+}
+#companion-preview .task-item { list-style:none }
+#companion-preview .task-item input[data-task-index] { width:1em; height:1em; margin:0 .28em 0 -1.6em; vertical-align:-.15em; accent-color:var(--accent); opacity:1 }
+#companion-preview .task-complete { text-decoration:line-through; color:var(--muted) }
+.tableWrapper.clipped-left { --fade-left:transparent }
+.tableWrapper.clipped-right { --fade-right:transparent }
+.tableWrapper:is(.clipped-left,.clipped-right) {
+  mask-image:linear-gradient(to right,var(--fade-left,black),black 16px,black calc(100% - 16px),var(--fade-right,black));
+}
 .workspace-actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
 .workspace-warning.recovery-reminder:not([hidden]) {
   position:fixed;
@@ -4691,6 +4708,9 @@ main { display:flex; flex-direction:column; }
 #pane-divider { flex:0 0 5px; cursor:col-resize; touch-action:none; border-inline:1px solid var(--line); }
 #pane-divider:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
 #companion-preview { padding:28px; }
+#pane-switch { display:none }
+body:has(.has-companion.pane-narrow) #pane-switch { display:inline-flex }
+@media(max-width:850px) { body:has(.has-companion) #pane-switch { display:inline-flex } }
 [data-focused-pane=companion] .companion-head strong::after { content:' · Focused'; font-weight:normal; }
 @media(max-width:850px) { .companion-head { gap:8px; padding:6px 10px; } .companion-head #companion-edit, .companion-head #companion-sync-control { font-size:11px; } }
 @media(max-width:850px) { .has-companion[data-focused-pane=companion] .pane-layout > #reader-scroll { display:none; } .has-companion:not([data-focused-pane=companion]) #reading-companion { display:none; } .has-companion .pane-layout > #reader-scroll { flex:1; } #pane-divider { display:none; } }

@@ -355,6 +355,17 @@ export function createRichEditor(parent, options) {
   // probe below covers the first frame before observer delivery after layout.
   const nearbyTables = new Set(), awaitingTableObservation = new Set();
   let mountedTables = 0, tableGeometryUntil = 0;
+  function updateTableEdges(wrapper) {
+    const remaining = wrapper.scrollWidth - wrapper.clientWidth - wrapper.scrollLeft;
+    wrapper.classList.toggle('clipped-left', wrapper.scrollLeft > 1);
+    wrapper.classList.toggle('clipped-right', remaining > 1);
+  }
+  const tableSize = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const wrapper = entry.target.closest('.tableWrapper');
+      if (wrapper?.isConnected) updateTableEdges(wrapper);
+    }
+  });
   const tableObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     for (const entry of entries) {
       awaitingTableObservation.delete(entry.target);
@@ -392,12 +403,18 @@ export function createRichEditor(parent, options) {
       if (mutation.target instanceof Element && mutation.target.closest('.block-tools')) return true;
       return ignoreMutation(mutation);
     };
+    const grid = table.dom.querySelector('table');
+    tableSize.observe(table.dom);
+    tableSize.observe(grid);
+    table.dom.addEventListener('scroll', () => updateTableEdges(table.dom), {passive:true});
     mountedTables++;
     if (tableObserver) {
       awaitingTableObservation.add(table.dom);
       tableObserver.observe(table.dom);
     }
     table.destroy = () => {
+      tableSize.unobserve(table.dom);
+      tableSize.unobserve(grid);
       mountedTables--;
       tableObserver?.unobserve(table.dom);
       awaitingTableObservation.delete(table.dom);
@@ -5430,11 +5447,13 @@ export function createRichEditor(parent, options) {
   // hovering never dispatches, so the source is never touched by pointing.
   let handleWrapper = null;
   function stableHandle(kind, index, wrapper) {
-    const existing = handlesLayer.firstElementChild;
+    if (handleWrapper !== wrapper) handlesLayer.replaceChildren();
+    const existing = handlesLayer.querySelector('[data-handle-' + kind + ']');
     const key = kind === 'row' ? 'handleRow' : 'handleCol';
     if (handleWrapper === wrapper && existing?.dataset[key] === String(index)) return existing;
     const button = makeHandle(kind, index);
-    handlesLayer.replaceChildren(button);
+    if (existing) existing.replaceWith(button);
+    else handlesLayer.append(button);
     handleWrapper = wrapper;
     return button;
   }
@@ -5443,9 +5462,8 @@ export function createRichEditor(parent, options) {
     const locked = options.isLocked();
     const focusedControl = handlesLayer.contains(document.activeElement)
       || document.activeElement === addRowBtn || document.activeElement === addColBtn;
-    // Keyboard typing inside a table does not itself reveal overlays. Avoid
-    // resolving its map and forcing layout when all chrome stays hidden.
-    if (!hoverAnchor && !focusedControl && !handleDrag && handlesLayer.hidden
+    const cellFocus = mountedTables && view.hasFocus() && isInTable(view.state);
+    if (!cellFocus && !hoverAnchor && !focusedControl && !handleDrag && handlesLayer.hidden
         && addRowBtn.hidden && addColBtn.hidden) return;
     let anchor = null;
     if (hoverAnchor && hoverAnchor.wrapper && hoverAnchor.wrapper.isConnected && hoverAnchor.table) {
@@ -5462,7 +5480,8 @@ export function createRichEditor(parent, options) {
       const info = tableInfo();
       if (info && info.wrapper && info.wrapper.isConnected) anchor = { ...info, zone: 'selection' };
     }
-    if (!anchor || !anchor.wrapper || !anchor.wrapper.isConnected) {
+    addRowBtn.disabled = addColBtn.disabled = locked;
+    if (locked || !anchor || !anchor.wrapper || !anchor.wrapper.isConnected) {
       addRowBtn.hidden = true;
       addColBtn.hidden = true;
       handlesLayer.hidden = true;
@@ -5472,8 +5491,11 @@ export function createRichEditor(parent, options) {
     }
 
     const zone = anchor.zone || 'selection';
-    const showRowHandle = zone === 'left' || (zone === 'selection' && document.activeElement?.dataset?.handleRow !== undefined);
-    const showColHandle = zone === 'top' || (zone === 'selection' && document.activeElement?.dataset?.handleCol !== undefined);
+    const both = zone === 'cell' || (zone === 'selection' && (cellFocus || focusedControl));
+    const showRowHandle = both || zone === 'left';
+    const showColHandle = both || zone === 'top';
+    if (!showRowHandle) handlesLayer.querySelector('[data-handle-row]')?.remove();
+    if (!showColHandle) handlesLayer.querySelector('[data-handle-col]')?.remove();
     const showAddRow = zone === 'bottom' || (zone === 'selection' && document.activeElement === addRowBtn);
     const showAddCol = zone === 'right' || (zone === 'selection' && document.activeElement === addColBtn);
     if (!showRowHandle && !showColHandle && !showAddRow && !showAddCol) {
@@ -5494,7 +5516,6 @@ export function createRichEditor(parent, options) {
     const rowCell = r === null ? null : cellDomAt(anchor, r, 0)?.getBoundingClientRect();
     const colCell = c === null ? null : cellDomAt(anchor, 0, c)?.getBoundingClientRect();
     const addSize = window.matchMedia('(pointer: coarse)').matches ? 44 : 28;
-    addRowBtn.disabled = addColBtn.disabled = locked;
     addRowBtn.hidden = !showAddRow;
     addColBtn.hidden = !showAddCol;
     if (showAddRow) {
@@ -5980,6 +6001,7 @@ export function createRichEditor(parent, options) {
     },
     destroy() {
       suspend();
+      tableSize.disconnect();
       tableObserver?.disconnect();
       widgetObserver?.disconnect();
       nearbyTables.clear(); awaitingTableObservation.clear();

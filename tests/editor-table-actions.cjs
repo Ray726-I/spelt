@@ -15,6 +15,8 @@ const { openEditor } = require('./editor-browser.cjs');
       await page.mouse.move(...point);
     };
     await page.locator('#preview td').first().click();
+    await page.locator('[data-handle-row="1"]:visible').waitFor({timeout:1500});
+    assert.ok(await page.locator('[data-handle-col="0"]').isVisible(), 'cell hover reveals both grips');
     const appendRow = page.locator('.folio-table-add[data-table-append="row"]');
     const appendColumn = page.locator('.folio-table-add[data-table-append="column"]');
     await hoverEdge('bottom'); await appendRow.waitFor({ state: 'visible' });

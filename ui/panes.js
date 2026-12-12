@@ -9,6 +9,7 @@ function focusedDocument() { return focusedPane === 'companion' && companionDocu
 function focusPane(pane) {
   if (focusedPane !== pane) cancelPrintPreparation();
   focusedPane = pane; $('document-view').dataset.focusedPane = pane;
+  $('pane-switch').textContent = pane === 'main' ? 'Companion · F6' : 'Main · F6';
   companionMachine.update({ focused: pane === 'companion' }, 'focus');
   $('reading-companion').setAttribute('aria-label', `Reading companion${pane === 'companion' ? ', focused' : ''}`);
   syncDocumentMode();
@@ -172,6 +173,18 @@ async function renderReadingCompanion() {
     reusableDiagrams.get(source).push(host);
   }
   root.innerHTML = typeof result === 'string' ? result : result.html || '';
+  for (const box of root.querySelectorAll('input[type=checkbox][data-task-index]')) {
+    const item = box.closest('li');
+    if (!item) continue;
+    item.classList.add('task-item');
+    box.disabled = true;
+    if (!box.checked) continue;
+    // Keep nested tasks independent of their parent's completion state.
+    const label = document.createElement('span');
+    label.className = 'task-complete';
+    while (box.nextSibling && !box.nextSibling.matches?.('ul,ol')) label.append(box.nextSibling);
+    box.after(label);
+  }
   companionProjectedGeneration = generation;
   if (!result?.namespacedIds) prefixCompanionIds(root);
   wrapCompanionImages(root);
@@ -274,7 +287,14 @@ async function mountTransferredDocument({ token, document: captured }) {
   if (!document.activeElement || document.activeElement === document.body) $('reader-scroll').focus({ preventScroll: true });
   scheduleAutomaticSave(current);
 }
+function switchReadingPane() {
+  if (!companionDocument) return;
+  const pane = focusedPane === 'main' ? 'companion' : 'main';
+  focusPane(pane);
+  $(pane === 'main' ? 'reader-scroll' : 'companion-scroll').focus();
+}
 function initializePanes() {
+  $('pane-switch').onclick = switchReadingPane;
   const main = $('reader-scroll'), parent = main.parentElement;
   const split = document.createElement('div'); split.className = 'pane-layout'; main.before(split); split.append(main);
   const divider = document.createElement('div'); divider.id='pane-divider'; divider.role='separator'; divider.tabIndex=0; divider.hidden=true; divider.setAttribute('aria-label','Resize reading panes'); divider.setAttribute('aria-orientation','vertical'); divider.setAttribute('aria-valuemin','25'); divider.setAttribute('aria-valuemax','75');

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { openEditor } = require('./editor-browser.cjs');
 const source = ['# Report', '', 'Ordinary text here.', '', '<details>', '<summary>Outside</summary>', '',
   '<details>', '<summary>Inside</summary>', '', 'The transect average.', '', '</details>', '', '</details>', '',
-  '```mermaid', 'graph TD', 'A-->B', '```', ''].join('\n');
+  '```mermaid', 'graph TD', 'A-->B', '```', '', '- [x] Done', '- [ ] Pending', ''].join('\n');
 
 (async () => {
   const s = await openEditor(source);
@@ -29,6 +29,8 @@ const source = ['# Report', '', 'Ordinary text here.', '', '<details>', '<summar
     assert.ok(await page.locator('.selection-format').isHidden());
     await page.evaluate(() => { showReadingCompanion(current); });
     await page.locator('#companion-preview details').first().waitFor();
+    assert.equal(await page.locator('#companion-preview .task-complete').count(), 1);
+    assert.equal(await page.locator('#companion-preview .task-item input:disabled').count(), 2);
     await page.evaluate(() => openCompanionFind());
     await page.locator('#companion-find input').fill('transect');
     await page.waitForFunction(() => companionMatches.length > 0);

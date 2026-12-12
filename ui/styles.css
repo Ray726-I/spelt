@@ -4799,6 +4799,9 @@ body:has(.has-companion.pane-narrow) #pane-switch { display:inline-flex }
 .selection-format-button[aria-pressed="true"][data-mixed="true"] { background:color-mix(in srgb,var(--accent) 45%,transparent); }
 .selection-format-button:disabled { opacity:.38; cursor:default; }
 .selection-format-separator { flex:none; width:1px; height:18px; margin:0 3px; background:var(--line); }
+#line-number { display:block; width:100%; padding:8px; margin:8px 0 20px; color:var(--fg); background:var(--bg); border:1px solid var(--line); font:inherit }
+#source-position { white-space:nowrap; font:inherit; color:var(--muted) }
+.status-start:has(#source-position:not([hidden])) :is(#reading-time,.status-divider) { display:none }
 #reading-progress { font-variant-numeric:tabular-nums; color:var(--muted); }
 @media(pointer:coarse) { .outline-disclosure,.tab-scroll,.find-option,.selection-format-button { min-width:44px; min-height:44px; } }
 @media print { .selection-format,#reading-progress,.tab-scroll { display:none!important; } }

@@ -402,6 +402,7 @@ function scheduleSelectionStats() {
   clearTimeout(selectionTimer);
   const generation = ++selectionGeneration;
   selectionTimer = setTimeout(async () => {
+    updateSourcePosition();
     const label = $('selection-count');
     let text = '';
     if (focusedPane === 'main' && documentMode === 'source') {

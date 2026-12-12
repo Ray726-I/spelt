@@ -290,9 +290,10 @@ function syncDocumentMode() {
       button.disabled = !documentWritable() || documentMode === 'reading' || (!editor && !usableSource);
     }
     if (action === 'find') button.disabled = !current.active && !activeFolder;
-    if (action === 'back') button.disabled = documentNavigationIndex <= 0;
-    if (action === 'forward') button.disabled = documentNavigationIndex >= documentNavigation.length - 1;
+    if (action === 'line') button.disabled = !current.active;
   });
+  syncVisitButtons();
+  updateSourcePosition();
   if (typeof scheduleNativeMenuSync === 'function') scheduleNativeMenuSync();
 }
 function setDocumentMode(next) {
@@ -388,6 +389,7 @@ function recordDocumentNavigation(path) {
 }
 function navigateDocumentHistory(direction) {
   return enqueue(async () => {
+    if (restorePlace(direction)) return;
     const target = documentNavigationIndex + direction;
     if (target < 0 || target >= documentNavigation.length) return;
     navigatingHistory = true;
@@ -906,7 +908,7 @@ function runAppAction(action) {
     reading: () => setDocumentMode(documentMode === 'reading' ? 'edit' : 'reading'), focus: toggleFocus, fullscreen: () => invoke('toggle_fullscreen'),
     'zoom-in': () => zoomWindow(.1), 'zoom-out': () => zoomWindow(-.1), 'zoom-reset': () => zoomWindow(0, true),
     back: () => navigateDocumentHistory(-1), forward: () => navigateDocumentHistory(1),
-    heading: () => { if (focusedPane === 'companion') focusPane('companion'); setOutline(true); $('outline-items').querySelector('button')?.focus(); },
+    heading: () => openCommands('headings'), line: goToLine,
     top: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = 0; }, bottom: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),
     documentation: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt#readme' }),

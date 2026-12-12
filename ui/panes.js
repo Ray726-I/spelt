@@ -44,7 +44,7 @@ function refreshCompanionOutline() {
     if (!entry) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'outline-link';
       entry = { key, button };
-      button.onclick = () => entry.element.scrollIntoView({ block: 'start' });
+      button.onclick = () => { rememberPlace(); entry.element.scrollIntoView({ block: 'start' }); };
     }
     entry.element = heading; entry.text = heading.textContent; entry.level = Number(heading.tagName.slice(1));
     entry.button.textContent = entry.text; entry.button.title = entry.text; entry.button.dataset.level = entry.level;
@@ -362,7 +362,10 @@ function initializePanes() {
     button.append(icon(symbol)); button.onclick = () => navigateCompanionFind(direction);
     $('companion-find-close').before(button);
   }
-  reader.onclick=e=>{const anchor=e.target.closest('a');if(anchor){e.preventDefault();if(anchor.getAttribute('href')?.startsWith('#'))document.getElementById(anchor.getAttribute('href').slice(1))?.scrollIntoView();else { const href = anchor.getAttribute('href'); if (/^(https?:|mailto:)/i.test(href)) invoke('open_link', {url:href}).catch(toast); else { const doc = companionDocument; enqueue(() => openDocumentLink(doc.documentId, href)); } }}};
+  reader.onclick=e=>{const anchor=e.target.closest('a');if(anchor){e.preventDefault();if(anchor.getAttribute('href')?.startsWith('#')){
+    const target = document.getElementById(anchor.getAttribute('href').slice(1));
+    if (target && reader.contains(target)) { rememberPlace(); target.scrollIntoView(); }
+  } else { const href = anchor.getAttribute('href'); if (/^(https?:|mailto:)/i.test(href)) invoke('open_link', {url:href}).catch(toast); else { const doc = companionDocument; enqueue(() => openDocumentLink(doc.documentId, href)); } }}};
   main.addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('document-source').addEventListener('scroll', scheduleCompanionSync, { passive: true });
   $('companion-sync').addEventListener('change', scheduleCompanionSync);

@@ -127,6 +127,7 @@ function createEditorOutlineEntry(key) {
   const button = document.createElement('button'); button.className = 'outline-link'; button.tabIndex = -1;
   const entry = { button, key };
   button.onclick = () => {
+    rememberPlace();
     const caret = headingCaretOffset(entry.offset);
     if (documentMode === 'source') { jumpToSource(caret); setActiveOutline(outlineEntries.indexOf(entry), { instant: true }); return; }
     // Claim the highlight first so rapid scroll events from this jump do

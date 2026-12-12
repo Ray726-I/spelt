@@ -58,6 +58,7 @@ const GO: &[(&str, &str, Option<&str>)] = &[
     ("back", "Back", None),
     ("forward", "Forward", None),
     ("heading", "Go to Heading", None),
+    ("line", "Go to Line…", None),
     ("top", "Go to Top", None),
     ("bottom", "Go to Bottom", None),
 ];

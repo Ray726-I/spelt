@@ -1183,6 +1183,7 @@ function allCommands() {
     { label: 'Toggle outline', icon: 'outline', action: () => runAppAction('outline') },
     { label: 'Go back', icon: 'arrow-left', action: () => runAppAction('back') },
     { label: 'Go forward', icon: 'arrow-right', action: () => runAppAction('forward') },
+    { label: 'Go to line…', shortcut: 'Ctrl+G', icon: 'code', action: goToLine },
     { label: 'Go to heading', icon: 'outline', action: () => runAppAction('heading') },
     { label: 'Go to top', icon: 'arrow-up', action: () => runAppAction('top') },
     { label: 'Go to bottom', icon: 'arrow-down', action: () => runAppAction('bottom') }
@@ -1268,12 +1269,15 @@ function commandRow(command, index) {
   button.onclick = () => executeCommand(filteredRows.findIndex(row => row.element === button));
   return { command, element: button };
 }
+let showingHeadings = false;
 function buildCommandRows() {
-  const list = commandScope === 'themes' ? themeCommands()
+  showingHeadings = isHeadingScope();
+  const list = showingHeadings ? headingCommands()
+    : commandScope === 'themes' ? themeCommands()
     : commandScope === 'files' ? quickOpenCommands()
     : commandScope === 'documents' ? [...documents.values()].map(doc => ({ label: doc.name, detail: doc.path || 'Unsaved document', icon: 'file', action: () => enqueue(() => activateDocument(doc)) }))
     : allCommands();
-  if (commandScope === 'files' || commandScope === 'documents') {
+  if (!isHeadingScope() && (commandScope === 'files' || commandScope === 'documents')) {
     for (const [command, qualifier] of fileQualifiers(list)) command.qualifier = qualifier;
   }
   commandRows = list.map((command, index) => commandScope === 'files' ? { command, index, element: null, searchText: `${command.label} ${command.detail || ''}`.toLocaleLowerCase() } : { ...commandRow(command, index), index });
@@ -1326,10 +1330,14 @@ $('command-results').addEventListener('scroll', () => {
     if (commandScope === 'files' && $('command-dialog').open) updateActiveCommand(false);
   });
 }, { passive: true });
+function isHeadingScope() {
+  return commandScope === 'headings' || (commandScope === 'files' && $('command-search').value.startsWith('@'));
+}
 function filterCommands() {
-  const query = $('command-search').value.trim().toLocaleLowerCase();
+  const headings = isHeadingScope();
+  const query = $('command-search').value.slice(headings && commandScope === 'files' ? 1 : 0).trim().toLocaleLowerCase();
   if (!query) filteredRows = commandRows.slice();
-  else if (commandScope === 'files') {
+  else if (commandScope === 'files' && !headings) {
     filteredRows = commandRows.map(row => ({row, score: row.command.label.toLocaleLowerCase().includes(query)
       ? 10000 + fuzzyFileScore(query, row.command.label.toLocaleLowerCase()) : fuzzyFileScore(query, row.searchText)}))
       .filter(item => item.score >= 0).sort((a,b)=>b.score-a.score).map(item=>item.row);
@@ -1351,8 +1359,8 @@ function filterCommands() {
   selectedCommand = Math.max(0, Math.min(selectedCommand, filteredRows.length - 1));
   filteredRows.forEach((row, index) => { row.position = index; });
   $('command-empty').hidden = filteredRows.length > 0;
-  $('command-empty').textContent = commandScope === 'files' ? 'No matching files in the open folder or tabs' : commandScope === 'documents' ? 'No open documents' : 'No matching commands';
-  $('command-scope').textContent = commandScope === 'files' ? 'Quick open' : commandScope === 'themes' ? 'Appearance' : commandScope === 'documents' ? 'Open documents' : query ? 'Search results' : 'Commands';
+  $('command-empty').textContent = headings ? 'No matching headings' : commandScope === 'files' ? 'No matching files in the open folder or tabs' : commandScope === 'documents' ? 'No open documents' : 'No matching commands';
+  $('command-scope').textContent = headings ? 'Headings' : commandScope === 'files' ? 'Quick open' : commandScope === 'themes' ? 'Appearance' : commandScope === 'documents' ? 'Open documents' : query ? 'Search results' : 'Commands';
   $('palette-hint').hidden = commandScope !== 'themes';
   $('command-results').scrollTop = 0;
   updateActiveCommand();
@@ -1365,7 +1373,7 @@ function openCommands(scope = 'commands') {
   commandScope = scope;
   selectedCommand = 0;
   $('command-search').value = '';
-  $('command-search').placeholder = scope === 'files' ? 'Search folder files…' : scope === 'themes' ? 'Search themes…' : scope === 'documents' ? 'Search open documents…' : 'Search commands…';
+  $('command-search').placeholder = scope === 'headings' ? 'Search headings…' : scope === 'files' ? 'Search files or type @ for headings…' : scope === 'themes' ? 'Search themes…' : scope === 'documents' ? 'Search open documents…' : 'Search commands…';
   buildCommandRows();
   // Opening Appearance lands on the theme that is already applied, so the
   // checked row and the highlighted row agree.
@@ -1407,7 +1415,11 @@ function executeCommand(index) {
   requestAnimationFrame(() => setTimeout(run, 0));
   setTimeout(run, 120);
 }
-$('command-search').addEventListener('input', () => { selectedCommand = 0; filterCommands(); });
+$('command-search').addEventListener('input', () => {
+  if (commandScope === 'files' && isHeadingScope() !== showingHeadings) buildCommandRows();
+  selectedCommand = 0;
+  filterCommands();
+});
 $('command-dialog').addEventListener('keydown', event => {
   if (event.isComposing) return;
   const focusedOption = event.target.closest?.('.command-item');
@@ -1879,8 +1891,11 @@ function followHeadingLink(fragment) {
   let id; try { id = decodeURIComponent(fragment.replace(/^#/, '')); } catch { return; }
   const heading = outlineEntries.find(entry => entry.id === id) ||
     outlineEntries.find(entry => entry.id === `doc-${id}`);
-  if (heading) { jumpToSource(headingCaretOffset(heading.offset)); heading.element?.scrollIntoView({ block: 'start' }); }
-  else $('preview').querySelector('#' + CSS.escape(id))?.scrollIntoView({ block: 'start' });
+  if (heading) { rememberPlace(); jumpToSource(headingCaretOffset(heading.offset)); heading.element?.scrollIntoView({ block: 'start' }); }
+  else {
+    const target = $('preview').querySelector('#' + CSS.escape(id));
+    if (target) { rememberPlace(); target.scrollIntoView({ block:'start' }); }
+  }
 }
 const MARKDOWN_LINK_PATH = /\.(?:md|markdown|mdown|mdtxt)$/i;
 const EXECUTABLE_ATTACHMENT_PATH = /\.(?:app|appimage|bat|cmd|com|command|csh|desktop|dll|dmg|exe|hta|jar|jnlp|js|jse|ksh|lnk|mjs|msi|msp|pkg|ps1|run|scr|sh|url|vb|vbe|vbs|wsf|wsh|zsh)$/i;
@@ -2125,6 +2140,11 @@ document.addEventListener('keydown', event => {
   const control = event.ctrlKey || event.metaKey;
   if (control && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'a') { event.preventDefault(); openCommands('documents'); return; }
   if (event.defaultPrevented) return;
+  if (!control && event.altKey && !event.shiftKey && ['ArrowLeft','ArrowRight'].includes(event.key) && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    navigateDocumentHistory(event.key === 'ArrowLeft' ? -1 : 1);
+    return;
+  }
   if (!control && !['Escape', 'F11', 'F6'].includes(event.key)) return;
   // Any modal dialog owns the keyboard. Keeping a hard-coded list here let
   // shortcuts fire behind Folio Lab, the tree-move dialog and the diagram
@@ -2150,6 +2170,7 @@ document.addEventListener('keydown', event => {
     else closePreferencesPanel(true);
     return;
   }
+  if (!event.altKey && !event.shiftKey && key === 'g' && current.active) { event.preventDefault(); goToLine(); return; }
   if (!event.altKey && !event.shiftKey && key === 'p') { event.preventDefault(); openCommands('files'); return; }
   if (!event.altKey && !event.shiftKey && ['1','2','3'].includes(key) && current.active) { event.preventDefault(); setDocumentMode({1:'reading',2:'edit',3:'source'}[key]); return; }
   if (!event.altKey && key === '\\' && current.active) { event.preventDefault(); companionDocument ? closeReadingCompanion() : showReadingCompanion(); return; }

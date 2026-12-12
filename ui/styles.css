@@ -4455,7 +4455,7 @@ body.focus-mode .app-menubar { display:none; }
 #print-source-fallback { display:none; }
 @media print {
   body { display:block; height:auto; overflow:visible; background:white; color:black; }
-  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#autosave-warning,#toast,dialog,.folio-table-tools,.math-edit,.code-table-toggle,#document-tabs,#pane-divider,.companion-head,#companion-find { display:none!important; }
+  .app-menubar,.headerbar,#statusbar,.navigation-rail,.sidebar,.sidebar-resizer,#find-bar,#replace-bar,#workspace-search-results,.editor-note,.disk-banner,#autosave-warning,#recovery-warning,#toast,dialog,.folio-table-tools,.math-edit,.code-table-toggle,#document-tabs,#pane-divider,.companion-head,#companion-find { display:none!important; }
   #workspace,#document-view,.document-body,.pane-layout,#reader-scroll { display:block!important; height:auto; overflow:visible; }
   body:not([data-print-pane="companion"]) #reading-companion,
   body:is([data-print-pane="companion"],[data-print-pane="source"]) #reader-scroll { display:none!important; }
@@ -4596,6 +4596,28 @@ button.editor-trailing-input { display: block; text-align: left; cursor: text; }
 .workspace-review label { display:flex; gap:12px; align-items:center; justify-content:space-between; }
 .workspace-review span { white-space:pre-line; overflow-wrap:anywhere; flex:1; font-size:13px; }
 .workspace-actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
+.workspace-warning.recovery-reminder:not([hidden]) {
+  position:fixed;
+  z-index:19;
+  right:16px;
+  bottom:44px;
+  max-width:calc(100vw - 32px);
+  padding:5px 6px 5px 12px;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--panel);
+  box-shadow:0 2px 8px #0002;
+  gap:4px
+}
+.recovery-reminder .button.small {
+  min-height:28px;
+  padding:3px 7px;
+  color:var(--read-accent,var(--accent));
+  background:transparent;
+  border-color:transparent
+}
+.recovery-reminder .button.small:hover { background:var(--hover) }
+body:has(#toast:not([hidden])) .recovery-reminder { visibility:hidden }
 .workspace-warning { padding:8px 18px; color:var(--fg); background:var(--hover); border-bottom:1px solid var(--line); font-size:12px; }
 .workspace-warning:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
 #autosave-warning { flex-shrink:0; max-height:24vh; overflow:auto; overflow-wrap:anywhere; }

@@ -4,12 +4,15 @@ const documents = documentSessions.documents, documentSaves = documentSessions.p
 let unnamedNumber = 0;
 const recoveryWarnings = new Map();
 let renderedAutomaticSaveNotice = '';
-let availableRecoveryIds = new Set(), renderedRecoveryNotice = '';
+let availableDrafts = new Map(), renderedRecoveryNotice = '';
+// A dismissal acknowledges only the listed revisions. Recovery data stays in
+// the native store and is always available through File > Recover documents.
+let dismissedDrafts = preferences.get('dismissedRecoveryRevisions', {});
 const recoveryWriter = new RecoveryWriter(invoke, (message, documentId, retry = null) => {
   if (message) recoveryWarnings.set(documentId, { message, retry });
   else {
     recoveryWarnings.delete(documentId);
-    if (recoveryWriter.states.get(documentId)?.discarded) availableRecoveryIds.delete(documentId);
+    if (recoveryWriter.states.get(documentId)?.discarded) availableDrafts.delete(documentId);
   }
   renderRecoveryNotice();
   if (documentId && focusedDocument()?.documentId === documentId) updateTitle();
@@ -19,19 +22,22 @@ function renderRecoveryNotice() {
   const warnings = [...recoveryWarnings];
   const [warningId, warning] = warnings.find(([, entry]) => entry.retry) || warnings[0] || [];
   const message = warning?.message;
-  const recoveryAvailable = availableRecoveryIds.size > 0;
-  const signature = JSON.stringify([warningId, message, Boolean(warning?.retry), recoveryAvailable]);
+  const count = availableDrafts.size;
+  const remind = [...availableDrafts].some(([id, revision]) => dismissedDrafts?.[id] !== revision);
+  const signature = JSON.stringify([warningId, message, Boolean(warning?.retry), count, remind]);
   if (signature === renderedRecoveryNotice) return;
   renderedRecoveryNotice = signature;
   const hadFocus = notice.contains(document.activeElement);
   notice.replaceChildren();
-  notice.hidden = !message && !recoveryAvailable;
+  notice.hidden = !message && !remind;
+  notice.classList.toggle('recovery-reminder', !message);
+  notice.setAttribute('role', message ? 'alert' : 'status');
   if (notice.hidden) {
     if (hadFocus) ($('save').hidden ? $('new') : $('save')).focus({ preventScroll: true });
     return;
   }
   const label = document.createElement('span');
-  label.textContent = message ? `Recovery protection is unavailable. ${message}` : 'You have unfinished work to recover.';
+  label.textContent = message ? `Recovery protection is unavailable. ${message}` : `${count} unsaved ${count === 1 ? 'draft' : 'drafts'}`;
   notice.append(label);
   const action = (label, run) => {
     const button = document.createElement('button');
@@ -46,7 +52,21 @@ function renderRecoveryNotice() {
     notice.append(button);
   };
   if (warning?.retry) action('Retry now', () => recoveryWarnings.get(warningId)?.retry?.());
-  if (recoveryAvailable) action('Recover documents…', reviewRecovery);
+  if (count) action(message ? 'Recover documents…' : 'Review', reviewRecovery);
+  if (!message) {
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'icon-button tiny';
+    dismiss.title = 'Dismiss recovery notice';
+    dismiss.setAttribute('aria-label', dismiss.title);
+    dismiss.append(icon('close'));
+    dismiss.onclick = () => {
+      dismissedDrafts = Object.fromEntries(availableDrafts);
+      preferences.set('dismissedRecoveryRevisions', dismissedDrafts);
+      renderRecoveryNotice();
+    };
+    notice.append(dismiss);
+  }
   if (hadFocus) notice.querySelector('button')?.focus({ preventScroll: true });
 }
 function setDocumentSaveStatus(doc, value) {
@@ -839,9 +859,9 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
     return;
   }
   drafts = Array.isArray(drafts) ? drafts.filter(draft => draft && !documents.has(draft.documentId)) : [];
-  availableRecoveryIds = new Set(drafts.map(draft => draft.documentId));
+  availableDrafts = new Map(drafts.map(draft => [draft.documentId, draft.revision]));
   renderRecoveryNotice();
-  if (!availableRecoveryIds.size) {
+  if (!availableDrafts.size) {
     if (!quiet) toast('No unfinished drafts to recover.');
     return;
   }
@@ -896,7 +916,7 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
     rows.append(card);
   }
   const selectedIds = () => [...rows.querySelectorAll('input:checked')].map(check => check.value);
-  const forgetDraft = id => { availableRecoveryIds.delete(id); renderRecoveryNotice(); };
+  const forgetDraft = id => { availableDrafts.delete(id); renderRecoveryNotice(); };
   return new Promise(resolve => {
     let settled = false;
     const onClose = () => { if (!dialog.open) finish(); };

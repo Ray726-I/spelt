@@ -2258,10 +2258,8 @@ async function start() {
   }
   else {
     const mainWindow = workspaceWindowLabel === 'main';
-    const reviewBeforeRestore = mainWindow && !launchPaths.length;
-    void (reviewBeforeRestore ? reviewRecovery({ quiet: true }) : Promise.resolve())
-      .then(() => restoreStartupWorkspace(startupLayout, launchPaths))
-      .then(() => mainWindow && !reviewBeforeRestore && reviewRecovery({ quiet: true, defer: true }))
+    void restoreStartupWorkspace(startupLayout, launchPaths)
+      .then(() => mainWindow && reviewRecovery({ quiet: true, defer: true }))
       .catch(toast);
   }
   await window.__TAURI__.webview?.getCurrentWebview?.()?.onDragDropEvent?.(event => {

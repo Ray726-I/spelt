@@ -437,7 +437,22 @@ tokenizer.core.ruler.after('inline', 'folio_structure', state => {
         if (/^\$\d/.test(match) && /[-.,]\$$/.test(match)) return match;
         return ' '.repeat(match.length);
       }) : raw;
-      if (/\[\^[^\]]+\]|\[\[[^\]]*\]\]|==(?=\S)(?:(?!==)[^\n])+?(?<=\S)==|(?<![+\p{L}\p{N}_])\+\+(?=\S)(?:(?!\+\+)[^\n])+?(?<=\S)\+\+(?![+\p{L}\p{N}_])|(?:^|\n)\s*:\s|(?:^|\n)>\s*\[!|\^[^\s^]+\^|(?<!~)~[^~\n]+~(?!~)|(?<!\\):[a-z_][a-z0-9_+-]*:/iu.test(extensionCandidate)) {
+      const extension = /\[\^[^\]]+\]|\[\[[^\]]*\]\]|==(?=\S)(?:(?!==)[^\n])+?(?<=\S)==|(?<![+\p{L}\p{N}_])\+\+(?=\S)(?:(?!\+\+)[^\n])+?(?<=\S)\+\+(?![+\p{L}\p{N}_])|(?:^|\n)\s*:\s|(?:^|\n)>\s*\[!|\^[^\s^]+\^|(?<!~)~[^~\n]+~(?!~)|(?<!\\):[a-z_][a-z0-9_+-]*:/iu;
+      let unsupported = extension.test(extensionCandidate);
+      if (unsupported && token.type === 'table_open') {
+        // Each cell is an independent inline context. Literal code such as
+        // `~15` | `~25` must not form a subscript across the cell boundary.
+        unsupported = false;
+        for (let j = i + 1; j < containerMerged.length && containerMerged[j].type !== 'table_close'; j++) {
+          const cell = containerMerged[j];
+          if (cell.type !== 'inline') continue;
+          const text = cell.children.map(child =>
+            child.type === 'code_inline' || child.type === 'math_inline' ? 'x' : child.content || child.markup
+          ).join('');
+          if (extension.test(text)) { unsupported = true; break; }
+        }
+      }
+      if (unsupported) {
         const fallback = new state.Token('raw_block', '', 0); fallback.content = raw; fallback.map = token.map;
         result.push(fallback);
         // Skip the whole original block by nesting depth.  Synthetic level-0

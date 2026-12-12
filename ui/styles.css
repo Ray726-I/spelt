@@ -96,21 +96,28 @@
 .folio-table-handles[hidden] { display:none; }
 .folio-table-handle { position:absolute; display:grid; place-items:center; width:24px; height:24px; margin:0; padding:0; border:0; border-radius:4px; background:transparent; color:var(--muted); cursor:grab; user-select:none; -webkit-user-select:none; pointer-events:auto; opacity:1; }
 .folio-table-handle:active { cursor:grabbing; }
-.folio-table-handle.drop-target { opacity:1; color:var(--accent-ink,#fff); background:var(--accent); border-color:transparent; }
 .folio-table-handles:hover .folio-table-handle,.folio-table-handle:hover,.folio-table-handle:focus-visible,.folio-table-handle.dragging { opacity:1; }
 .folio-table-handle:hover { color:var(--fg); background:var(--hover); }
 .folio-table-handle:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
 .folio-table-handle:disabled { opacity:0; cursor:default; }
-.folio-table-grip { display:block; font:500 15px/1 var(--font-ui); pointer-events:none; }
+/* A grip for reordering, visually distinct from the adjacent width arrows. */
+.folio-table-grip {
+  display:block; width:15px; height:10px; pointer-events:none;
+  background:radial-gradient(circle,currentColor 1.15px,transparent 1.5px) 0 0 / 5px 5px;
+}
+.folio-table-handle-row .folio-table-grip { width:10px; height:15px }
+@media(forced-colors:active) { .folio-table-grip { forced-color-adjust:none; color:ButtonText } }
 .folio-table-drop-line { position:fixed; inset:auto; z-index:31; margin:0; padding:0; border:0; border-radius:2px; background:var(--accent); pointer-events:none; }
+.folio-table-drop-line::before,.folio-table-drop-line::after {
+  content:""; position:absolute; width:7px; height:7px; border-radius:50%; background:inherit;
+}
+.folio-table-drop-line::before { top:-2.5px; left:-2.5px }
+.folio-table-drop-line::after { bottom:-2.5px; right:-2.5px }
 .folio-table-drop-line[hidden] { display:none; }
-.folio-table-drag-preview,.folio-table-drag-source { position:fixed; z-index:32; box-sizing:border-box; margin:0; padding:0; pointer-events:none; border:2px solid var(--accent); border-radius:3px; }
-.folio-table-drag-source { z-index:29; border-style:dashed; background:color-mix(in srgb,var(--accent) 8%,transparent); }
-.markdown.folio-table-drag-preview { max-width:none; margin:0; padding:0; overflow:hidden; opacity:.95; background:var(--panel); box-shadow:0 8px 24px #0004; will-change:transform; }
-.markdown.folio-table-drag-preview table { width:100%; margin:0; border-collapse:collapse; table-layout:fixed; }
-.markdown.folio-table-drag-preview th,.markdown.folio-table-drag-preview td { box-sizing:border-box; }
-.markdown.folio-table-drag-preview p { margin:0; }
-@media(prefers-reduced-motion:reduce) { .markdown.folio-table-drag-preview { transition:none; } }
+.folio-table-drag-preview,.folio-table-drag-source { position:fixed; z-index:30; box-sizing:border-box; margin:0; padding:0; pointer-events:none; border:1px solid color-mix(in srgb,var(--accent) 65%,transparent); border-radius:3px; }
+.folio-table-drag-source { z-index:29; border:0; background:color-mix(in srgb,var(--accent) 10%,transparent); }
+.folio-table-drag-preview { will-change:transform; background:color-mix(in srgb,var(--accent) 5%,transparent); }
+.folio-table-handle { touch-action:none; }
 .folio-table-menu { position:fixed; inset:auto; z-index:30; min-width:196px; max-width:min(260px,calc(100vw - 32px)); overflow:visible; margin:0; padding:6px; border:1px solid var(--line); border-radius:7px; background:var(--panel); box-shadow:0 8px 24px #0003; }
 .folio-table-menu:focus { outline:none; }
 .folio-table-menu button { display:flex; align-items:center; gap:12px; width:100%; min-height:32px; box-sizing:border-box; padding:6px 10px; border:0; border-radius:4px; background:transparent; color:var(--fg); font:500 12.5px/1.4 var(--font-ui); text-align:left; white-space:nowrap; cursor:pointer; }

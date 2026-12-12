@@ -488,7 +488,23 @@
         inner.style.width = `${size.width}px`;
         size.height = Math.max(1, copy.getBoundingClientRect().height);
       }
-      openAtReadableSize(); return;
+      openAtReadableSize();
+      if (host.matches('.tableWrapper')) {
+        const frame = drawing;
+        host.dispatchEvent(new CustomEvent('folio:expand-table', { detail: {
+          dialog, viewport, table: () => inner.firstElementChild,
+          redraw() {
+            if (!dialog.open || drawing !== frame || origin !== host) return;
+            const grid = renderedContent(host);
+            if (!grid) { close(); return; }
+            inner.replaceChildren(viewerCopy(grid));
+            size.height = Math.max(1, inner.offsetHeight);
+            frame.style.height = size.height * scale + 'px';
+            canvas.style.height = size.height * scale + GUTTER + 'px';
+          }
+        } }));
+      }
+      return;
     }
     const viewBox = svg.viewBox?.baseVal, rect = svg.getBoundingClientRect();
     size = { width: viewBox?.width || svg.width?.baseVal?.value || rect.width || 300,

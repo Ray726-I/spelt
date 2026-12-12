@@ -60,6 +60,15 @@ assert.equal(centeredModel.doc.child(0).firstChild.firstChild.attrs.align, 'cent
 assert.equal(centeredModel.doc.child(0).child(1).firstChild.attrs.align, 'center');
 assert.equal(updateSource(centeredModel.doc, centeredModel).source, centeredSource);
 
+// Literal tildes in adjacent code spans must not disable table editing.
+for (const cells of ['| `~15.4` | `~25.4` |', '| ``~a`b`` | `:smile:` |', '| `~1` and `~2` | `==a==` |']) {
+  const source = '| Time | Value |\n| --- | --- |\n' + cells + '\n';
+  const parsed = parseSource(source);
+  assert.equal(parsed.doc.firstChild.type.name, 'table', cells);
+  assert.equal(updateSource(parsed.doc, parsed).source, source);
+}
+assert.equal(parseSource('| A | B |\n|---|---|\n| `~x` | ==true== |\n').doc.firstChild.type.name, 'raw_block');
+
 // A table that genuinely contains extension syntax becomes one raw block; its
 // nested table tokens are skipped by nesting depth, not by synthetic levels.
 const extensionTableSource = '| A |\n|:---:|\n| :smile: |\n';

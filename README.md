@@ -64,6 +64,8 @@ Click an image or diagram to inspect it, or focus it and press Enter or Space. L
 
 Hover over a block or tab to its upper-right controls. **Use full width** widens just that block within its pane. Select it again to restore the reading column. For display math, **Enlarge formula in place** increases the formula size by 50%. Tables, display equations, Mermaid diagrams and code examples also have an **Expand** button that opens the viewer.
 
+In Edit mode, drag the six-dot handle at the left or top edge of a Markdown table to move a row or column. The line marks the insertion point. Release to move or press Escape to cancel. The same handles work in the expanded table, where Undo and Redo apply to the moves made while it is open.
+
 Use **Wrap lines** on a code block or escaped HTML example to switch between soft wrapping and horizontal scrolling. This affects only that block. Changing the code wrap preference resets all blocks to the new default. Right-click a rendered HTML block and choose **Edit Markdown** to edit the original source.
 
 ### Choose a file picker

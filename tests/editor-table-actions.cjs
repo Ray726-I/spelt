@@ -82,12 +82,11 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.mouse.move(start.x + start.width / 2, target.y + target.height - 1, { steps: 12 });
     await page.locator('.folio-table-drag-preview').waitFor({ state: 'visible' });
     assert.equal(await page.locator('.folio-table-drag-source').count(), 1, 'drag marks the original row');
-    const liveReorder = await page.evaluate(() => [...document.querySelectorAll('#preview tr')].map(row => {
-      const style = getComputedStyle(row.querySelector('th,td'));
-      return { hidden: style.visibility === 'hidden', shifted: style.transform !== 'none' };
-    }));
-    assert.ok(liveReorder.some(row => row.hidden), 'the dragged row is hidden while it follows the pointer');
-    assert.ok(liveReorder.some(row => row.shifted), 'neighbouring rows move aside before the drop');
+    assert.equal(await page.locator('.folio-table-drag-preview *').count(), 0, 'drag uses a lightweight outline');
+    assert.ok(await page.locator('.folio-table-drop-line').isVisible());
+    assert.ok(await page.locator('#preview tr > *').evaluateAll(cells => cells.every(cell =>
+      getComputedStyle(cell).visibility === 'visible' && getComputedStyle(cell).transform === 'none')));
+    assert.equal(await page.evaluate(() => current.content), source, 'no changes until drop');
     await page.mouse.up();
     assert.equal(await page.locator('#preview tr').nth(1).locator('td').first().innerText(), 'Beta', 'dragging a row changes its order');
     assert.equal(await page.locator('style[data-folio-table-live]').count(), 0, 'row drag removes its scoped animation styles');
@@ -97,7 +96,7 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.keyboard.press('Control+z');
     await page.waitForFunction(text => current.content === text, source);
 
-    // Columns use the same live gap: neighbouring columns slide before drop.
+    // Columns use the same outline and insertion line.
     await page.locator('#preview td').first().click();
     await hoverEdge('top');
     const dragColumn = page.locator('[data-handle-col="0"]');
@@ -107,12 +106,11 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.mouse.down();
     await page.mouse.move(tableBox.x + tableBox.width + 4, tableBox.y + tableBox.height / 2, { steps: 12 });
     await page.locator('.folio-table-drag-preview').waitFor({ state: 'visible' });
-    const liveColumns = await page.evaluate(() => [...document.querySelectorAll('#preview tr')].map(row => [...row.children].map(cell => {
-      const style = getComputedStyle(cell);
-      return { hidden: style.visibility === 'hidden', shifted: style.transform !== 'none' };
-    })));
-    assert.ok(liveColumns.every(row => row.some(cell => cell.hidden)), 'the dragged column is hidden while it follows the pointer');
-    assert.ok(liveColumns.every(row => row.some(cell => cell.shifted)), 'neighbouring columns move aside before the drop');
+    assert.equal(await page.locator('.folio-table-drag-preview *').count(), 0, 'drag uses a lightweight outline');
+    assert.ok(await page.locator('.folio-table-drop-line').isVisible());
+    assert.ok(await page.locator('#preview tr > *').evaluateAll(cells => cells.every(cell =>
+      getComputedStyle(cell).visibility === 'visible' && getComputedStyle(cell).transform === 'none')));
+    assert.equal(await page.evaluate(() => current.content), source, 'no changes until drop');
     await page.mouse.up();
     assert.deepEqual(await page.locator('#preview tr').first().locator('th').allTextContents(), ['Score', 'Name'], 'dragging a column changes its order');
     assert.equal(await page.locator('style[data-folio-table-live]').count(), 0, 'column drag removes its scoped animation styles');

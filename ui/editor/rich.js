@@ -5,6 +5,7 @@ import { keymap } from 'prosemirror-keymap';
 import { baseKeymap, macBaseKeymap, toggleMark, setBlockType, wrapIn, lift, chainCommands, exitCode } from 'prosemirror-commands';
 import { splitListItem, sinkListItem, liftListItem, wrapInList } from 'prosemirror-schema-list';
 import { fixTables, goToNextCell, addRowAfter, addRowBefore, addColumnAfter, addColumnBefore, deleteRow, deleteColumn, deleteTable, TableView, TableMap, findCell, CellSelection, selectedRect, moveTableColumn, isInTable, cellAround, nextCell } from 'prosemirror-tables';
+import { attachTableGrips } from './expanded-table.js';
 import { tableOperation, moveTableRowTo, pasteTableCells } from './table-operations.js';
 import { inputRules, wrappingInputRule, textblockTypeInputRule, InputRule } from 'prosemirror-inputrules';
 import MarkdownIt from 'markdown-it';
@@ -361,8 +362,11 @@ export function createRichEditor(parent, options) {
       else nearbyTables.delete(entry.target);
     }
   }, { root: parent.closest('.reader-scroll'), rootMargin: '60px' }) : null;
-  function tableView(node) {
+  function tableView(node, editorView, getPos) {
     const table = new TableView(node, 80);
+    table.dom.addEventListener('folio:expand-table', event => {
+      if (!options.isLocked()) attachExpandedTable(table.dom, getPos, event.detail);
+    });
     const updateDeferredLayout = node => {
       const simple = node.childCount <= 8 && node.content.content.every(row =>
         row.childCount <= 6 && row.content.content.every(cell => {
@@ -4541,7 +4545,7 @@ export function createRichEditor(parent, options) {
   }
   function sameHover(a, b) {
     if (!a || !b) return false;
-    return a.wrapper === b.wrapper && a.row === b.row && a.col === b.col && a.zone === b.zone;
+    return a.table === b.table && a.wrapper === b.wrapper && a.row === b.row && a.col === b.col && a.zone === b.zone;
   }
   // Edge zones are 30px strips; controls sit flush on the table edge so the
   // pointer crosses straight from the table onto the control with no gap.
@@ -4749,7 +4753,6 @@ export function createRichEditor(parent, options) {
     btn.setAttribute('aria-expanded', 'false');
     const grip = document.createElement('span');
     grip.className = 'folio-table-grip';
-    grip.textContent = kind === 'row' ? '↕' : '↔';
     grip.setAttribute('aria-hidden', 'true');
     btn.append(grip);
     btn.addEventListener('mousedown', event => event.preventDefault());
@@ -4800,174 +4803,92 @@ export function createRichEditor(parent, options) {
       refocusHandle(kind, Math.max(0, Math.min(info.width - 1, index + step)));
     }
   }
-  function createDragPreview(drag) {
-    const { info, kind, from } = drag;
-    const cells = [];
-    for (let r = 0; r < info.height; r++) {
-      if (kind === 'row' && r !== from) continue;
-      for (let c = 0; c < info.width; c++) {
-        if (kind === 'col' && c !== from) continue;
-        const cell = cellDomAt(info, r, c);
-        if (cell) cells.push(cell);
-      }
+  function attachExpandedTable(wrapper, getPos, viewer) {
+    function info() {
+      if (suspended || options.isLocked() || !wrapper.isConnected || !view.dom.contains(wrapper)) return null;
+      const pos = getPos();
+      if (pos == null || view.nodeDOM(pos) !== wrapper) return null;
+      const table = view.state.doc.nodeAt(pos);
+      const map = TableMap.get(table);
+      return { table, map, wrapper, tableStart: pos + 1, height: map.height, width: map.width, row: 0, col: 0 };
     }
-    if (!cells.length) return;
-    const first = cells[0].getBoundingClientRect(), last = cells.at(-1).getBoundingClientRect();
-    const rect = { left: first.left, top: first.top, width: last.right - first.left, height: last.bottom - first.top };
-    const preview = document.createElement('div');
-    preview.className = 'markdown folio-table-drag-preview'; preview.setAttribute('aria-hidden', 'true');
-    const table = document.createElement('table');
-    let row;
-    cells.forEach((cell, index) => {
-      if (kind === 'col' || index === 0) { row = document.createElement('tr'); table.append(row); }
-      const clone = cell.cloneNode(true), box = cell.getBoundingClientRect();
-      clone.style.width = `${box.width}px`; clone.style.minWidth = `${box.width}px`;
-      clone.style.height = `${box.height}px`; clone.classList.remove('selectedCell');
-      clone.removeAttribute('id'); clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
-      row.append(clone);
+    const source = info();
+    if (!source || !rectangularTableGuard(source)) return;
+    hoverAnchor = null;
+    handlesLayer.hidden = addRowBtn.hidden = addColBtn.hidden = true;
+    attachTableGrips(viewer, {
+      info, start: startHandleDrag, move: moveTableItem, undo: options.undo,
+      dragging: () => Boolean(handleDrag), cancel: () => endHandleDrag(false)
     });
-    preview.append(table);
-    const style = getComputedStyle(cells[0]);
-    Object.assign(preview.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`,
-      height: `${rect.height}px`, fontSize: style.fontSize, fontFamily: style.fontFamily, lineHeight: style.lineHeight });
-    const outline = document.createElement('div'); outline.className = 'folio-table-drag-source';
-    outline.setAttribute('aria-hidden', 'true');
-    Object.assign(outline.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
-    document.body.append(outline, preview);
-    drag.preview = preview; drag.outline = outline; drag.origin = rect;
   }
-  function finishDragPreview(drag, destination) {
-    drag?.outline?.remove();
-    if (!drag?.preview) return;
-    const preview = drag.preview;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { preview.remove(); return; }
-    const rect = destination || drag.origin;
-    const from = getComputedStyle(preview).transform;
-    const animation = preview.animate([
-      { transform: from, opacity: .95 },
-      { transform: `translate(${rect.left - drag.origin.left}px, ${rect.top - drag.origin.top}px)`, opacity: .2 }
-    ], { duration: 180, easing: 'ease-out', fill: 'forwards' });
-    animation.finished.then(() => preview.remove(), () => preview.remove());
-  }
-  function rowColEdges(info) {
-    const wrapRect = info.wrapper.getBoundingClientRect();
-    const rows = [], cols = [];
-    for (let r = 0; r < info.height; r++) {
-      const dom = cellDomAt(info, r, 0);
-      const b = dom ? dom.getBoundingClientRect() : null;
-      rows.push(b ? b.bottom : wrapRect.top + wrapRect.height * ((r + 1) / info.height));
+  // Snapshot only the moving axis. The grid stays still until drop, so each
+  // pointer frame needs just a transform and a binary search of cell centers.
+  function startHandleDrag(kind, index, event, expanded = null) {
+    if (handleDrag || options.isLocked() || !view || event.button !== 0) return;
+    const info = expanded ? expanded.info() : actionInfo();
+    if (!info || !rectangularTableGuard(info)) return;
+    const grid = expanded ? expanded.table() : info.wrapper.querySelector('table');
+    const row = kind === 'row';
+    const items = row ? grid.rows : grid.rows[0].cells;
+    if (items.length < 2 || items.length !== (row ? info.height : info.width)) return;
+    const bounds = grid.getBoundingClientRect();
+    const reader = expanded?.viewport || view.dom.closest('.reader-scroll');
+    const pane = reader.getBoundingClientRect();
+    const scroller = row ? reader : expanded?.viewport || info.wrapper;
+    const scrollAxis = row ? 'scrollTop' : 'scrollLeft';
+    const clip = expanded ? pane : info.wrapper.getBoundingClientRect();
+    const begin = row ? Math.max(bounds.left, clip.left) : Math.max(bounds.top, pane.top);
+    const end = row ? Math.min(bounds.right, clip.right) : Math.min(bounds.bottom, pane.bottom);
+    const stops = [row ? bounds.top : bounds.left];
+    for (const item of items) {
+      const box = item.getBoundingClientRect();
+      stops.push(row ? box.bottom : box.right);
     }
-    for (let c = 0; c < info.width; c++) {
-      const dom = cellDomAt(info, 0, c);
-      const b = dom ? dom.getBoundingClientRect() : null;
-      cols.push(b ? b.right : wrapRect.left + wrapRect.width * ((c + 1) / info.width));
-    }
-    return { top: wrapRect.top, left: wrapRect.left, bottom: wrapRect.bottom, right: wrapRect.right, rows, cols };
-  }
-  function slotFromCoord(boundaries, edge, coord) {
-    let slot = 0;
-    const stops = [edge].concat(boundaries);
-    while (slot < stops.length - 1 && coord >= stops[slot + 1]) slot++;
-    return slot;
-  }
-  function startHandleDrag(kind, index, event) {
-    if (options.isLocked() || !view) return;
-    if (event.button !== 0) return;
-    const info = actionInfo();
-    if (!info || !info.wrapper) return;
-    if ((kind === 'row' ? info.height : info.width) < 2) return;
     event.preventDefault();
-    if (!rectangularTableGuard(info)) return;
-    try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch {}
-    handleDrag = { kind, from: index, slot: index, live: false, edges: rowColEdges(info), info,
-      startX: event.clientX, startY: event.clientY };
+    const button = event.currentTarget;
+    try { button.setPointerCapture(event.pointerId); } catch {}
+    handleDrag = { kind, from: index, live: false, info, grid, stops, begin, end, button, expanded,
+      scroller, scrollAxis, initialScroll: scroller[scrollAxis], pointerId: event.pointerId, startX: event.clientX, startY: event.clientY };
   }
-  function moveTargetFor(drag) {
-    const count = drag.kind === 'row' ? drag.edges.rows.length : drag.edges.cols.length;
-    const slot = Math.max(0, Math.min(count, drag.slot));
-    if (slot === drag.from || slot === drag.from + 1) return -1;
-    return slot > drag.from ? slot - 1 : slot;
-  }
-  // Invalid destinations and merged tables drop as a no-op.
-  function guardedDropTarget(drag) {
-    const target = moveTargetFor(drag);
-    if (target < 0) return -1;
-    const info = (drag.info && drag.info.wrapper && drag.info.wrapper.isConnected) ? drag.info : tableInfo();
-    if (!info) return -1;
-    const guard = rectangularTableGuard(info);
-    if (!guard) return -1;
-    return target;
-  }
-  // Live row/column reordering: keep the document untouched, but shift the
-  // actual cells aside under a transition so the insertion gap follows the
-  // pointer before the drop commits. The rules live in a scoped style element
-  // and the table carries the scope class; TableView ignores attributes on the
-  // table itself, so this cannot trigger an editor DOM repair mid-drag.
-  let liveReorderSerial = 0;
-  function resetLiveReorder(drag) {
-    drag?.liveStyle?.remove();
-    drag?.liveTable?.classList.remove(drag.liveClass);
-    if (drag) { drag.liveStyle = null; drag.liveTable = null; drag.liveClass = null; }
-  }
-  function paintLiveReorder(drag, target) {
-    if (!drag?.info?.wrapper?.isConnected) return;
-    if (drag.liveStyle && drag.paintedSlot === drag.slot && drag.paintedTarget === target) return;
-    drag.paintedSlot = drag.slot; drag.paintedTarget = target;
-    if (!drag.liveStyle) {
-      const table = drag.info.wrapper.querySelector('table');
-      if (!table) return;
-      drag.liveClass = `folio-table-live-${++liveReorderSerial}`;
-      drag.liveTable = table;
-      table.classList.add(drag.liveClass);
-      drag.liveStyle = document.createElement('style');
-      drag.liveStyle.setAttribute('data-folio-table-live', '');
-      document.head.append(drag.liveStyle);
+  function createDragPreview(drag) {
+    const { begin, end, stops, from, kind } = drag;
+    const row = kind === 'row';
+    const length = stops[from + 1] - stops[from];
+    const layer = drag.expanded?.dialog || document.body;
+    function outline(className) {
+      const el = document.createElement('div');
+      el.className = className;
+      el.setAttribute('aria-hidden', 'true');
+      Object.assign(el.style, {
+        left: (row ? begin : stops[from]) + 'px', top: (row ? stops[from] : begin) + 'px',
+        width: (row ? end - begin : length) + 'px', height: (row ? length : end - begin) + 'px'
+      });
+      layer.append(el);
+      return el;
     }
-    const base = `.${drag.liveClass} tbody > tr > * { transition:transform .16s cubic-bezier(.2,.7,.3,1); will-change:transform }\n`
-      + `@media(prefers-reduced-motion:reduce) { .${drag.liveClass} tbody > tr > * { transition:none } }`;
-    if (drag.outline) drag.outline.hidden = target >= 0;
-    if (target < 0) { drag.liveStyle.textContent = base; return; }
-    const stops = [drag.kind === 'row' ? drag.edges.top : drag.edges.left]
-      .concat(drag.kind === 'row' ? drag.edges.rows : drag.edges.cols);
-    const sourceSize = stops[drag.from + 1] - stops[drag.from];
-    const movingDown = drag.slot > drag.from + 1;
-    const movingUp = drag.slot < drag.from;
-    const rules = [base];
-    const count = drag.kind === 'row' ? drag.info.height : drag.info.width;
-    for (let index = 0; index < count; index++) {
-      let shift = 0;
-      if (drag.kind === 'row') {
-        if (movingDown && index > drag.from && index < drag.slot) shift = -sourceSize;
-        else if (movingUp && index >= drag.slot && index < drag.from) shift = sourceSize;
-      } else {
-        if (movingDown && index > drag.from && index < drag.slot) shift = -sourceSize;
-        else if (movingUp && index >= drag.slot && index < drag.from) shift = sourceSize;
-      }
-      if (!shift && index !== drag.from) continue;
-      const declarations = [];
-      if (shift) declarations.push(drag.kind === 'row' ? `transform:translateY(${shift}px)` : `transform:translateX(${shift}px)`);
-      if (index === drag.from) declarations.push('visibility:hidden');
-      const selector = drag.kind === 'row'
-        ? `.${drag.liveClass} tbody > tr:nth-child(${index + 1}) > *`
-        : `.${drag.liveClass} tbody > tr > *:nth-child(${index + 1})`;
-      rules.push(`${selector} { ${declarations.join(';')} }`);
-    }
-    drag.liveStyle.textContent = rules.join('\n');
+    drag.outline = outline('folio-table-drag-source');
+    drag.preview = outline('folio-table-drag-preview');
+    if (drag.expanded) layer.append(dropLine);
   }
-  function paintDropHandle(target) {
-    try {
-      for (const btn of handlesLayer.querySelectorAll('.folio-table-handle')) {
-        const isRow = btn.hasAttribute('data-handle-row');
-        const mine = Number(isRow ? btn.getAttribute('data-handle-row') : btn.getAttribute('data-handle-col'));
-        const matches = target >= 0 && handleDrag &&
-          ((handleDrag.kind === 'row') === isRow) && mine === target;
-        btn.classList.toggle('drop-target', Boolean(matches));
-      }
-    } catch {}
+  function moveTableItem(info, kind, from, target) {
+    if (!info || !view || options.isLocked() || !info.wrapper.isConnected ||
+        view.state.doc.nodeAt(info.tableStart - 1) !== info.table || !rectangularTableGuard(info)) return false;
+    const row = kind === 'row';
+    if (target < 0 || target >= (row ? info.height : info.width) || target === from) return false;
+    hoverAnchor = null;
+    if (!selectTableCell(row ? from : info.row, row ? info.col : from, info)) return false;
+    const moved = runTableCommand(row ? moveTableRowTo(from, target) : moveTableColumn({ from, to: target }));
+    if (!moved) return false;
+    const next = tableInfo();
+    if (next) selectTableCell(row ? target : next.row, row ? next.col : target, next);
+    releaseBookmark(); tabSelection = null;
+    window.getSelection()?.removeAllRanges();
+    syncFolioHighlight();
+    return true;
   }
   function onHandlePointerMove(event) {
-    if (!handleDrag) return;
-    handleDrag.pending = { clientX: event.clientX, clientY: event.clientY };
+    if (!handleDrag || event.pointerId !== handleDrag.pointerId) return;
+    handleDrag.pending = handleDrag.point = { clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId };
     if (handleDrag.frame) return;
     const drag = handleDrag;
     drag.frame = requestAnimationFrame(() => {
@@ -4979,80 +4900,58 @@ export function createRichEditor(parent, options) {
     });
   }
   function paintHandleDrag(event) {
-    if (!handleDrag) return;
     const drag = handleDrag;
-    if (!drag.live && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
+    const { kind, stops, begin, end, from } = drag;
+    const row = kind === 'row';
+    const point = row ? event.clientY : event.clientX;
+    const delta = point - (row ? drag.startY : drag.startX);
+    const scroll = drag.scroller[drag.scrollAxis] - drag.initialScroll;
+    if (!drag.live && Math.abs(delta) < 4) return;
     if (!drag.live) createDragPreview(drag);
     drag.live = true;
-    if (drag.preview) drag.preview.style.transform = `translate(${drag.kind === 'col' ? event.clientX - drag.startX : 0}px, ${drag.kind === 'row' ? event.clientY - drag.startY : 0}px)`;
-    const coord = drag.kind === 'row' ? event.clientY : event.clientX;
-    const boundaries = drag.kind === 'row' ? drag.edges.rows : drag.edges.cols;
-    const edge = drag.kind === 'row' ? drag.edges.top : drag.edges.left;
-    drag.slot = slotFromCoord(boundaries, edge, coord);
-    const target = moveTargetFor(drag);
-    if (target < 0 || !drag.info.wrapper.isConnected) { dropLine.hidden = true; paintDropHandle(-1); paintLiveReorder(drag, -1); return; }
-    const wrapRect = drag.edges;
-    if (drag.kind === 'row') {
-      const stops = [drag.edges.top].concat(drag.edges.rows);
-      const y = stops[Math.max(0, Math.min(stops.length - 1, drag.slot))];
-      dropLine.style.left = `${Math.round(wrapRect.left)}px`;
-      dropLine.style.width = `${Math.round(Math.max(0, wrapRect.right - wrapRect.left))}px`;
-      dropLine.style.top = `${Math.round(y - 1)}px`;
-      dropLine.style.height = '2px';
-      dropLine.style.bottom = '';
-    } else {
-      const stops = [drag.edges.left].concat(drag.edges.cols);
-      const x = stops[Math.max(0, Math.min(stops.length - 1, drag.slot))];
-      dropLine.style.top = `${Math.round(wrapRect.top)}px`;
-      dropLine.style.height = `${Math.round(Math.max(0, wrapRect.bottom - wrapRect.top))}px`;
-      dropLine.style.left = `${Math.round(x - 1)}px`;
-      dropLine.style.width = '2px';
-      dropLine.style.bottom = '';
+    drag.preview.style.transform = row ? `translateY(${delta}px)` : `translateX(${delta}px)`;
+    if (drag.scroll !== scroll) {
+      drag.outline.style.transform = row ? `translateY(${-scroll}px)` : `translateX(${-scroll}px)`;
     }
-    dropLine.hidden = false;
-    paintDropHandle(target);
-    paintLiveReorder(drag, target);
+    let low = 0, high = stops.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (point + scroll < (stops[mid] + stops[mid + 1]) / 2) high = mid;
+      else low = mid + 1;
+    }
+    if (drag.slot === low && drag.scroll === scroll) return;
+    drag.scroll = scroll;
+    drag.slot = low;
+    drag.target = low > from ? low - 1 : low;
+    dropLine.hidden = drag.target === from;
+    const edge = stops[low] - scroll - 1;
+    Object.assign(dropLine.style, {
+      left: (row ? begin : edge) + 'px', top: (row ? edge : begin) + 'px',
+      width: (row ? end - begin : 2) + 'px', height: (row ? 2 : end - begin) + 'px'
+    });
   }
   function endHandleDrag(commit) {
     const drag = handleDrag;
-    if (drag?.frame) cancelAnimationFrame(drag.frame);
-    if (commit && drag?.pending) paintHandleDrag(drag.pending);
-    resetLiveReorder(drag);
+    if (!drag) return;
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    if (commit && drag.pending) paintHandleDrag(drag.pending);
     handleDrag = null;
     dropLine.hidden = true;
-    paintDropHandle(-1);
-    if (drag?.live) {
-      try {
-        suppressHandleClick = { el: document.querySelector(`[data-handle-${drag.kind}="${drag.from}"]`), t: performance.now() };
-      } catch { suppressHandleClick = null; }
+    if (drag.expanded) document.body.append(dropLine);
+    drag.preview?.remove();
+    drag.outline?.remove();
+    if (!drag.live) return;
+    suppressHandleClick = { el: drag.button, t: performance.now() };
+    if (!commit || !drag.grid.isConnected) return;
+    if (moveTableItem(drag.info, drag.kind, drag.from, drag.target)) {
+      if (drag.expanded) drag.expanded.refresh(drag.kind, drag.target);
+      else refocusHandle(drag.kind, drag.target);
     }
-    if (!drag || !commit || !drag.live) { finishDragPreview(drag); return; }
-    const target = guardedDropTarget(drag);
-    if (target < 0 || !view || options.isLocked()) { finishDragPreview(drag); return; }
-    hoverAnchor = null;
-    const info = (drag.info && drag.info.wrapper && drag.info.wrapper.isConnected) ? drag.info : tableInfo();
-    if (info) {
-      if (drag.kind === 'row') selectTableCell(drag.from, info.col, info);
-      else selectTableCell(info.row, drag.from, info);
-    }
-    const moved = drag.kind === 'row'
-      ? runTableCommand(moveTableRowTo(drag.from, target))
-      : runTableCommand(moveTableColumn({ from: drag.from, to: target }));
-    let destination = null;
-    if (moved) {
-      const next = tableInfo();
-      if (next) destination = cellDomAt(next, drag.kind === 'row' ? target : 0, drag.kind === 'col' ? target : 0)?.getBoundingClientRect();
-      if (next) selectTableCell(drag.kind === 'row' ? target : next.row, drag.kind === 'col' ? target : next.col, next);
-      releaseBookmark(); tabSelection = null;
-      window.getSelection()?.removeAllRanges();
-      syncFolioHighlight();
-      refocusHandle(drag.kind, target);
-    }
-    finishDragPreview(drag, destination);
   }
   function onHandlePointerUp(event) {
-    if (!handleDrag) return;
+    if (!handleDrag || event.pointerId !== handleDrag.pointerId) return;
     event.preventDefault();
+    handleDrag.pending = event;
     endHandleDrag(true);
   }
   function onHandlePointerCancel() {
@@ -5503,7 +5402,7 @@ export function createRichEditor(parent, options) {
     return button;
   }
   function syncTableChrome(rectangles) {
-    if (!view) return;
+    if (!view || handleDrag) return;
     const locked = options.isLocked();
     const focusedControl = handlesLayer.contains(document.activeElement)
       || document.activeElement === addRowBtn || document.activeElement === addColBtn;
@@ -5534,7 +5433,7 @@ export function createRichEditor(parent, options) {
       closeTableMenu();
       return;
     }
-    if (handleDrag && !tableInfo()) { endHandleDrag(false); return; }
+
     const zone = anchor.zone || 'selection';
     const showRowHandle = zone === 'left' || (zone === 'selection' && document.activeElement?.dataset?.handleRow !== undefined);
     const showColHandle = zone === 'top' || (zone === 'selection' && document.activeElement?.dataset?.handleCol !== undefined);
@@ -5589,14 +5488,20 @@ export function createRichEditor(parent, options) {
     if (showColHandle) {
       const btn = stableHandle('col', c, anchor.wrapper);
       btn.disabled = locked;
-      const x = colCell ? colCell.left + colCell.width / 2 : wrapRect.left + wrapRect.width * ((c + 0.5) / anchor.width);
-      btn.style.left = `${Math.round(x - 12)}px`;
+      const x = colCell
+        ? (Math.max(colCell.left, wrapRect.left) + Math.min(colCell.right, wrapRect.right)) / 2
+        : wrapRect.left + wrapRect.width * ((c + 0.5) / anchor.width);
+      // Keep the last visible column's drag handle clear of the view controls.
+      const tools = anchor.wrapper.querySelector(':scope > .block-tools')?.getBoundingClientRect();
+      const left = Math.max(wrapRect.left, Math.min(x - 12, tools ? tools.left - 28 : wrapRect.right - 24));
+      btn.style.left = `${Math.round(left)}px`;
       btn.style.top = `${Math.round(Math.max(8, wrapRect.top - 30))}px`;
     }
   }
   let tableChromeFrame = 0;
   const syncTableChromeOnScroll = () => {
     if (!mountedTables) return;
+    if (handleDrag?.point) { onHandlePointerMove(handleDrag.point); return; }
     tableGeometryUntil = performance.now() + 100;
     const focused = handlesLayer.contains(document.activeElement) ||
       document.activeElement === addRowBtn || document.activeElement === addColBtn;
@@ -5792,6 +5697,7 @@ export function createRichEditor(parent, options) {
     window.addEventListener('pointercancel', releaseSelectionGuard, { signal });
     window.addEventListener('blur', releaseSelectionGuard, { signal });
     window.addEventListener('blur', endTaskDrag, { signal });
+    window.addEventListener('blur', onHandlePointerCancel, { signal });
     document.addEventListener('selectionchange', syncFolioHighlight, { signal });
     document.addEventListener('pointerdown', dismissPopup, { capture: true, signal });
   }

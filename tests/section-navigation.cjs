@@ -28,6 +28,8 @@ const { openEditor } = require('./editor-browser.cjs');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => $('source-position').textContent === 'Ln 7, Col 1');
     assert.equal(await page.evaluate(() => sourceCaret($('document-source')).head),source.indexOf('Details 0'));
+    assert.ok(await page.evaluate(() => $('source-position').getBoundingClientRect().left < $('line-ending').getBoundingClientRect().left),
+      'line and column separate the word-count divider from the line-ending divider');
     assert.equal(await page.evaluate(() => current.content),source);
     await page.evaluate(() => showReadingCompanion(current));
     await page.locator('#companion-preview h3').first().waitFor();

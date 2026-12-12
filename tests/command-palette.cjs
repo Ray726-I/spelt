@@ -39,7 +39,7 @@ const { openEditor } = require('./editor-browser.cjs');
       'Change theme…'
     ], 'themes stay inside the Appearance submenu');
     await page.locator('#command-search').fill('nord');
-    assert.equal(await page.locator('#command-list .command-label').filter({hasText:'Theme: Nord'}).count(), 0, 'theme names are not exposed in the main command search');
+    assert.equal(await page.locator('#command-list .command-label').filter({hasText:'Theme: Nord'}).count(), 1, 'theme names are directly searchable');
     await page.locator('#command-search').fill('chthm');
     assert.equal(await page.locator('#command-list .command-label').first().textContent(), 'Change theme…', 'abbreviated command finds the intended action');
     await page.locator('#command-search').fill('ctrl+shift+f');

@@ -408,9 +408,8 @@ function renderTabs(appendedDoc = null) {
     list.append(buildTabItem(appendedDoc, list, false));
   } else {
     list.replaceChildren();
-    const names = new Map();
-    for (const doc of docs) names.set(doc.name, (names.get(doc.name) || 0) + 1);
-    for (const doc of docs) list.append(buildTabItem(doc, list, names.get(doc.name) > 1));
+    const labels = fileQualifiers(docs);
+    for (const doc of docs) list.append(buildTabItem(doc, list, labels.get(doc)));
     selectedTab = null;
   }
   syncActiveTab(append);
@@ -425,13 +424,17 @@ function renderTabs(appendedDoc = null) {
   const newFocus = focusedId && $(focusedId);
   if (newFocus) (closeFocused ? newFocus.parentElement.querySelector('.tab-close') : newFocus).focus({ preventScroll: true });
 }
-function buildTabItem(doc, list, duplicates) {
+function buildTabItem(doc, list, qualifier) {
   const tab = document.createElement('button'); tab.className = 'document-tab'; tab.type = 'button'; tab.role = 'tab';
   tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
   tab.title = doc.path || doc.originalPath || doc.name;
   updateTabDirtyState(doc, documentIsDirty(doc), tab);
   tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
-  label.textContent = doc.name + (duplicates && doc.path ? ` — ${basename(dirname(doc.path))}` : ''); tab.append(label);
+  label.textContent = qualifier ? qualifier + ' / ' + doc.name : doc.name;
+  const dot = document.createElement('i');
+  dot.className = 'tab-unsaved';
+  dot.setAttribute('aria-hidden', 'true');
+  tab.append(label, dot);
   tab.onclick = event => {
     if (suppressTabClick) { suppressTabClick = false; event.preventDefault(); return; }
     requestTabActivation(doc, { pointer: event.detail > 0 });

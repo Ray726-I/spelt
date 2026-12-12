@@ -1243,7 +1243,12 @@ function commandRow(command, index) {
   if (command.detail) {
     const detail = document.createElement('span');
     detail.className = 'command-detail';
-    detail.textContent = command.detail;
+    detail.textContent = command.qualifier || command.detail;
+    if (command.qualifier) {
+      detail.classList.add('file-qualifier');
+      button.title = command.detail;
+      button.setAttribute('aria-label', command.label + ', ' + command.detail);
+    }
     button.append(detail);
   }
   if (command.selected !== undefined) {
@@ -1268,6 +1273,9 @@ function buildCommandRows() {
     : commandScope === 'files' ? quickOpenCommands()
     : commandScope === 'documents' ? [...documents.values()].map(doc => ({ label: doc.name, detail: doc.path || 'Unsaved document', icon: 'file', action: () => enqueue(() => activateDocument(doc)) }))
     : allCommands();
+  if (commandScope === 'files' || commandScope === 'documents') {
+    for (const [command, qualifier] of fileQualifiers(list)) command.qualifier = qualifier;
+  }
   commandRows = list.map((command, index) => commandScope === 'files' ? { command, index, element: null, searchText: `${command.label} ${command.detail || ''}`.toLocaleLowerCase() } : { ...commandRow(command, index), index });
 }
 const COMMAND_WINDOW_SIZE = 60;
@@ -1322,7 +1330,8 @@ function filterCommands() {
   const query = $('command-search').value.trim().toLocaleLowerCase();
   if (!query) filteredRows = commandRows.slice();
   else if (commandScope === 'files') {
-    filteredRows = commandRows.map(row => ({row, score: fuzzyFileScore(query, row.searchText)}))
+    filteredRows = commandRows.map(row => ({row, score: row.command.label.toLocaleLowerCase().includes(query)
+      ? 10000 + fuzzyFileScore(query, row.command.label.toLocaleLowerCase()) : fuzzyFileScore(query, row.searchText)}))
       .filter(item => item.score >= 0).sort((a,b)=>b.score-a.score).map(item=>item.row);
   } else {
     const scoreField = (value, priority) => {
@@ -1330,7 +1339,12 @@ function filterCommands() {
       const text = value.toLocaleLowerCase(), score = fuzzyFileScore(query, text);
       return score < 0 ? -1 : score + priority + (text.includes(query) ? 10000 : 0);
     };
-    filteredRows = commandRows.map(row => ({row, score: Math.max(
+    let candidates = commandRows;
+    if (commandScope === 'commands' && query.length >= 2 && query !== 'theme') {
+      const matches = themeCommands().filter(theme => theme.label.slice(7).toLocaleLowerCase().includes(query.replace(/^theme: /, '')));
+      candidates = commandRows.concat(matches.map((theme, i) => commandRow(theme, commandRows.length + i)));
+    }
+    filteredRows = candidates.map(row => ({row, score: Math.max(
       scoreField(row.command.label, 1000), scoreField(row.command.shortcut, 800), scoreField(row.command.detail, 0)
     )})).filter(item => item.score >= 0).sort((a,b)=>b.score-a.score).map(item=>item.row);
   }

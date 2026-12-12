@@ -289,6 +289,7 @@ function syncDocumentMode() {
       const usableSource = documentLimited && documentMode === 'source';
       button.disabled = !documentWritable() || documentMode === 'reading' || (!editor && !usableSource);
     }
+    if (action === 'versions') button.disabled = !focusedDocument()?.path;
     if (action === 'find') button.disabled = !current.active && !activeFolder;
     if (['line', 'last-edit', 'check-links'].includes(action)) button.disabled = !current.active;
   });
@@ -510,6 +511,7 @@ function schedulePreferenceRange(id, value) {
 function applyDocumentPreferences() {
   if (preferenceFrame) { cancelAnimationFrame(preferenceFrame); preferenceFrame = 0; }
   pendingPreferenceRanges.clear();
+  $('preference-versions').value = String(versionLimit());
   $('preference-auto-save').checked = preferences.get('autoSaveFiles', false) === true;
   $('preference-restore-session').checked = preferences.get('restoreSession', true) !== false;
   $('preference-open-edit').checked = preferences.get('openInEditMode', true) !== false;
@@ -660,6 +662,8 @@ function initializePreferencesPanel() {
       if (id === 'preference-font-size') status(`Document text: ${fontSize} px`);
     });
   }
+  $('preference-versions').onchange = event => preferences.set('versionLimit', Number(event.target.value));
+  $('clear-versions').onclick = () => { closePreferencesPanel(); clearVersions(null).catch(toast); };
   $('preference-auto-save').onchange = event => { preferences.set('autoSaveFiles', event.target.checked); for (const doc of documents.values()) scheduleAutomaticSave(doc); };
   $('preference-restore-session').onchange = event => preferences.set('restoreSession', event.target.checked);
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
@@ -908,7 +912,7 @@ function runAppAction(action) {
     reading: () => setDocumentMode(documentMode === 'reading' ? 'edit' : 'reading'), focus: toggleFocus, fullscreen: () => invoke('toggle_fullscreen'),
     'zoom-in': () => zoomWindow(.1), 'zoom-out': () => zoomWindow(-.1), 'zoom-reset': () => zoomWindow(0, true),
     back: () => navigateDocumentHistory(-1), forward: () => navigateDocumentHistory(1),
-    'last-edit': goToLastEdit, 'check-links': checkLinks,
+    versions: showVersions, 'last-edit': goToLastEdit, 'check-links': checkLinks,
     heading: () => openCommands('headings'), line: goToLine,
     top: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = 0; }, bottom: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),

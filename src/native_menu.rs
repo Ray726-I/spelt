@@ -26,6 +26,7 @@ const FILE: &[(&str, &str, Option<&str>)] = &[
     ("save", "Save", Some("Cmd+S")),
     ("check-links", "Check Local Links…", None),
     ("save-as", "Save As…", Some("Cmd+Shift+S")),
+    ("versions", "Local Versions…", None),
     ("recovery", "Recover Documents…", None),
     ("close", "Close File", None),
     ("move-window", "Move Tab to New Window", None),

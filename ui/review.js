@@ -57,3 +57,54 @@ async function checkLinks() {
     if (generation === reviewRequest) $('review-message').textContent = String(error);
   }
 }
+
+function versionLimit() {
+  const value = preferences.get('versionLimit', 0);
+  return [5,10,20].includes(value) ? value : 0;
+}
+
+async function clearVersions(owner) {
+  const choice = await ask(owner ? 'Clear versions for ' + owner.name + '?' : 'Clear all local versions?',
+    'This permanently removes saved snapshots. Your files and recovery drafts stay intact.',
+    [{label:'Cancel',value:'cancel'}, {label:'Clear versions',value:'clear',style:'destructive'}]);
+  if (choice !== 'clear') return;
+  await invoke('document_versions', {documentId:owner?.documentId, action:owner ? 'clear' : 'clear-all'});
+  toast('Local versions cleared.');
+}
+
+async function compareVersion(owner, version) {
+  const snapshot = await invoke('document_versions', {documentId:owner.documentId, action:'read', version:version.id});
+  if (owner !== focusedDocument()) return;
+  const choice = await ask('Compare local version', 'Restore opens an unsaved copy in a new tab. Your current document stays intact.',
+    [{label:'Cancel',value:'cancel'}, {label:'Restore as copy',value:'copy',style:'suggested'}],
+    null, [['Current document',owner.content],[new Date(version.time).toLocaleString(),snapshot]]);
+  if (choice === 'copy') await newDocument(false, snapshot);
+}
+
+async function showVersions() {
+  const owner = focusedDocument();
+  if (!owner?.path) { toast('Save this document before checking versions.'); return; }
+  const generation = ++reviewRequest;
+  const dialog = beginReview('Local versions', 'Loading versions…');
+  try {
+    const rows = await invoke('document_versions', {documentId:owner.documentId, action:'list'});
+    if (!dialog.open || generation !== reviewRequest) return;
+    const note = versionLimit() ? '' : ' Recording is off in Settings → Workspace.';
+    $('review-message').textContent = (rows.length ? 'Choose a save to compare with ' + owner.name + '.' : 'No versions at this file path yet.') + note;
+    for (const row of rows) {
+      reviewRow(new Date(row.time).toLocaleString(), row.bytes.toLocaleString() + ' bytes', () => {
+        dialog.close();
+        compareVersion(owner,row).catch(toast);
+      });
+    }
+    if (rows.length) {
+      const clear = document.createElement('button');
+      clear.textContent = 'Clear versions for this file…';
+      clear.className = 'text-button';
+      clear.onclick = () => { dialog.close(); clearVersions(owner).catch(toast); };
+      $('review-list').append(clear);
+    }
+  } catch (error) {
+    if (generation === reviewRequest) $('review-message').textContent = String(error);
+  }
+}

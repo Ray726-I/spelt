@@ -980,7 +980,7 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
   if (owner === current && !automatic) status('Saving…');
   setDocumentSaveStatus(owner, 'saving');
   try {
-    const saved = await invoke('save_document', { documentId: owner.documentId, content: snapshot, saveAs, force });
+    const saved = await invoke('save_document', { documentId: owner.documentId, content: snapshot, saveAs, force, versionLimit: versionLimit() });
     if (!documentSessions.isLive(owner, sessionGeneration)) return false;
     if (!saved || typeof saved !== 'object' || typeof saved.path !== 'string') {
       if (automatic) throw new Error('The file could not be saved.');
@@ -988,6 +988,8 @@ async function save(saveAs = false, force = false, owner = current, automatic = 
       if (owner === current) status('');
       return false;
     }
+    if (saved.versionWarning && owner.versionWarning !== saved.versionWarning) toast('Saved, but no local version. ' + saved.versionWarning);
+    owner.versionWarning = saved.versionWarning;
     const pathChanged = saved.path !== previousPath;
     if (saved.lineEnding) {
       owner.lineEnding = saved.lineEnding;
@@ -1078,7 +1080,7 @@ function requestSave(saveAs = false) {
   if (!owner.documentId) return enqueue(() => save(saveAs, false, owner));
   return documentSessions.enqueueSave(owner, () => save(saveAs, false, owner), { onError: toast });
 }
-function newDocument(sample = false) {
+function newDocument(sample = false, restored = null) {
   return enqueue(async () => {
     if (!current.documentId && !(await allowDiscard())) return;
     // Same protection as Home: the backend document is replaced before the
@@ -1090,9 +1092,10 @@ function newDocument(sample = false) {
       setTransitionLocked(true);
       const nativeDocument = await invoke('new_document'); ++renderGeneration;
       previewSnapshot = null;
-      const content = sample ? SAMPLE : '';
-      current = { ...nativeDocument, path: null, name: sample ? 'Welcome.md' : nativeDocument?.documentId ? `Untitled ${++unnamedNumber}.md` : 'Untitled.md', content, saved: content, writable: true, active: true };
+      const content = restored ?? (sample ? SAMPLE : '');
+      current = { ...nativeDocument, path: null, name: sample ? 'Welcome.md' : nativeDocument?.documentId ? `Untitled ${++unnamedNumber}.md` : 'Untitled.md', content, saved: restored === null ? content : '', writable: true, active: true };
       registerDocument(current);
+      if (restored !== null) documentEdited();
       resetDocumentPresentation(sample ? undefined : 'edit');
       setLineEnding(null);
       showDocument(); focusPane('main'); $('reader-scroll').scrollTop = 0; await refreshEditorSurface(); scheduleCompanionRender(0); if (!sample) editor?.focus();
@@ -1183,6 +1186,7 @@ function allCommands() {
     { label: 'Toggle outline', icon: 'outline', action: () => runAppAction('outline') },
     { label: 'Go back', icon: 'arrow-left', action: () => runAppAction('back') },
     { label: 'Go forward', icon: 'arrow-right', action: () => runAppAction('forward') },
+    { label: 'Local versions…', icon: 'refresh', detail: 'Compare and restore a saved copy', action: showVersions },
     { label: 'Check local links…', icon: 'check', detail: 'Find missing files, images and headings', action: checkLinks },
     { label: 'Go to last edit', icon: 'edit', action: goToLastEdit },
     { label: 'Go to line…', shortcut: 'Ctrl+G', icon: 'code', action: goToLine },

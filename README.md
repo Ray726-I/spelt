@@ -29,6 +29,9 @@ For native prerequisites, follow Tauri's [Linux](https://v2.tauri.app/start/prer
 | --- | --- |
 | Command window (commands, themes, files) | Ctrl+Shift+P (Command+Shift+P on macOS) |
 | Quick open (fuzzy search folder files and open tabs) | Ctrl+P |
+| Search headings in the focused pane | Ctrl+P, then type @ |
+| Back or forward after a section jump | Alt+Left / Alt+Right |
+| Go to a line in Source | Ctrl+G |
 | All documents (search open tabs) | Ctrl+Shift+A (Command+Shift+A on macOS) |
 | Open file / Open folder | Ctrl+O / Ctrl+Shift+O |
 | Show or hide the file tree | Ctrl+B |
@@ -57,6 +60,12 @@ For native prerequisites, follow Tauri's [Linux](https://v2.tauri.app/start/prer
 | Close file / Quit | Ctrl+W / Ctrl+Q |
 
 On macOS, use Command in place of Ctrl for most shortcuts. Tab switching uses Control+Tab and Control+Shift+Tab. Command+H hides the app, Command+W closes the window, and Command+Q quits. Use the Edit and File menus for Replace and Close File. The command window supports fuzzy search for commands, shortcuts, open documents and themes, plus arrow keys, Enter, and Escape. Select **Change theme…** to search themes in its Appearance submenu. The palette also exposes the File, Edit, View, Go, and Help actions, so it can serve as a keyboard-first replacement for the menu bar. Search for **Inspect app state** to open the live state-machine snapshot when diagnosing a UI issue. There are System, Adwaita Light, Adwaita Dark, Nord, Catppuccin Mocha, Rosé Pine, and Solarized Light themes. Theme, remote-image, reading-font, and text-size preferences persist locally. Recent files store paths, not document contents; they can be cleared from the command window. **Load remote images** / **Block remote images** toggles whether documents may contact image hosts; blocked images appear as a local placeholder. **Use serif reading text** / **Use sans-serif reading text** switches the document face without touching the interface.
+
+**Go → Go to last edit** returns to the latest edit in an open tab. In Source, click the line and column in the status bar to jump. Select text to see its word count. Hover or focus a code block to copy its contents without visual line wraps.
+
+**File → Check local links** checks Markdown links and images in the active buffer. It checks heading fragments in the current file and saved Markdown targets under its folder. It skips remote URLs and reports unsupported paths separately. Select a result to open the corresponding line in Source. One pass covers up to 1,000 links, 200 findings and 32 linked Markdown files totalling up to 4 MiB.
+
+**Settings → Workspace → Local versions** is off by default. With it on, successful saves keep plain-text snapshots in the app’s local data directory, keyed by file path. Choose 5, 10 or 20 versions per path. Retention is applied on save, with a 2 MiB per-version limit and a shared limit of 50 MiB or 500 snapshots. Renaming a document starts a separate history. **File → Local versions** compares a snapshot with the open document and restores it as an unsaved copy. Turning recording off keeps existing snapshots. Clear them per file or in Workspace settings. Recovery drafts are separate.
 
 The outline supports collapsible sections and keyboard navigation: use Left/Right to collapse, expand, or move between parents and children, and Up/Down to move through headings. Long titles stay on one line and truncate with an ellipsis. As you read, the outline keeps the current section away from its edges.
 

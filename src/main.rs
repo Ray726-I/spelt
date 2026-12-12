@@ -10,6 +10,7 @@ mod native_move;
 mod recovery;
 mod renderer;
 mod theme;
+mod versions;
 mod workspace;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -33,6 +34,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use versions::document_versions;
 use workspace::MutexExt;
 
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mdtxt"];
@@ -1348,6 +1350,8 @@ struct NewDocument {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_warning: Option<String>,
     document_id: String,
     path: String,
     name: String,
@@ -1389,6 +1393,7 @@ impl From<document::SaveError> for CommandError {
 
 #[tauri::command]
 async fn save_document(
+    version_limit: Option<usize>,
     document_id: Option<String>,
     content: String,
     save_as: bool,
@@ -1444,13 +1449,27 @@ async fn save_document(
             state: &state,
             id: &id,
         };
+        let limit = version_limit.filter(|n| *n > 0);
+        let baseline = limit
+            .and_then(|_| current_path.as_ref().filter(|p| **p == path))
+            .and_then(|p| versions::baseline(p));
         let saved =
             document::save_to_destination(path, &content, original.as_ref(), force, encoding)
                 .map_err(CommandError::from)?;
         if current_path.as_ref() != Some(&saved.path) {
             state.folder_scan_revision.fetch_add(1, Ordering::Relaxed);
         }
+        let version_warning = limit.and_then(|limit| {
+            let result = baseline
+                .as_deref()
+                .filter(|old| *old != content)
+                .into_iter()
+                .chain(std::iter::once(content.as_str()))
+                .try_for_each(|text| versions::record(&app, &saved.path, text, limit));
+            result.err()
+        });
         let payload = Saved {
+            version_warning,
             document_id: id.clone(),
             line_ending: saved.line_ending,
             path: saved.path.to_string_lossy().into(),
@@ -1985,6 +2004,7 @@ fn rename_document(
     registry.check_destination(&id, &original.path.with_file_name(&name))?;
     let renamed = document::rename(&original, &name)?;
     let result = Saved {
+        version_warning: None,
         document_id: id.clone(),
         line_ending: renamed.line_ending,
         path: renamed.path.to_string_lossy().into(),
@@ -4117,6 +4137,7 @@ fn main() {
             open_link,
             resolve_document_link,
             check_document_links,
+            document_versions,
             open_document_attachment,
             pick_open_target,
             mermaid_render_request,

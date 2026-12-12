@@ -53,6 +53,7 @@ fn main() {
             "open_link",
             "resolve_document_link",
             "check_document_links",
+            "document_versions",
             "open_document_attachment",
             "pick_open_target",
             "mermaid_render_request",

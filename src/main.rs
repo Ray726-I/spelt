@@ -2578,6 +2578,83 @@ fn open_link(url: String, webview: tauri::Webview, app: tauri::AppHandle) -> Res
         .map_err(|e| e.to_string())
 }
 
+fn is_executable_attachment(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "app"
+            | "appimage"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "command"
+            | "csh"
+            | "desktop"
+            | "dll"
+            | "dmg"
+            | "exe"
+            | "hta"
+            | "jar"
+            | "jnlp"
+            | "js"
+            | "jse"
+            | "ksh"
+            | "lnk"
+            | "mjs"
+            | "msi"
+            | "msp"
+            | "pkg"
+            | "ps1"
+            | "run"
+            | "scr"
+            | "sh"
+            | "url"
+            | "vb"
+            | "vbe"
+            | "vbs"
+            | "wsf"
+            | "wsh"
+            | "zsh"
+    )
+}
+
+#[tauri::command(async)]
+fn open_document_attachment(
+    document_id: Option<String>,
+    link: String,
+    reveal: bool,
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    renderer::ensure_main(webview.label())?;
+    let current = state
+        .document_registry()
+        .get_for(webview.label(), document_id.as_deref())?;
+    let base = current
+        .as_ref()
+        .and_then(|document| document.path.parent())
+        .ok_or("Save this document before opening relative links.")?;
+    let path = resolve_link_path(base, &link)?;
+    if reveal {
+        return app
+            .opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|error| error.to_string());
+    }
+    if is_executable_attachment(&path) {
+        return Err(
+            "Executable files cannot be opened directly from a document link. Reveal them in the file manager instead."
+                .into(),
+        );
+    }
+    app.opener()
+        .open_path(path.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command(async)]
 fn resolve_document_link(
     document_id: Option<String>,
@@ -3467,6 +3544,36 @@ mod link_tests {
         assert!(validate_external_link("javascript:alert(1)").is_err());
         assert!(validate_external_link("https://example.com/\nfoo").is_err());
     }
+
+    #[test]
+    fn executable_attachment_filter_blocks_scripts_and_launchers_but_allows_documents() {
+        for blocked in [
+            "run.sh",
+            "script.SH",
+            "app.desktop",
+            "tool.AppImage",
+            "setup.exe",
+            "batch.bat",
+            "script.ps1",
+        ] {
+            assert!(
+                is_executable_attachment(Path::new(blocked)),
+                "{blocked} should be blocked from direct external launch"
+            );
+        }
+        for allowed in [
+            "report.pdf",
+            "notes.docx",
+            "diagram.png",
+            "clip.mp4",
+            "data.csv",
+        ] {
+            assert!(
+                !is_executable_attachment(Path::new(allowed)),
+                "{allowed} should be allowed for external open"
+            );
+        }
+    }
 }
 
 fn paths_from_arguments(arguments: &[String], cwd: &Path) -> Vec<String> {
@@ -3998,6 +4105,7 @@ fn main() {
             sync_native_menu,
             open_link,
             resolve_document_link,
+            open_document_attachment,
             pick_open_target,
             mermaid_render_request,
             mermaid_render_cancel,

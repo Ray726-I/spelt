@@ -1826,17 +1826,33 @@ function followHeadingLink(fragment) {
   if (heading) { jumpToSource(headingCaretOffset(heading.offset)); heading.element?.scrollIntoView({ block: 'start' }); }
   else $('preview').querySelector('#' + CSS.escape(id))?.scrollIntoView({ block: 'start' });
 }
+const MARKDOWN_LINK_PATH = /\.(?:md|markdown|mdown|mdtxt)$/i;
+const EXECUTABLE_ATTACHMENT_PATH = /\.(?:app|appimage|bat|cmd|com|command|csh|desktop|dll|dmg|exe|hta|jar|jnlp|js|jse|ksh|lnk|mjs|msi|msp|pkg|ps1|run|scr|sh|url|vb|vbe|vbs|wsf|wsh|zsh)$/i;
 async function openDocumentLink(documentId, href) {
   const path = await invoke('resolve_document_link', { documentId, link: href });
-  if (!await openPath(path)) return;
-  const fragment = href.indexOf('#');
-  if (fragment >= 0) {
-    const target = current;
-    // Existing tabs restore their saved scroll on the next frame. Let that
-    // finish before the explicit fragment navigation takes precedence.
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    if (current === target) followHeadingLink(href.slice(fragment));
+  if (MARKDOWN_LINK_PATH.test(path)) {
+    if (!await openPath(path)) return;
+    const fragment = href.indexOf('#');
+    if (fragment >= 0) {
+      const target = current;
+      // Existing tabs restore their saved scroll on the next frame. Let that
+      // finish before the explicit fragment navigation takes precedence.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (current === target) followHeadingLink(href.slice(fragment));
+    }
+    return;
   }
+  const name = path.split(/[\\/]/).pop() || href;
+  const executable = EXECUTABLE_ATTACHMENT_PATH.test(path);
+  const choices = executable
+    ? [{ label: 'Cancel', value: 'cancel' }, { label: 'Reveal in folder', value: 'reveal' }]
+    : [{ label: 'Cancel', value: 'cancel' }, { label: 'Reveal in folder', value: 'reveal' }, { label: 'Open externally', value: 'open' }];
+  const message = executable
+    ? `“${name}” is an executable or script file and will not be launched directly. You can reveal it in your file manager instead.`
+    : `“${name}” is not a Markdown document. Open it with the system default application or reveal it in your file manager?`;
+  const choice = await ask('Open local attachment?', message, choices);
+  if (choice === 'open') await invoke('open_document_attachment', { documentId, link: href, reveal: false });
+  else if (choice === 'reveal') await invoke('open_document_attachment', { documentId, link: href, reveal: true });
 }
 function followPreviewLink(anchor) {
   const href = anchor.getAttribute('href'); if (!href) return;

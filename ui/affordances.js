@@ -46,6 +46,7 @@ function initializeTabScrolling() {
   }
   const [previous, next] = buttons;
   const update = () => {
+    if ($('document-tabs')?.hidden) return;
     // Count the space reclaimed when the controls are hidden so they can't
     // keep themselves visible after resizing or closing a tab.
     const widthWithoutControls = list.clientWidth + previous.offsetWidth + next.offsetWidth;
@@ -58,7 +59,6 @@ function initializeTabScrolling() {
   list.addEventListener('scroll', update, { passive: true });
   new ResizeObserver(update).observe(list);
   new MutationObserver(() => requestAnimationFrame(update)).observe(list, { childList: true });
-  update();
 }
 function initializeDocumentAffordances() {
   // Contextual selection toolbar: inline marks first, then links, then block

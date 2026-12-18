@@ -137,7 +137,7 @@ fn read_regular_bytes(file: fs::File) -> Result<(Vec<u8>, fs::Metadata), String>
     if !metadata.is_file() {
         return Err("Please open a regular text file.".into());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(MAX_DOCUMENT_BYTES as usize));
     file.take(MAX_DOCUMENT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
@@ -145,6 +145,38 @@ fn read_regular_bytes(file: fs::File) -> Result<(Vec<u8>, fs::Metadata), String>
         return Err("This file exceeds Spelt's current 20 MB document limit.".into());
     }
     Ok((bytes, metadata))
+}
+
+/// Read a regular UTF-8 document up to `max_bytes` without running a write-probe
+/// or SHA-256 fingerprint (used for read-only inspection such as link checking
+/// and version baselines).
+pub(crate) fn load_text_readonly(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let limit = max_bytes.min(MAX_DOCUMENT_BYTES);
+    let file = fs::File::open(path).map_err(|e| format!("Could not open file: {e}"))?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("Please open a regular text file.".into());
+    }
+    if metadata.len() > limit {
+        return Err("File exceeds size limit.".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("File exceeds size limit.".into());
+    }
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    if text.contains("\r\n") {
+        Ok(text.replace("\r\n", "\n"))
+    } else {
+        Ok(text)
+    }
 }
 
 pub fn load(path: &Path) -> Result<(OpenDocument, Document), String> {

@@ -16,16 +16,14 @@ let wideLayout = preferences.get('wideLayout', false) === true;
 function filePicker() { const value = preferences.get('filePicker', 'folio'); return value === 'native' ? 'native' : 'folio'; }
 function syncOpenAffordance() {
   const native = filePicker() === 'native';
-  const open = $('open-file'), label = native ? 'Open a Markdown file (Ctrl+O)' : 'Open a file or folder (Ctrl+O)';
-  open.title = label; open.setAttribute('aria-label', label);
-  open.querySelector('span').textContent = 'Open file…';
-  $('open-folder').hidden = false;
-  const fileOption = $('open-file');
-  if (fileOption) {
+  const open = $('open-file');
+  if (open) {
     const fileLabel = 'Open file…';
-    fileOption.querySelector('.menu-text').textContent = fileLabel;
-    fileOption.setAttribute('aria-label', fileLabel.replace('…', '') + ' (Ctrl+O)');
+    open.title = native ? 'Open a Markdown file (Ctrl+O)' : 'Open a file or folder (Ctrl+O)';
+    open.querySelector('.menu-text').textContent = fileLabel;
+    open.setAttribute('aria-label', fileLabel.replace('…', '') + ' (Ctrl+O)');
   }
+  $('open-folder').hidden = false;
   const pickerOption = $('picker-toggle');
   if (pickerOption) {
     const pickerLabel = native ? 'Use Spelt file picker' : 'Use system file picker';
@@ -225,7 +223,7 @@ function syncDocumentChrome(force = false) {
   if (!force && outlineFollowSuspended) return;
   const view = document.getElementById('document-view');
   const reader = document.getElementById('reader-scroll');
-  if (!view || !reader || !reader.parentElement) return;
+  if (!view || view.hidden || !reader || !reader.parentElement) return;
   const height = Math.max(0, reader.getBoundingClientRect().top - view.getBoundingClientRect().top);
   const size = `${Math.ceil(height)}px`;
   if (view.style.getPropertyValue('--document-chrome-height') !== size) view.style.setProperty('--document-chrome-height', size);
@@ -341,7 +339,7 @@ function setOutline(visible, persist = true) {
   if (persist) preferences.set('outlineVisible', visible);
   if (visible && !$('outline').hidden && typeof refreshEditorOutline === 'function') refreshEditorOutline();
 }
-function setupSidebarResize(sidebarId, dividerId, key, defaultWidth, styleName = key) {
+function setupSidebarResize(sidebarId, dividerId, key, defaultWidth, styleName = key, initWidth = true) {
   const sidebar = $(sidebarId), divider = $(dividerId);
   const property = `--${styleName}-sidebar-width`;
   let otherWidth = 0, dragLeft = 0, pendingX = null, frame = 0, appliedWidth = 0;
@@ -371,11 +369,13 @@ function setupSidebarResize(sidebarId, dividerId, key, defaultWidth, styleName =
     applyWidth(x - dragLeft);
   }
   measureOther();
-  document.body.style.removeProperty(property);
-  applyWidth(Number(preferences.get(key, defaultWidth)) || defaultWidth);
-  // Keep the resolved startup width on record so the default survives the
-  // first launch; drags persist once per gesture instead of per move.
-  preferences.set(key, appliedWidth);
+  if (initWidth) {
+    document.body.style.removeProperty(property);
+    applyWidth(Number(preferences.get(key, defaultWidth)) || defaultWidth);
+    // Keep the resolved startup width on record so the default survives the
+    // first launch; drags persist once per gesture instead of per move.
+    preferences.set(key, appliedWidth);
+  }
   divider.addEventListener('pointerdown', event => {
     event.preventDefault(); divider.setPointerCapture(event.pointerId); divider.classList.add('dragging'); document.documentElement.classList.add('pane-resizing');
     // Layout is read once per gesture; pointermove then only reads the pointer.
@@ -406,9 +406,9 @@ function setupSidebarResize(sidebarId, dividerId, key, defaultWidth, styleName =
     preferences.set(key, appliedWidth);
   });
 }
-setupSidebarResize('file-browser', 'folder-divider', 'dockWidth', 300, 'dock');
-setupSidebarResize('outline', 'outline-divider', 'dockWidth', 300, 'dock');
-setupSidebarResize('folder-search', 'search-divider', 'dockWidth', 300, 'dock');
+setupSidebarResize('file-browser', 'folder-divider', 'dockWidth', 300, 'dock', true);
+setupSidebarResize('outline', 'outline-divider', 'dockWidth', 300, 'dock', false);
+setupSidebarResize('folder-search', 'search-divider', 'dockWidth', 300, 'dock', false);
 // The shell always shows the formatted editor; opening a document only needs
 // the editor mounted and the find matches refreshed.
 async function refreshEditorSurface() {
@@ -845,14 +845,29 @@ function renderFolderEntries({ animate = false } = {}) {
   $('folder-empty').querySelector('p').textContent = hasFiles ? 'Open file explorer (Ctrl+B) or use Quick open (Ctrl+P) to choose a Markdown file.' : 'This folder has no Markdown files. Open another folder to browse it.';
   renderedFolder = { path: activeFolder?.path || null, entries: folderEntries };
 }
+let selectedFolderButton = null;
 function syncFolderSelection() {
   const path = activeFolder?.path || null;
   if (!renderedFolder || renderedFolder.path !== path || renderedFolder.entries !== folderEntries) { renderFolderEntries(); return; }
-  for (const button of $('folder-items').querySelectorAll('.folder-entry[data-path]')) {
-    const selected = !button.classList.contains('directory') && samePath(current.path, button.dataset.path);
-    button.classList.toggle('selected', selected);
-    if (selected) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+  const next = current.path && typeof folderRows !== 'undefined' ? folderRows.get(pathKey(current.path)) || null : null;
+  if (next && !next.classList.contains('directory') && next.isConnected) {
+    if (selectedFolderButton && selectedFolderButton !== next) {
+      selectedFolderButton.classList.remove('selected');
+      selectedFolderButton.removeAttribute('aria-current');
+    }
+    next.classList.add('selected');
+    next.setAttribute('aria-current', 'page');
+    selectedFolderButton = next;
+    return;
+  }
+  if (selectedFolderButton) {
+    selectedFolderButton.classList.remove('selected');
+    selectedFolderButton.removeAttribute('aria-current');
+    selectedFolderButton = null;
+  }
+  for (const button of $('folder-items').querySelectorAll('.folder-entry.selected')) {
+    button.classList.remove('selected');
+    button.removeAttribute('aria-current');
   }
 }
 function updateFolderListing(listing) {
@@ -1289,12 +1304,12 @@ function buildCommandRows() {
   commandRows = list.map((command, index) => commandScope === 'files' ? { command, index, element: null, searchText: `${command.label} ${command.detail || ''}`.toLocaleLowerCase() } : { ...commandRow(command, index), index });
 }
 const COMMAND_WINDOW_SIZE = 60;
-let visibleCommandRows = [];
+let visibleCommandRows = [], cachedCommandRowHeight = 0;
 function renderCommandRows(reveal) {
   const list = $('command-list'), scroll = $('command-results');
   const virtual = commandScope === 'files' && filteredRows.length > COMMAND_WINDOW_SIZE;
   list.classList.toggle('command-window', virtual);
-  const height = parseFloat(getComputedStyle(scroll).getPropertyValue('--command-row-height')) || 38;
+  const height = cachedCommandRowHeight || (cachedCommandRowHeight = parseFloat(getComputedStyle(scroll).getPropertyValue('--command-row-height')) || 38);
   const viewport = scroll.clientHeight || 9 * height;
   if (virtual && reveal) {
     const top = selectedCommand * height, bottom = top + height;
@@ -1729,7 +1744,7 @@ function setDocumentWidth(full, persist = true) {
 function toggleDocumentWidth() { setDocumentWidth(!wideLayout); }
 function closeAllMenus(returnFocus = false) {
   closePreferencesPanel(returnFocus);
-  for (const id of ['open-menu', 'folio-menu', 'edit-menu', 'application-view-menu', 'go-menu', 'help-menu', 'document-mode-menu', 'document-more-menu', 'open-recent-menu', 'tree-menu', 'tab-context-menu']) {
+  for (const id of ['open-menu', 'edit-menu', 'application-view-menu', 'go-menu', 'help-menu', 'document-mode-menu', 'document-more-menu', 'open-recent-menu', 'tree-menu', 'tab-context-menu']) {
     const menu = $(id);
     if (menu && !menu.hidden) {
       // Read focus before hiding: hiding a menu whose container itself holds
@@ -1797,7 +1812,7 @@ document.addEventListener('pointerdown', event => {
 // A hover-opened menu leaves focus in the document. Typing or navigating then
 // dismisses it instead of leaving it floating over the editor.
 document.addEventListener('keydown', event => {
-  if (![...document.querySelectorAll('.menu')].some(menu => !menu.hidden)) return;
+  if (menuMachine.state !== 'open') return;
   if (event.target.closest?.('.menu')) return;
   if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
   // Enter/Space on a menu trigger must reach its own click handler so an
@@ -1811,7 +1826,6 @@ document.addEventListener('keydown', event => {
 
 $('home').onclick = goHome;
 $('open-file').onclick = $('welcome-open').onclick = openEntry;
-$('open-file').onclick = openEntry;
 $('open-folder').onclick = $('welcome-open-folder').onclick = openFolderEntry;
 $('picker-toggle').onclick = () => { toggleFilePicker(); };
 $('open-file').addEventListener('keydown', event => {
@@ -2312,27 +2326,32 @@ async function checkDiskChange() {
 async function start() {
   initializePanes(); initializeChrome(); initializeFolderSearch();
   $('all-documents').onclick = () => { closeAllMenus(); $('document-more-button').focus(); openCommands('documents'); };
-  zoomText(0); zoomWindow(0); renderRecent(); setDocumentWidth(wideLayout, false);
+  setTextSize(fontSize, { persist: false, anchor: false, announce: false });
+  $('zoom-reset').textContent = `${Math.round(windowZoom * 100)}%`;
+  if (windowZoom !== 1) invoke('set_window_zoom', { scale: windowZoom }).catch(toast);
+  renderRecent(); setDocumentWidth(wideLayout, false);
   syncOpenAffordance();
   applyReadingFont(readingFont, false);
   if (!window.__TAURI__) { if (selectedTheme === 'omarchy') selectedTheme = 'system'; applyTheme(selectedTheme, false); toast('Open Spelt from your app menu to enable file access.'); return; }
-  await Promise.all([
+  const [, , , , bootstrapState] = await Promise.all([
     listen('request-close', requestClose),
     listen('quit-sequence-cancelled', event => cancelQuitClose(event.payload?.quitToken)),
     listen('open-files', event => { for (const path of Array.isArray(event.payload) ? event.payload : []) if (typeof path === 'string' && path) requestOpenLocation(path); }),
-    listen('system-theme', event => { omarchy = event.payload; if (selectedTheme === 'omarchy') applyTheme('omarchy', false); else if ($('command-dialog').open) renderCommands(); })
+    listen('system-theme', event => { omarchy = event.payload; if (selectedTheme === 'omarchy') applyTheme('omarchy', false); else if ($('command-dialog').open) renderCommands(); }),
+    invoke('bootstrap')
   ]);
-  const state = (await invoke('bootstrap')) || {}; setPlatform(state.platform); nativePlatform = state.platform; omarchy = state.theme;
+  const state = bootstrapState || {}; setPlatform(state.platform); nativePlatform = state.platform; omarchy = state.theme;
   if (['macos', 'darwin'].includes(nativePlatform)) $('folder-quick-open').querySelector('.tree-shortcut').textContent = '⌘ P';
   $('welcome-open-modifier').textContent = ['macos', 'darwin'].includes(state.platform) ? '⌘' : 'Ctrl';
-  await initializeNativeMenu();
+  const nativeMenuReady = initializeNativeMenu();
   if (preferences.get('theme', null) === null && omarchy?.colors) selectedTheme = 'omarchy';
   if (selectedTheme === 'omarchy' && !omarchy?.colors) selectedTheme = 'system';
   applyTheme(selectedTheme, false);
   syncDockForViewport();
   if (omarchy?.colors && !$('preference-theme').querySelector('[value=omarchy]')) { const option = document.createElement('option'); option.value = 'omarchy'; option.textContent = 'Omarchy'; $('preference-theme').append(option); }
-  applyDocumentPreferences();
+  $('preference-theme').value = selectedTheme;
   await invoke('ready').catch(() => {});
+  void nativeMenuReady;
   workspaceWindowLabel = state.windowLabel || 'main';
   const startupLayout = workspaceWindowLabel === 'main' && preferences.get('restoreSession', true) ? restorableWorkspaceLayout() : {};
   const launchPaths = Array.isArray(state.paths) ? state.paths.filter(path => typeof path === 'string' && path) : [];
@@ -2358,6 +2377,5 @@ async function start() {
     loadAsset('vendor/editor/editor.css', true).catch(() => {});
   });
   setInterval(checkDiskChange, 3000);
-  requestAnimationFrame(() => requestAnimationFrame(() => { invoke('ready').catch(() => {}); }));
 }
 start().catch(error => { toast(error); console.error(error); });

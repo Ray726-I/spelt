@@ -14,7 +14,6 @@ import { schema, parseSource, trySourceCardProjection, updateSource, sourceToRic
 import { buildLedger, applySourcePatches, ownerAtRichStart } from './source-ledger.js';
 import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit, tryTaskToggle, tryRawTaskToggle } from './source-edits.js';
 import { createHeadingMetadata } from './headings.js';
-import { parser as markdownParser, GFM } from '@lezer/markdown';
 
 import budget from '../document-budget.js';
 const OFFSCREEN_PARAGRAPH_THRESHOLD = 300;
@@ -107,7 +106,10 @@ const SLASH_LEAVES = SLASH_BLOCKS.flatMap(item => item.children
 // rich model's extension fallback (that is what put the task list in a raw
 // block in the first place); it only lists the source's own list items so
 // fences, escaped markers and prose cannot contribute phantom positions.
-const rawTaskTokenizer = new MarkdownIt({ html: true, linkify: false, typographer: false });
+let rawTaskTokenizer = null;
+function getRawTaskTokenizer() {
+  return rawTaskTokenizer ??= new MarkdownIt({ html: true, linkify: false, typographer: false });
+}
 const RAW_TASK_LINE = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+\[([ xX])\](?=[ \t]|$)/;
 const RAW_TASK_MARKER = /^[ xX]$/;
 
@@ -118,7 +120,7 @@ export function rawTaskMarkers(source) {
   if (typeof source !== 'string' || !source) return [];
   let tokens;
   const projected = source.startsWith('!!! ') ? source.replace(/^ {4}/gm, '') : source;
-  try { tokens = rawTaskTokenizer.parse(projected, {}); } catch { return null; }
+  try { tokens = getRawTaskTokenizer().parse(projected, {}); } catch { return null; }
   const starts = [0];
   for (let index = 0; index < source.length; index++) if (source[index] === '\n') starts.push(index + 1);
   const markers = [];
@@ -361,9 +363,22 @@ export function createRichEditor(parent, options) {
     wrapper.classList.toggle('clipped-right', remaining > 1);
   }
   const tableSize = new ResizeObserver(entries => {
+    const wrappers = new Set();
     for (const entry of entries) {
       const wrapper = entry.target.closest('.tableWrapper');
-      if (wrapper?.isConnected) updateTableEdges(wrapper);
+      if (wrapper?.isConnected) wrappers.add(wrapper);
+    }
+    if (!wrappers.size) return;
+    // Batch all layout reads before classList writes to avoid N interleaved reflows.
+    const states = [];
+    for (const wrapper of wrappers) {
+      const scrollLeft = wrapper.scrollLeft;
+      const remaining = wrapper.scrollWidth - wrapper.clientWidth - scrollLeft;
+      states.push([wrapper, scrollLeft > 1, remaining > 1]);
+    }
+    for (const [wrapper, left, right] of states) {
+      wrapper.classList.toggle('clipped-left', left);
+      wrapper.classList.toggle('clipped-right', right);
     }
   });
   const tableObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
@@ -820,7 +835,7 @@ export function createRichEditor(parent, options) {
       const plainLabel = text => text.replace(/[\\\[\]\x60*_~|<>]/g, '\\$&');
       const wrap = label => '[' + label + '](' + address + ')';
       insert = wrap(selected || plainLabel(value));
-      const tokens = rawTaskTokenizer.parseInline(insert, {})[0].children;
+      const tokens = getRawTaskTokenizer().parseInline(insert, {})[0].children;
       if (tokens[0]?.type !== 'link_open' || tokens.at(-1)?.type !== 'link_close' || tokens.filter(token => token.type === 'link_open').length !== 1) {
         insert = wrap(plainLabel($from.parent.textBetween($from.parentOffset, $to.parentOffset) || value));
       }
@@ -1329,7 +1344,7 @@ export function createRichEditor(parent, options) {
       // Keep the real text visible until fresh tokens for this exact source
       // arrive; never show a stale highlight over changed code.
       dom.classList.remove('code-highlighted');
-      if (!options.highlightCode || !sourceText || sourceText.length > 200000) { highlightCode.replaceChildren(); return; }
+      if (!options.highlightCode || !language || !sourceText || sourceText.length > 200000) { highlightCode.replaceChildren(); return; }
       try {
         const html = await options.highlightCode(sourceText, language);
         if (current !== highlightGeneration) return;
@@ -1780,32 +1795,15 @@ export function createRichEditor(parent, options) {
     const root = range.commonAncestorContainer;
     const scope = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
     if (!scope || !view.dom.contains(scope)) return result;
-    // One range per real text node avoids the block-sized rectangles some
-    // engines paint for a range crossing element boundaries. Syntax overlays
-    // are duplicate, non-selectable glyphs and must never enter the mirror.
-    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-    const probe = document.createRange();
-    let text;
-    const intersects = node => {
-      probe.selectNodeContents(node);
-      if (probe.compareBoundaryPoints(Range.START_TO_END, range) <= 0) return null;
-      if (probe.compareBoundaryPoints(Range.END_TO_START, range) >= 0) return null;
-      const out = document.createRange();
-      if (range.compareBoundaryPoints(Range.START_TO_START, probe) <= 0) out.setStart(node, 0);
-      else if (range.startContainer === node) out.setStart(node, range.startOffset);
-      else out.setStart(node, 0);
-      if (range.compareBoundaryPoints(Range.END_TO_END, probe) >= 0) out.setEnd(node, node.nodeValue.length);
-      else if (range.endContainer === node) out.setEnd(node, range.endOffset);
-      else out.setEnd(node, node.nodeValue.length);
-      return out.collapsed ? null : out;
-    };
-    while ((text = walker.nextNode())) {
-      if (text.parentElement?.closest('.code-highlight,button,input,textarea,.katex-mathml,.extension-notice,.code-table-note,.image-reason')) continue;
+    const skipText = text => {
+      const parent = text.parentElement;
+      if (!parent) return false;
+      if (parent.closest('.code-highlight,button,input,textarea,.katex-mathml,.extension-notice,.code-table-note,.image-reason')) return true;
       // KaTeX's visible glyph tree is aria-hidden because MathML supplies
       // accessibility. It is still the tree that selection must paint.
-      if (text.parentElement?.closest('[aria-hidden="true"]') && !text.parentElement.closest('.katex-html')) continue;
-      const part = intersects(text);
-      if (!part) continue;
+      return Boolean(parent.closest('[aria-hidden="true"]') && !parent.closest('.katex-html'));
+    };
+    const pushFragments = part => {
       // A range made only of a line break paints a full-width bar in WebKit,
       // and whitespace alone has nothing to wash. Keep text-bearing fragments
       // only; line splitting has already removed every interior newline.
@@ -1813,6 +1811,52 @@ export function createRichEditor(parent, options) {
         const value = line.toString().replace(/[\u200B-\u200D\uFEFF]/g, '');
         if (value.trim() && !/[\r\n]/.test(value)) result.push(line);
       }
+    };
+    // Fast-path single text node selections without allocating a TreeWalker or probe Range.
+    if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
+      const node = range.startContainer;
+      if (!skipText(node) && range.endOffset > range.startOffset) {
+        const out = document.createRange();
+        out.setStart(node, range.startOffset);
+        out.setEnd(node, range.endOffset);
+        pushFragments(out);
+      }
+      return result;
+    }
+    // One range per real text node avoids the block-sized rectangles some
+    // engines paint for a range crossing element boundaries. Syntax overlays
+    // are duplicate, non-selectable glyphs and must never enter the mirror.
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    const probe = document.createRange();
+    let text = null;
+    // Seek directly to the start of the range so cross-block selections in large
+    // documents visit O(selected) nodes instead of walking from the document top.
+    const startNode = range.startContainer;
+    if (startNode.nodeType === Node.TEXT_NODE && scope.contains(startNode)) {
+      walker.currentNode = startNode;
+      text = startNode;
+    } else if (startNode.nodeType === Node.ELEMENT_NODE && scope.contains(startNode)) {
+      const child = startNode.childNodes[range.startOffset];
+      if (child && scope.contains(child)) {
+        walker.currentNode = child;
+        if (child.nodeType === Node.TEXT_NODE) text = child;
+      } else if (startNode !== scope) {
+        walker.currentNode = startNode;
+      }
+    }
+    for (; text !== null || (text = walker.nextNode()); text = null) {
+      probe.selectNodeContents(text);
+      if (probe.compareBoundaryPoints(Range.END_TO_START, range) >= 0) break;
+      if (probe.compareBoundaryPoints(Range.START_TO_END, range) <= 0) continue;
+      if (skipText(text)) continue;
+      const out = document.createRange();
+      if (range.compareBoundaryPoints(Range.START_TO_START, probe) <= 0) out.setStart(text, 0);
+      else if (range.startContainer === text) out.setStart(text, range.startOffset);
+      else out.setStart(text, 0);
+      if (range.compareBoundaryPoints(Range.END_TO_END, probe) >= 0) out.setEnd(text, text.nodeValue.length);
+      else if (range.endContainer === text) out.setEnd(text, range.endOffset);
+      else out.setEnd(text, text.nodeValue.length);
+      if (!out.collapsed) pushFragments(out);
     }
     return result;
   }
@@ -1915,9 +1959,18 @@ export function createRichEditor(parent, options) {
     // Collapsed typing is the common path. Clear only nodes that we painted
     // previously instead of walking every widget in a large document.
     const renderedSelection = new Set();
-    if (nativeRange) view.dom.querySelectorAll('.mermaid-host, .math-block, .math-inline, .image-widget').forEach(node => {
-      if (nativeRange.intersectsNode(node)) renderedSelection.add(node);
-    });
+    if (nativeRange) {
+      const ancestor = nativeRange.commonAncestorContainer;
+      const ancestorEl = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
+      const enclosing = ancestorEl?.closest?.('.mermaid-host, .math-block, .math-inline, .image-widget');
+      if (enclosing && view.dom.contains(enclosing)) {
+        renderedSelection.add(enclosing);
+      } else if (ancestorEl && view.dom.contains(ancestorEl)) {
+        ancestorEl.querySelectorAll('.mermaid-host, .math-block, .math-inline, .image-widget').forEach(node => {
+          if (nativeRange.intersectsNode(node)) renderedSelection.add(node);
+        });
+      }
+    }
     for (const node of paintedRenderedNodes) if (!renderedSelection.has(node)) node.classList.remove('folio-rendered-selected');
     for (const node of renderedSelection) if (!paintedRenderedNodes.has(node)) node.classList.add('folio-rendered-selected');
     paintedRenderedNodes.clear();
@@ -3138,52 +3191,62 @@ export function createRichEditor(parent, options) {
       dispatch(tr);
     } : undefined, view);
   }
+  let cachedDeco = null;
+  function createTrailingInputWidget() {
+    const input = document.createElement('button');
+    input.type = 'button'; input.className = 'editor-trailing-input';
+    input.tabIndex = -1;
+    input.setAttribute('aria-label', 'Write a new paragraph at the end of the document');
+    const refresh = () => { input.disabled = options.isLocked(); };
+    input.folioRefresh = refresh; refreshers.add(refresh); refresh();
+    input.addEventListener('click', () => {
+      if (options.isLocked()) return;
+      pendingTail = true;
+      const paragraph = schema.nodes.paragraph.create();
+      const pos = model.doc.content.size;
+      const doc = model.doc.copy(model.doc.content.append(schema.nodes.doc.create(null, paragraph).content));
+      model = { ...model, doc, ledger: null, segments: [...model.segments, { node: paragraph, from: model.source.length, to: model.source.length, raw: '' }] };
+      view.updateState(stateFor(doc));
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, pos + 1)));
+      view.focus();
+    });
+    return input;
+  }
+  function createEmptyHintWidget() {
+    const hint = document.createElement('span');
+    hint.className = 'folio-empty-hint'; hint.contentEditable = 'false';
+    hint.setAttribute('aria-hidden', 'true');
+    const key = document.createElement('span'); key.className = 'folio-empty-hint-key'; key.textContent = '/';
+    const label = document.createElement('span'); label.textContent = 'Type for blocks…';
+    hint.append(key, label);
+    return hint;
+  }
   function stateFor(doc, selection) {
+    cachedDeco = null;
     return EditorState.create({ doc, selection: selection ? selectionAt(doc, sourceToRich(model, selection.anchor), sourceToRich(model, selection.head)) : undefined, plugins: [
       // A projection-only input gives the document a writable tail without
       // inserting an empty paragraph (and changing the file) on open or focus.
       new Plugin({ props: { decorations(state) {
-        const widgets = [];
-        // The trailing strip is an invisible click target: the page ends
-        // calmly and no UI copy sits in the reading column. The hint below
-        // appears only while the caret is on the empty final line.
-        widgets.push(Decoration.widget(state.doc.content.size, () => {
-          const input = document.createElement('button');
-          input.type = 'button'; input.className = 'editor-trailing-input';
-          input.tabIndex = -1;
-          input.setAttribute('aria-label', 'Write a new paragraph at the end of the document');
-          const refresh = () => { input.disabled = options.isLocked(); };
-          input.folioRefresh = refresh; refreshers.add(refresh); refresh();
-          input.addEventListener('click', () => {
-            if (options.isLocked()) return;
-            pendingTail = true;
-            const paragraph = schema.nodes.paragraph.create();
-            const pos = model.doc.content.size;
-            const doc = model.doc.copy(model.doc.content.append(schema.nodes.doc.create(null, paragraph).content));
-            model = { ...model, doc, ledger: null, segments: [...model.segments, { node: paragraph, from: model.source.length, to: model.source.length, raw: '' }] };
-            view.updateState(stateFor(doc));
-            view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, pos + 1)));
-            view.focus();
-          });
-          return input;
-        }, { key: 'folio-trailing-input', side: 1, stopEvent: () => true, destroy: node => refreshers.delete(node.folioRefresh) }));
         const { selection } = state;
         const emptyDocument = state.doc.childCount === 1 && state.doc.firstChild?.type === schema.nodes.paragraph && state.doc.firstChild.content.size === 0;
-        if (!options.isLocked() && !emptyDocument && selection.empty && selection.$from.depth === 1
+        const showHint = !options.isLocked() && !emptyDocument && selection.empty && selection.$from.depth === 1
             && selection.$from.parent.type === schema.nodes.paragraph
             && selection.$from.parent.content.size === 0
-            && selection.$from.index(0) === state.doc.childCount - 1) {
-          widgets.push(Decoration.widget(selection.$from.before(1) + 1, () => {
-            const hint = document.createElement('span');
-            hint.className = 'folio-empty-hint'; hint.contentEditable = 'false';
-            hint.setAttribute('aria-hidden', 'true');
-            const key = document.createElement('span'); key.className = 'folio-empty-hint-key'; key.textContent = '/';
-            const label = document.createElement('span'); label.textContent = 'Type for blocks…';
-            hint.append(key, label);
-            return hint;
-          }, { key: 'folio-empty-hint', side: 1 }));
+            && selection.$from.index(0) === state.doc.childCount - 1;
+        const hintPos = showHint ? selection.$from.before(1) + 1 : -1;
+        const docSize = state.doc.content.size;
+        if (cachedDeco && cachedDeco.doc === state.doc && cachedDeco.docSize === docSize && cachedDeco.hintPos === hintPos) {
+          return cachedDeco.set;
         }
-        return DecorationSet.create(state.doc, widgets);
+        const widgets = [
+          Decoration.widget(docSize, createTrailingInputWidget, { key: 'folio-trailing-input', side: 1, stopEvent: () => true, destroy: node => refreshers.delete(node.folioRefresh) })
+        ];
+        if (showHint) {
+          widgets.push(Decoration.widget(hintPos, createEmptyHintWidget, { key: 'folio-empty-hint', side: 1 }));
+        }
+        const set = DecorationSet.create(state.doc, widgets);
+        cachedDeco = { doc: state.doc, docSize, hintPos, set };
+        return set;
       } } }),
       // A locked transition must also reject transactions that only set
       // stored marks (for example Ctrl+B at an empty selection). Otherwise the

@@ -232,13 +232,15 @@ async function activateDocument(doc, capture = true) {
   syncFindMachine(); syncCompanionMachine();
   if (focusedPane !== 'main') focusPane('main');
   updateTitle();
-  renderTabs(); persistWorkspace(); scheduleCompanionRender();
-  focusReaderAfterOpen();
+  persistWorkspace(); scheduleCompanionRender();
   activated = true; return true;
   } finally {
     setTransitionLocked(wasLocked);
     syncDocumentChrome(true);
     const restoredAnchor = activated && current === doc && restoreWorkspacePosition(doc);
+    // Update the tab strip after editor/mode writes settle so tab geometry
+    // reads share the single layout pass instead of forcing an extra one.
+    if (activated && current === doc) renderTabs();
     // The rebuild above passes through cleared content at scroll 0; any spy
     // frame queued in between must not paint that transient state. Resume
     // only once the saved offset is back, then sync the highlight to the
@@ -247,6 +249,7 @@ async function activateDocument(doc, capture = true) {
     syncDockIndicator();
     if (!activated) $('reader-scroll').removeAttribute('data-restoring-scroll');
     if (activated && current === doc) {
+      focusReaderAfterOpen();
       outlineSuppressUntil = 0;
       updateActiveOutline({ instant: true });
       $('outline-items').scrollTo({ top: doc.view?.outlineScroll || 0, behavior: 'instant' });
@@ -398,7 +401,7 @@ function renderTabs(appendedDoc = null) {
     && !docs.some(doc => doc !== appendedDoc && doc.name === appendedDoc.name)
     && [...list.children].every((item, index) => item.firstElementChild?.dataset.documentId === docs[index].documentId);
   renderedTabs = signature;
-  const motion = !reducedMotion.matches && list.childElementCount !== documents.size;
+  const motion = !reducedMotion.matches && !restoringWorkspace && list.childElementCount !== documents.size;
   const before = motion ? new Map([...list.children].map(item => [item.firstElementChild?.dataset.documentId, item.getBoundingClientRect()])) : null;
   const focusedTab = append ? null : document.activeElement?.closest('.tab-item');
   const focusedId = focusedTab?.querySelector('.document-tab')?.id;
@@ -572,7 +575,6 @@ const tabIndicatorObserver = new ResizeObserver(entries => {
     || Number(list.style.getPropertyValue('--tab-indicator-width')) !== item?.offsetWidth) syncTabIndicator(true);
 });
 tabIndicatorObserver.observe($('tab-list'));
-window.addEventListener('resize', () => syncTabIndicator(true));
 const tabPositionAnimations = new WeakMap();
 function animateTabPositions(before, list) {
   if (reducedMotion.matches) return;
@@ -881,8 +883,8 @@ async function reviewRecovery({ quiet = false, defer = false } = {}) {
   if (dialog.open) return;
   let drafts;
   try {
-    drafts = await invoke('recovery_list');
-    const warnings = await invoke('recovery_warnings');
+    const [listed, warnings] = await Promise.all([invoke('recovery_list'), invoke('recovery_warnings')]);
+    drafts = listed;
     recoveryWriter.warning(Array.isArray(warnings) && warnings.length ? warnings.map(w => w.message).join(' ') : null, 'recovery-list');
   } catch (error) {
     recoveryWriter.warning(`Could not check recovery drafts. ${errorMessage(error)}`, 'recovery-list', reviewRecovery);

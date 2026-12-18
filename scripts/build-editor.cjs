@@ -7,9 +7,12 @@ const directory = check ? fs.mkdtempSync(path.join(os.tmpdir(), 'folio-editor-bu
 fs.mkdirSync(directory, { recursive: true });
 try {
   const outfile = path.join(directory, 'editor.js');
-  const result = esbuild.buildSync({ entryPoints: ['ui/editor/entry.js'], bundle: true, format: 'iife', globalName: 'FolioEditor', target: ['es2022'], minify: true, legalComments: 'eof', outfile, metafile: true, logLevel: 'silent' });
+  // Deduplicate markdown-it so prosemirror-markdown's nested v14 copy is never
+  // bundled alongside our pinned root markdown-it.
+  const alias = { 'markdown-it': require.resolve('markdown-it') };
+  const result = esbuild.buildSync({ entryPoints: ['ui/editor/entry.js'], bundle: true, format: 'iife', globalName: 'FolioEditor', target: ['es2022'], minify: true, legalComments: 'eof', alias, outfile, metafile: true, logLevel: 'silent' });
   esbuild.buildSync({ entryPoints: ['ui/editor/outline-worker.js'], outfile: path.join(directory, 'outline-worker.js'),
-    bundle: true, format: 'iife', minify: true, target: ['es2022'], legalComments: 'eof',
+    bundle: true, format: 'iife', minify: true, target: ['es2022'], legalComments: 'eof', alias,
     banner: { js: 'function runOutlineWorker() {' },
     footer: { js: '}\nif (typeof document === "undefined") runOutlineWorker();' },
   });

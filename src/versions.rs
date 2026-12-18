@@ -64,12 +64,28 @@ fn list(dir: &Path, path: &Path) -> Result<Vec<Version>, String> {
         .filter(|v| v.id.starts_with(&prefix))
         .collect())
 }
+fn valid_version_id(id: &str, prefix: &str) -> bool {
+    let mut fields = id.split('.');
+    let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let (Some(path), Some(stamp), Some(hash), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    path == prefix && digest(path) && digest(hash) && stamp.parse::<u64>().is_ok()
+}
+
 fn read(dir: &Path, path: &Path, id: &str) -> Result<String, String> {
-    let row = list(dir, path)?
-        .into_iter()
-        .find(|v| v.id == id && v.bytes <= MAX_FILE as u64)
-        .ok_or("Version unavailable.")?;
-    let text = fs::read_to_string(dir.join(row.id)).map_err(|e| e.to_string())?;
+    let prefix = key(path);
+    if !valid_version_id(id, &prefix) {
+        return Err("Version unavailable.".into());
+    }
+    let file_path = dir.join(id);
+    let metadata = fs::symlink_metadata(&file_path).map_err(|_| "Version unavailable.")?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
+        return Err("Version unavailable.".into());
+    }
+    let text = fs::read_to_string(file_path).map_err(|e| e.to_string())?;
     if !id.ends_with(&document::fingerprint(text.as_bytes())) {
         return Err("Version has changed.".into());
     }
@@ -143,7 +159,7 @@ pub fn record(
 }
 
 #[tauri::command(async)]
-pub fn document_versions(
+pub async fn document_versions(
     document_id: Option<String>,
     action: String,
     version: Option<String>,
@@ -153,28 +169,37 @@ pub fn document_versions(
 ) -> Result<serde_json::Value, String> {
     renderer::ensure_main(webview.label())?;
     let dir = directory(&app)?;
-    let _lock = LOCK.lock_or_recover();
     if action == "clear-all" {
-        clear(&dir, None)?;
-        return Ok(serde_json::Value::Null);
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _lock = LOCK.lock_or_recover();
+            clear(&dir, None)?;
+            Ok(serde_json::Value::Null)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     let doc = state
         .document_registry()
         .get_for(webview.label(), document_id.as_deref())?
         .ok_or("Save this file to use local versions.")?;
-    match action.as_str() {
-        "list" => Ok(serde_json::json!(list(&dir, &doc.path)?)),
-        "read" => Ok(serde_json::Value::String(read(
-            &dir,
-            &doc.path,
-            version.as_deref().ok_or("Choose a version.")?,
-        )?)),
-        "clear" => {
-            clear(&dir, Some(&doc.path))?;
-            Ok(serde_json::Value::Null)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = LOCK.lock_or_recover();
+        match action.as_str() {
+            "list" => Ok(serde_json::json!(list(&dir, &doc.path)?)),
+            "read" => Ok(serde_json::Value::String(read(
+                &dir,
+                &doc.path,
+                version.as_deref().ok_or("Choose a version.")?,
+            )?)),
+            "clear" => {
+                clear(&dir, Some(&doc.path))?;
+                Ok(serde_json::Value::Null)
+            }
+            _ => Err("Unsupported version action.".into()),
         }
-        _ => Err("Unsupported version action.".into()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn baseline(path: &Path) -> Option<String> {
@@ -182,7 +207,7 @@ pub fn baseline(path: &Path) -> Option<String> {
     if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
         return None;
     }
-    document::load(path).ok().map(|(_, doc)| doc.content)
+    document::load_text_readonly(path, MAX_FILE as u64).ok()
 }
 
 #[cfg(test)]

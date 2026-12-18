@@ -109,7 +109,7 @@ pub(crate) fn resolve_image_detailed(
             )
         }
     };
-    let encoded: Arc<str> = if let Some((modified, length)) = file_stamp(&path) {
+    let data_url: Arc<str> = if let Some((modified, length)) = file_stamp(&path) {
         if length > limits.max_image_file_bytes as u64 {
             return Err(size_limit_message());
         }
@@ -129,16 +129,21 @@ pub(crate) fn resolve_image_detailed(
                         ImageReadError::Io => "Local image file could not be read.".into(),
                     },
                 )?;
-                let encoded: Arc<str> = Arc::from(STANDARD.encode(bytes));
+                let mut url = String::with_capacity(mime.len() + 13 + (bytes.len() / 3 + 1) * 4);
+                url.push_str("data:");
+                url.push_str(mime);
+                url.push_str(";base64,");
+                STANDARD.encode_string(&bytes, &mut url);
+                let data_url: Arc<str> = Arc::from(url);
                 // A smaller per-call limit must not poison the process cache.
                 // Cache only contents verified against the stamped version.
                 if file_stamp(&key.0) == Some((modified, length)) {
                     IMAGE_CACHE
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .insert(key, Arc::clone(&encoded));
+                        .insert(key, Arc::clone(&data_url));
                 }
-                encoded
+                data_url
             }
         }
     } else {
@@ -149,9 +154,14 @@ pub(crate) fn resolve_image_detailed(
                     ImageReadError::Io => "Local image file could not be read.".into(),
                 },
             )?;
-        Arc::from(STANDARD.encode(bytes))
+        let mut url = String::with_capacity(mime.len() + 13 + (bytes.len() / 3 + 1) * 4);
+        url.push_str("data:");
+        url.push_str(mime);
+        url.push_str(";base64,");
+        STANDARD.encode_string(&bytes, &mut url);
+        return Ok(url);
     };
-    Ok(format!("data:{mime};base64,{encoded}"))
+    Ok(data_url.to_string())
 }
 
 /// Modification time and length of a canonical local image. Missing paths,
@@ -352,7 +362,7 @@ pub(crate) fn read_bounded_detailed(path: &Path, limit: usize) -> Result<Vec<u8>
     if !metadata.is_file() {
         return Err(ImageReadError::Io);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(limit));
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ImageReadError::Io)?;

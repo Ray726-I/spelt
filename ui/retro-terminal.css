@@ -299,7 +299,7 @@
 }
 
 :root[data-retro-terminal] .folder-entry.selected {
-  box-shadow:inset 2px 0 0 var(--accent);
+  box-shadow:none;
 }
 
 :root[data-retro-terminal] .find-bar,
@@ -1075,7 +1075,7 @@
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .folder-entry.selected {
   background:rgba(62,243,119,.16);
-  box-shadow:inset 2px 0 0 var(--accent);
+  box-shadow:none;
 }
 
 :root[data-retro-terminal][data-theme="system"]:not([data-theme-pending]) .folder-entry.selected:hover {

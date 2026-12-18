@@ -129,22 +129,21 @@ fn assemble(
             "The export contains more than the {MAX_EXPORT_ASSETS} rendered assets allowed."
         ));
     }
-    let known: HashSet<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+    let job_by_id: HashMap<&str, &markdown::ExportJob> =
+        jobs.iter().map(|job| (job.id.as_str(), job)).collect();
     let mut by_id = HashMap::with_capacity(assets.len());
     let mut asset_bytes = 0usize;
     for asset in assets {
-        if !valid_id(&asset.id) || !known.contains(asset.id.as_str()) {
+        let Some(job) = valid_id(&asset.id)
+            .then(|| job_by_id.get(asset.id.as_str()).copied())
+            .flatten()
+        else {
             return Err("The export received an unknown render slot.".into());
-        }
+        };
         if !matches!(asset.kind.as_str(), "math" | "diagram") {
             return Err("The export received an unknown asset type.".into());
         }
-        let expected = jobs
-            .iter()
-            .find(|job| job.id == asset.id)
-            .map(|job| job.kind)
-            .unwrap_or_default();
-        if asset.kind != expected {
+        if asset.kind != job.kind {
             return Err("The export received an asset for the wrong slot.".into());
         }
         asset_bytes = asset_bytes
@@ -161,8 +160,6 @@ fn assemble(
         }
     }
 
-    let job_by_id: HashMap<&str, &markdown::ExportJob> =
-        jobs.iter().map(|job| (job.id.as_str(), job)).collect();
     let mut used = HashSet::with_capacity(jobs.len());
     let mut output = String::with_capacity(html.len());
     let mut written = 0usize;
@@ -622,13 +619,7 @@ fn dangerous_math_markup(input: &str) -> bool {
     dangerous
 }
 
-fn sanitize_math_html(input: &str) -> Result<String, String> {
-    if input.len() > MAX_MATH_HTML_BYTES {
-        return Err("The rendered math exceeds the export limit.".into());
-    }
-    if dangerous_math_markup(input) {
-        return Err("The rendered math contains unsupported markup.".into());
-    }
+static MATH_SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let tags: HashSet<&str> = KATEX_TAGS.iter().copied().collect();
     let attributes: HashSet<&str> = KATEX_ATTRIBUTES.iter().copied().collect();
     let mut builder = ammonia::Builder::default();
@@ -636,23 +627,38 @@ fn sanitize_math_html(input: &str) -> Result<String, String> {
         .tags(tags)
         .generic_attributes(attributes)
         .url_schemes(HashSet::new())
-        .attribute_filter(move |_element, attribute, value| -> Option<Cow<'_, str>> {
-            let name = attribute.to_ascii_lowercase();
-            match name.as_str() {
-                "style" => sanitize_inline_style(value).map(Cow::Owned),
-                "class" => valid_class(value).then_some(Cow::Borrowed(value)),
-                "xmlns" => matches!(
+        .attribute_filter(|_element, attribute, value| -> Option<Cow<'_, str>> {
+            if attribute.eq_ignore_ascii_case("style") {
+                sanitize_inline_style(value).map(Cow::Owned)
+            } else if attribute.eq_ignore_ascii_case("class") {
+                valid_class(value).then_some(Cow::Borrowed(value))
+            } else if attribute.eq_ignore_ascii_case("xmlns") {
+                matches!(
                     value,
                     "http://www.w3.org/1998/Math/MathML" | "http://www.w3.org/2000/svg"
                 )
-                .then_some(Cow::Borrowed(value)),
-                "encoding" => (value == "application/x-tex").then_some(Cow::Borrowed(value)),
-                "aria-hidden" => matches!(value, "true" | "false").then_some(Cow::Borrowed(value)),
-                "display" => matches!(value, "block" | "inline").then_some(Cow::Borrowed(value)),
-                _ => safe_attribute_value(value).then_some(Cow::Borrowed(value)),
+                .then_some(Cow::Borrowed(value))
+            } else if attribute.eq_ignore_ascii_case("encoding") {
+                (value == "application/x-tex").then_some(Cow::Borrowed(value))
+            } else if attribute.eq_ignore_ascii_case("aria-hidden") {
+                matches!(value, "true" | "false").then_some(Cow::Borrowed(value))
+            } else if attribute.eq_ignore_ascii_case("display") {
+                matches!(value, "block" | "inline").then_some(Cow::Borrowed(value))
+            } else {
+                safe_attribute_value(value).then_some(Cow::Borrowed(value))
             }
         });
-    let cleaned = builder.clean(input).to_string();
+    builder
+});
+
+fn sanitize_math_html(input: &str) -> Result<String, String> {
+    if input.len() > MAX_MATH_HTML_BYTES {
+        return Err("The rendered math exceeds the export limit.".into());
+    }
+    if dangerous_math_markup(input) {
+        return Err("The rendered math contains unsupported markup.".into());
+    }
+    let cleaned = MATH_SANITIZER.clean(input).to_string();
     let lower = cleaned.to_ascii_lowercase();
     // Check only genuine tag openings. Text is HTML-escaped, so prose such as
     // `url(x)` or `javascript:` inside a formula cannot match these.

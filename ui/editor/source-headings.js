@@ -1,5 +1,16 @@
 import { tokenizer } from './tokenizer.js';
-import { headingFromRawBlock } from './headings.js';
+
+export function headingFromRawBlock(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const prefix = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/;
+  const first = lines[0].replace(prefix, '');
+  if (first.trimStart().startsWith('<')) return null;
+  const atx = /^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/.exec(first);
+  if (atx) return { level: atx[1].length, text: atx[2].trim() };
+  const underline = lines[1] && /^[ \t]*(=+|-+)[ \t]*$/.exec(lines[1]);
+  if (underline && first.trim()) return { level: underline[1][0] === '=' ? 1 : 2, text: first.trim() };
+  return null;
+}
 
 function headingText(tokens) {
   let text = '';

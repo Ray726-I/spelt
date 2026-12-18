@@ -17,17 +17,20 @@ pub struct Report {
 }
 
 #[tauri::command(async)]
-pub fn check_document_links(
+pub async fn check_document_links(
     document_id: String,
     content: String,
     webview: tauri::Webview,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Report, String> {
     renderer::ensure_main(webview.label())?;
-    let doc = state
+    let base = state
         .document_registry()
-        .get_for(webview.label(), Some(&document_id))?;
-    inspect(&content, doc.as_ref().and_then(|doc| doc.path.parent()))
+        .get_for(webview.label(), Some(&document_id))?
+        .and_then(|doc| doc.path.parent().map(Path::to_path_buf));
+    tauri::async_runtime::spawn_blocking(move || inspect(&content, base.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn inspect(content: &str, base: Option<&Path>) -> Result<Report, String> {
@@ -39,6 +42,7 @@ fn inspect(content: &str, base: Option<&Path>) -> Result<Report, String> {
     };
     let mut cache = HashMap::new();
     let mut remaining = 4 * 1024 * 1024;
+    let canonical_base = base.and_then(|dir| dir.canonicalize().ok());
     for (line, target, image) in index.links {
         if has_uri_scheme(&target) || target.starts_with("//") {
             continue;
@@ -66,7 +70,11 @@ fn inspect(content: &str, base: Option<&Path>) -> Result<Report, String> {
                 {
                     return Err(("Parent path not checked", true));
                 }
-                let file = resolve_link_path(base, path).map_err(|error| {
+                let file = match canonical_base.as_deref() {
+                    Some(canonical) => resolve_link_path_in_canonical(canonical, path),
+                    None => resolve_link_path(base, path),
+                }
+                .map_err(|error| {
                     if error == LINK_MISSING {
                         (
                             if image {
@@ -103,9 +111,9 @@ fn inspect(content: &str, base: Option<&Path>) -> Result<Report, String> {
                         return Err(("Linked document limit reached", true));
                     }
                     remaining -= size;
-                    let (_, doc) =
-                        document::load(&file).map_err(|_| ("Cannot read linked document", true))?;
-                    let headings = markdown::link_index::collect(&doc.content, false)
+                    let text = document::load_text_readonly(&file, remaining)
+                        .map_err(|_| ("Cannot read linked document", true))?;
+                    let headings = markdown::link_index::collect(&text, false)
                         .map_err(|_| ("Cannot parse linked document", true))?
                         .headings;
                     cache.insert(file.clone(), headings);

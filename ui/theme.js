@@ -130,14 +130,14 @@ function updatePreviewPalette() {
 // reading size, so those diagrams rendered as bare outlines on the page;
 // nodes now sit on a real card with an accent-tinted border, while nested
 // containers keep the quieter --diagram-node fill.
-function diagramColor(name, fallback) {
-  const color = cssVarColor(name);
+function diagramColor(name, fallback, style = null) {
+  const color = cssVarColor(name, style);
   return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
 }
-function diagramSurface() {
+function diagramSurface(style = getComputedStyle(root)) {
   const darkAppearance = matchMedia('(prefers-color-scheme: dark)').matches;
-  const background = diagramColor('--bg', darkAppearance ? '#242424' : '#fafafa');
-  const foreground = diagramColor('--fg', colorLuminance(background) < .35 ? '#fafafa' : '#242424');
+  const background = diagramColor('--bg', darkAppearance ? '#242424' : '#fafafa', style);
+  const foreground = diagramColor('--fg', colorLuminance(background) < .35 ? '#fafafa' : '#242424', style);
   const dark = colorLuminance(background) < .35;
   return {
     background,
@@ -155,16 +155,17 @@ function mermaidThemeCSS() {
   return `.erDiagram .row-rect-odd path[fill^="hsl("], .erDiagram .row-rect-even path[fill^="hsl("] { fill: ${cardSoft} !important; }`;
 }
 function mermaidThemeVariables() {
-  const { background, dark, card, cardSoft } = diagramSurface();
-  const text = diagramColor('--read-strong', readableColor(dark ? '#ffffff' : '#000000', background, 7));
-  const node = diagramColor('--diagram-node', card);
-  const border = diagramColor('--diagram-border', readableColor(text, node, 3));
-  const line = diagramColor('--diagram-line', readableColor(text, background, 3));
-  const accent = diagramColor('--accent', dark ? '#82aaff' : '#2457ad');
+  const style = getComputedStyle(root);
+  const { background, dark, card, cardSoft } = diagramSurface(style);
+  const text = diagramColor('--read-strong', readableColor(dark ? '#ffffff' : '#000000', background, 7), style);
+  const node = diagramColor('--diagram-node', card, style);
+  const border = diagramColor('--diagram-border', readableColor(text, node, 3), style);
+  const line = diagramColor('--diagram-line', readableColor(text, background, 3), style);
+  const accent = diagramColor('--accent', dark ? '#82aaff' : '#2457ad', style);
   const cardBorder = readableColor(mixColors(accent, card, .4), card, 3);
   const fallbackColors = ['#437bd4', '#21854e', '#a16607', '#8952b1', '#bd4747'];
   const colors = ['blue', 'green', 'yellow', 'purple', 'red']
-    .map((name, index) => diagramColor(`--read-${name}`, readableColor(fallbackColors[index], background)));
+    .map((name, index) => diagramColor(`--read-${name}`, readableColor(fallbackColors[index], background), style));
   const palette = [...new Set([...colors, ...colors.map((color, index) => mixColors(color, colors[(index + 1) % colors.length], .5)), mixColors(colors[0], colors[2], .5), mixColors(colors[1], colors[3], .5)])];
 
   for (let index = 0; palette.length < 12 && index < 24; index++) {
@@ -316,6 +317,7 @@ function applyTheme(id, persist = true) {
 // through the same probe the preview uses.
 function exportThemeSnapshot() {
   const palette = {};
+  const style = getComputedStyle(root);
   const variables = {
     background: '--bg', foreground: '--fg', surface: '--surface', panel: '--panel',
     accent: '--accent', selection: '--selection', green: '--green', red: '--red',
@@ -323,7 +325,7 @@ function exportThemeSnapshot() {
     line: '--line', hover: '--hover'
   };
   for (const [key, variable] of Object.entries(variables)) {
-    const value = cssVarColor(variable);
+    const value = cssVarColor(variable, style);
     if (/^#[0-9a-f]{6}$/i.test(value)) palette[key] = value.toLowerCase();
   }
   return { palette, font: ['serif', 'sans', 'mono'].includes(readingFont) ? readingFont : 'serif' };

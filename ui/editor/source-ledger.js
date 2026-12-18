@@ -18,7 +18,7 @@
  * or bundles; callers decide when to consult it.
  */
 import { parser as lezerMarkdownParser, GFM } from '@lezer/markdown';
-import { tokenizer as defaultTokenizer } from './model.js';
+import { tokenizer as defaultTokenizer } from './tokenizer.js';
 
 const lezerParser = lezerMarkdownParser.configure(GFM);
 
@@ -96,11 +96,19 @@ function markNames(marks) {
 }
 
 function marksKey(names) {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
   return [...names].sort().join(',');
 }
 
 function isWhitespace(text) {
-  return /^[\s]*$/.test(text);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c !== 32 && c !== 10 && c !== 13 && c !== 9 && c !== 12 && c !== 11 && c !== 0xa0) {
+      return c > 127 ? /^[\s]*$/.test(text) : false;
+    }
+  }
+  return true;
 }
 
 function trimSpace(source, from, to) {
@@ -271,7 +279,7 @@ export function buildLedger(source, doc, options = {}) {
 
   // ---- Block association -------------------------------------------------
   const tokens = options.tokens || tokenizer.parse(source, {});
-  const starts = lineStarts(source);
+  const starts = options.starts || lineStarts(source);
   const tokenBlocks = [];
   for (const token of tokens) {
     if (token.level !== 0 || !token.map || token.nesting === -1) continue;
@@ -1109,6 +1117,11 @@ export function buildLedger(source, doc, options = {}) {
       gaps.push({ sourceFrom: from, sourceTo: to, text, kind: isWhitespace(text) ? 'whitespace' : 'syntax' });
       return;
     }
+    if (matching.length === 1 && matching[0].from <= from && matching[0].to >= to) {
+      const text = source.slice(from, to);
+      gaps.push({ sourceFrom: from, sourceTo: to, text, kind: isWhitespace(text) ? 'whitespace' : matching[0].kind });
+      return;
+    }
     const points = new Set([from, to]);
     for (const hint of matching) {
       points.add(Math.max(from, hint.from));
@@ -1586,7 +1599,7 @@ export function applySourcePatches(ledgerOrSource, patches) {
       throw new Error(`Patch ${index} expected ${JSON.stringify(patch.expected)} but found ${JSON.stringify(source.slice(from, to))}`);
     }
     if (patch.ownerId !== undefined) {
-      const owner = ledger?.owners?.find(candidate => candidate.id === patch.ownerId);
+      const owner = ledger?.ownerById?.get(patch.ownerId) ?? ledger?.owners?.find(candidate => candidate.id === patch.ownerId);
       if (!owner) throw new Error(`Patch ${index} references unknown owner ${patch.ownerId}`);
       if (from < owner.sourceFrom || to > owner.sourceTo) throw new Error(`Patch ${index} is outside owner ${patch.ownerId}`);
     }

@@ -142,11 +142,26 @@ impl Store {
             Err(e) => Err(e.to_string()),
         }
     }
-    fn generation(&self, id: &str, kind: &str) -> Result<Record, String> {
-        let mut bytes = Vec::new();
-        fs::File::open(self.path(id, kind)?)
-            .map_err(|e| e.to_string())?
-            .take(MAX_DOCUMENT_BYTES * 7 + 65536)
+    fn encode_envelope(record: &Record) -> Result<Vec<u8>, String> {
+        let record_bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        let checksum = fingerprint(&record_bytes);
+        let mut out = Vec::with_capacity(record_bytes.len() + checksum.len() + 36);
+        out.extend_from_slice(br#"{"version":1,"checksum":""#);
+        out.extend_from_slice(checksum.as_bytes());
+        out.extend_from_slice(br#"","record":"#);
+        out.extend_from_slice(&record_bytes);
+        out.push(b'}');
+        Ok(out)
+    }
+    fn generation_with_bytes(&self, id: &str, kind: &str) -> Result<(Record, Vec<u8>), String> {
+        let file = fs::File::open(self.path(id, kind)?).map_err(|e| e.to_string())?;
+        let max_len = MAX_DOCUMENT_BYTES * 7 + 65536;
+        let cap = file
+            .metadata()
+            .map(|m| m.len().min(max_len) as usize)
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(cap);
+        file.take(max_len)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -158,7 +173,10 @@ impl Store {
         {
             return Err("Invalid recovery checksum or version".into());
         }
-        Ok(envelope.record)
+        Ok((envelope.record, bytes))
+    }
+    fn generation(&self, id: &str, kind: &str) -> Result<Record, String> {
+        self.generation_with_bytes(id, kind).map(|(record, _)| record)
     }
     pub fn restore(&self, id: &str) -> Result<Record, String> {
         let floor = self.floor(id)?;
@@ -177,9 +195,13 @@ impl Store {
             .ok_or("No valid recovery generation".into())
     }
     pub fn list(&self) -> Result<Vec<Record>, String> {
-        self.initialize()?;
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
         let mut ids = std::collections::BTreeSet::new();
-        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+        for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some((id, kind)) = name.rsplit_once('.') {
@@ -194,11 +216,15 @@ impl Store {
             .collect())
     }
     pub fn warnings(&self) -> Result<Vec<Warning>, String> {
-        self.initialize()?;
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
         let mut warnings = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
         let mut damaged_ids = std::collections::BTreeSet::new();
-        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+        for entry in entries {
             let name = entry
                 .map_err(|e| e.to_string())?
                 .file_name()
@@ -249,66 +275,95 @@ impl Store {
         if record.content.len() as u64 > MAX_DOCUMENT_BYTES {
             return Err("Recovery exceeds the 20 MB document limit".into());
         }
-        let mut floor = self.floor(&record.document_id)?;
-        let previous = self.restore(&record.document_id).ok();
+        let id = record.document_id.clone();
+        let mut floor = self.floor(&id)?;
         if floor.retired || record.revision <= floor.revision {
             return Err("Stale recovery revision".into());
         }
-        if record.revision <= floor.high_water
-            || previous
-                .as_ref()
-                .is_some_and(|r| record.revision <= r.revision)
-        {
+        // Inspect existing generations once each so we never re-read, re-parse,
+        // or re-hash them when checking revisions, rotating, or quarantining.
+        let current_path = self.path(&id, "current")?;
+        let current_exists = current_path.exists();
+        let current_valid = if current_exists {
+            self.generation_with_bytes(&id, "current").ok()
+        } else {
+            None
+        };
+        let current_damaged = current_exists && current_valid.is_none();
+
+        let previous_path = self.path(&id, "previous")?;
+        let previous_exists = previous_path.exists();
+        let previous_valid = if previous_exists {
+            self.generation_with_bytes(&id, "previous").ok()
+        } else {
+            None
+        };
+        let previous_damaged = previous_exists && previous_valid.is_none();
+
+        let mut best_prev_rev = 0u64;
+        let mut rotate_from_current: Option<Vec<u8>> = None;
+        if let Some((ref cur, ref cur_bytes)) = current_valid {
+            if cur.revision > floor.revision {
+                best_prev_rev = cur.revision.max(floor.high_water);
+                rotate_from_current = Some(cur_bytes.clone());
+            }
+        }
+        if let Some((ref prev, _)) = previous_valid {
+            if prev.revision > floor.revision && prev.revision > best_prev_rev {
+                best_prev_rev = prev.revision.max(floor.high_water);
+                // Latest valid generation is already safely in `.previous`; no rewrite needed.
+                rotate_from_current = None;
+            }
+        }
+        if record.revision <= floor.high_water || (best_prev_rev > 0 && record.revision <= best_prev_rev) {
             // The previous attempt may have written the generation and then
             // failed before its ordering record became durable. Replay only a
             // byte-identical draft with the same baseline and revision.
             if record.revision >= floor.high_water
-                && self
-                    .generation(&record.document_id, "current")
-                    .is_ok_and(|current| {
-                        current.revision == record.revision
-                            && current.content == record.content
-                            && current.name == record.name
-                            && current.original_path == record.original_path
-                            && current.baseline_fingerprint == record.baseline_fingerprint
-                            && current.bom == record.bom
-                            && current.crlf == record.crlf
-                    })
+                && current_valid.as_ref().is_some_and(|(current, _)| {
+                    current.revision == record.revision
+                        && current.content == record.content
+                        && current.name == record.name
+                        && current.original_path == record.original_path
+                        && current.baseline_fingerprint == record.baseline_fingerprint
+                        && current.bom == record.bom
+                        && current.crlf == record.crlf
+                })
             {
                 floor.high_water = record.revision;
                 return self.atomic(
-                    &self.path(&record.document_id, "floor")?,
+                    &self.path(&id, "floor")?,
                     &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
                 );
             }
             return Err("Stale recovery revision".into());
         }
-        let id = record.document_id.clone();
-        // Reserve the peak atomic replacement space before changing either generation.
-        let incoming = serde_json::to_vec(&record)
-            .map_err(|e| e.to_string())?
-            .len() as u64
-            + 256;
-        let backup = previous
+        // Serialize incoming record once for both budget check and durable write.
+        let incoming_bytes = Self::encode_envelope(&record)?;
+        let incoming = incoming_bytes.len() as u64 + 256;
+        let backup = rotate_from_current
             .as_ref()
-            .map(|r| serde_json::to_vec(r).map(|v| v.len() as u64 + 256))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+            .map_or(0, |v| v.len() as u64 + 256);
         self.check_budget(incoming.saturating_add(backup).saturating_add(4096))?;
-        if let Some(previous) = previous {
-            self.write_generation(&id, "previous", previous)?;
+        if let Some(prev_bytes) = rotate_from_current {
+            self.write_generation_bytes(&id, "previous", &prev_bytes, previous_damaged)?;
         }
         floor.high_water = record.revision;
-        self.write_generation(&id, "current", record)?;
+        self.write_generation_bytes(&id, "current", &incoming_bytes, current_damaged)?;
         self.atomic(
             &self.path(&id, "floor")?,
             &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
         )
     }
-    fn write_generation(&self, id: &str, kind: &str, record: Record) -> Result<(), String> {
+    fn write_generation_bytes(
+        &self,
+        id: &str,
+        kind: &str,
+        envelope_bytes: &[u8],
+        damaged: bool,
+    ) -> Result<(), String> {
         let original = self.path(id, kind)?;
-        if original.exists() && self.generation(id, kind).is_err() {
+        if damaged {
             let size = fs::metadata(&original).map_err(|e| e.to_string())?.len();
             self.check_budget(size)?;
             static QUARANTINE_SEQ: std::sync::atomic::AtomicU64 =
@@ -341,16 +396,7 @@ impl Store {
                 .and_then(|file| file.sync_all())
                 .map_err(|e| e.to_string())?;
         }
-        let checksum = fingerprint(&serde_json::to_vec(&record).map_err(|e| e.to_string())?);
-        self.atomic(
-            &self.path(id, kind)?,
-            &serde_json::to_vec(&Envelope {
-                version: 1,
-                checksum,
-                record,
-            })
-            .map_err(|e| e.to_string())?,
-        )
+        self.atomic(&original, envelope_bytes)
     }
     pub fn saved(&mut self, id: &str, revision: u64) -> Result<(), String> {
         let mut floor = self.floor(id)?;

@@ -292,7 +292,14 @@ pub fn set_task_checked_with_limits(
     source.to_owned()
 }
 
-static SYNTAXES: LazyLock<SyntectAdapter> = LazyLock::new(|| SyntectAdapter::new(None));
+static SYNTAXES: LazyLock<SyntectAdapter> = LazyLock::new(|| {
+    // Spelt uses CSS-class highlighting only; skip deserializing Syntect's
+    // unused default ThemeSet on startup.
+    comrak::plugins::syntect::SyntectAdapterBuilder::new()
+        .css()
+        .theme_set(syntect::highlighting::ThemeSet::new())
+        .build()
+});
 
 #[allow(dead_code)] // the desktop warms the adapter, the test fixture loads it on demand
 pub fn warm_highlighter() {
@@ -321,12 +328,11 @@ struct HighlightCache {
 }
 
 impl HighlightCache {
-    fn insert(&mut self, key: HighlightKey, html: String) {
+    fn insert(&mut self, key: HighlightKey, html: Arc<str>) {
         let bytes = html.len();
         if bytes > MAX_HIGHLIGHT_CACHE_BYTES {
             return;
         }
-        let html: Arc<str> = Arc::from(html);
         if let Some(previous) = self.entries.insert(key.clone(), html) {
             self.bytes = self.bytes.saturating_sub(previous.len()) + bytes;
             return;
@@ -427,9 +433,9 @@ fn write_highlighted_uncached(lang: Option<&str>, code: &str) -> String {
 /// reused from a bounded process-wide cache; fences over [`MAX_HIGHLIGHT_BYTES`]
 /// are highlighted uncached, as before. The output is deterministic: the theme
 /// is fixed in [`SYNTAXES`] and only `lang` and `code` affect it.
-pub(crate) fn highlight_html(lang: Option<&str>, code: &str) -> String {
+fn highlight_html_arc(lang: Option<&str>, code: &str) -> Arc<str> {
     if code.len() > MAX_HIGHLIGHT_BYTES {
-        return write_highlighted_uncached(lang, code);
+        return Arc::from(write_highlighted_uncached(lang, code));
     }
     let key = highlight_key(lang, code);
     if let Some(html) = HIGHLIGHT_CACHE
@@ -437,15 +443,20 @@ pub(crate) fn highlight_html(lang: Option<&str>, code: &str) -> String {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .entries
         .get(&key)
+        .cloned()
     {
-        return html.to_string();
+        return html;
     }
-    let html = write_highlighted_uncached(lang, code);
+    let html: Arc<str> = Arc::from(write_highlighted_uncached(lang, code));
     HIGHLIGHT_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key, html.clone());
+        .insert(key, Arc::clone(&html));
     html
+}
+
+pub(crate) fn highlight_html(lang: Option<&str>, code: &str) -> String {
+    highlight_html_arc(lang, code).to_string()
 }
 
 /// Highlight one fenced code block without parsing Markdown, sanitizing a
@@ -472,7 +483,7 @@ impl SyntaxHighlighterAdapter for SourceHighlighter {
         lang: Option<&str>,
         code: &str,
     ) -> std::fmt::Result {
-        output.write_str(&highlight_html(lang, code))
+        output.write_str(&highlight_html_arc(lang, code))
     }
     fn write_pre_tag(
         &self,
@@ -500,21 +511,38 @@ const LOCAL_IMAGE_PLACEHOLDER: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0
 /// request, so a literal `https://` prefix test would let those forms through
 /// and disclose the document to the host even with remote images blocked.
 fn remote_image_url(destination: &str) -> bool {
-    let cleaned: String = destination
-        .chars()
-        .filter(|character| !matches!(character, '\t' | '\n' | '\r'))
-        .collect();
-    let normalized =
-        cleaned.trim_matches(|character: char| character.is_ascii_control() || character == ' ');
-    // Windows browsers normalize backslashes in special-scheme URLs. `\host`
-    // and `/\host` and `\/host` can all become an HTTP(S) authority, so the
-    // authority check must be made after that normalization too.
-    let slashed = normalized.replace('\\', "/");
-    let lower = slashed.to_ascii_lowercase();
-    lower.starts_with("//")
-        || lower.starts_with("http:")
-        || lower.starts_with("https:")
-        || normalized.starts_with('\\')
+    // Inspect at most the first 6 non-ignored bytes after leading ASCII
+    // control/space characters so multi-megabyte data URLs never allocate.
+    let mut buf = [0u8; 6];
+    let mut len = 0usize;
+    let mut started = false;
+    let mut first_raw = 0u8;
+    for &byte in destination.as_bytes() {
+        if matches!(byte, b'\t' | b'\n' | b'\r') {
+            continue;
+        }
+        if !started {
+            if byte.is_ascii_control() || byte == b' ' {
+                continue;
+            }
+            started = true;
+            first_raw = byte;
+        }
+        buf[len] = if byte == b'\\' {
+            b'/'
+        } else {
+            byte.to_ascii_lowercase()
+        };
+        len += 1;
+        if len == buf.len() {
+            break;
+        }
+    }
+    let prefix = &buf[..len];
+    first_raw == b'\\'
+        || prefix.starts_with(b"//")
+        || prefix.starts_with(b"http:")
+        || prefix.starts_with(b"https:")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -621,15 +649,26 @@ pub fn resolve_editor_image_detailed(
 /// scheme. Attribute values can acquire those through entities such as
 /// `data&#10;:`, so scheme checks normalize them before inspecting the prefix.
 pub(crate) fn is_data_url(value: &str) -> bool {
-    let cleaned: String = value
-        .chars()
-        .filter(|character| !matches!(character, '\t' | '\n' | '\r'))
-        .collect();
-    let normalized = cleaned
-        .trim_start_matches(|character: char| character.is_ascii_control() || character == ' ');
-    normalized
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    let mut buf = [0u8; 5];
+    let mut len = 0usize;
+    let mut started = false;
+    for &byte in value.as_bytes() {
+        if matches!(byte, b'\t' | b'\n' | b'\r') {
+            continue;
+        }
+        if !started {
+            if byte.is_ascii_control() || byte == b' ' {
+                continue;
+            }
+            started = true;
+        }
+        buf[len] = byte.to_ascii_lowercase();
+        len += 1;
+        if len == buf.len() {
+            break;
+        }
+    }
+    &buf[..len] == b"data:"
 }
 
 #[allow(dead_code)]

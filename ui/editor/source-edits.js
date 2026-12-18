@@ -414,9 +414,12 @@ function tryIncremental(previousModel, step, intendedDoc, appliedTransaction) {
   if (!json || json.stepType !== 'replace' || json.structure) return fail('structural-step');
   const insert = textSlice(json);
   if (insert === null) return fail('non-text-insert');
+  let tried = null;
   for (const bias of step.from === step.to ? ['right', 'left'] : ['right']) {
     const patch = sourcePatchFor(ledger, step, bias);
     if (!patch) { editDebug.reason = 'no-patch'; continue; }
+    if (tried && patch.from === tried.from && patch.to === tried.to && patch.ownerId === tried.ownerId) continue;
+    tried = patch;
     const next = localTextEdit(previousModel, step, patch, insert, intendedDoc);
     if (next) { editDebug.incremental++; return next; }
   }

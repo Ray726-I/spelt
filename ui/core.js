@@ -19,13 +19,14 @@ updateCompactHeader();
 const header = document.querySelector('.headerbar');
 const headerSides = [header.querySelector('.header-start'), header.querySelector('.header-end')];
 function updateHeaderTitleSpace() {
+  if (header.closest('[hidden]')) return;
   const width = Math.max(...headerSides.map(side => side.getBoundingClientRect().width));
-  header.style.setProperty('--header-side-reserve', `${Math.ceil(width + 18)}px`);
+  if (!width) return;
+  const value = `${Math.ceil(width + 18)}px`;
+  if (header.style.getPropertyValue('--header-side-reserve') !== value) header.style.setProperty('--header-side-reserve', value);
 }
 const headerObserver = new ResizeObserver(updateHeaderTitleSpace);
 headerSides.forEach(side => headerObserver.observe(side));
-window.addEventListener('resize', updateHeaderTitleSpace);
-updateHeaderTitleSpace();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const motionEase = 'cubic-bezier(.2, .7, .3, 1)';
 function animateRevealedRows(rows) {

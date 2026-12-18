@@ -1,7 +1,7 @@
 import { tokenizer } from './tokenizer.js';
 export { tokenizer, INLINE_HTML_SPAN_TAGS, HTML_CONTAINER_TAGS } from './tokenizer.js';
 import { Schema, Fragment } from 'prosemirror-model';
-import { schema as commonSchema, MarkdownParser, MarkdownSerializer, MarkdownSerializerState, defaultMarkdownParser, defaultMarkdownSerializer } from 'prosemirror-markdown';
+import { schema as commonSchema, MarkdownParser, MarkdownSerializer, MarkdownSerializerState, defaultMarkdownSerializer } from 'prosemirror-markdown';
 import { tableNodes } from 'prosemirror-tables';
 import { buildLedger, spliceVerifiedLedger, mapSource as mapLedgerSource, mapRich as mapLedgerRich } from './source-ledger.js';
 
@@ -40,9 +40,25 @@ export const schema = new Schema({ nodes, marks: commonSchema.spec.marks.update(
   }
 }).addToEnd('strike', { parseDOM: [{ tag: 's' }, { tag: 'del' }], toDOM: () => ['s', 0] }) });
 
+function listIsTight(tokens, i) {
+  while (++i < tokens.length) if (tokens[i].type !== 'list_item_open') return tokens[i].hidden;
+  return false;
+}
 const tableAttrs = token => ({ align: /text-align:(left|right|center)/.exec(token.attrGet('style') || '')?.[1] || null });
 export const parser = new MarkdownParser(schema, tokenizer, {
-  ...defaultMarkdownParser.tokens,
+  blockquote: { block: 'blockquote' },
+  paragraph: { block: 'paragraph' },
+  ordered_list: { block: 'ordered_list', getAttrs: (tok, tokens, i) => ({ order: +tok.attrGet('start') || 1, tight: listIsTight(tokens, i) }) },
+  heading: { block: 'heading', getAttrs: tok => ({ level: +tok.tag.slice(1) }) },
+  code_block: { block: 'code_block', noCloseToken: true },
+  fence: { block: 'code_block', getAttrs: tok => ({ params: tok.info || '' }), noCloseToken: true },
+  hr: { node: 'horizontal_rule' },
+  image: { node: 'image', getAttrs: tok => ({ src: tok.attrGet('src'), title: tok.attrGet('title') || null, alt: tok.children[0] && tok.children[0].content || null }) },
+  hardbreak: { node: 'hard_break' },
+  em: { mark: 'em' },
+  strong: { mark: 'strong' },
+  link: { mark: 'link', getAttrs: tok => ({ href: tok.attrGet('href'), title: tok.attrGet('title') || null }) },
+  code_inline: { mark: 'code', noCloseToken: true },
   bullet_list: { block: 'bullet_list', getAttrs: token => ({ tight: true, bullet: token.markup || '-' }) },
   list_item: { block: 'list_item', getAttrs: token => ({ checked: token.meta?.checked ?? null }) },
   table: { block: 'table' }, thead: { ignore: true }, tbody: { ignore: true }, tr: { block: 'table_row' },
@@ -117,10 +133,10 @@ export const serializer = new BufferedMarkdownSerializer(serializerNodes, serial
 // Table cells are GFM inline content.  A hard break must be written as a real
 // <br>, not the normal block serializer's backslash+newline (which a blind
 // newline replacement would leave as "\<br>" and reopen as literal text).
-const tableCellSerializer = new MarkdownSerializer({
+const tableCellNodes = {
   ...serializerNodes,
   hard_break(state) { state.write('<br>'); }
-}, serializerMarks);
+};
 
 class TableCellSerializerState extends MarkdownSerializerState {
   text(text, escape = true) {
@@ -142,7 +158,7 @@ class TableCellSerializerState extends MarkdownSerializerState {
 }
 
 function serializeTableCell(cell) {
-  const state = new TableCellSerializerState(tableCellSerializer.nodes, tableCellSerializer.marks, {
+  const state = new TableCellSerializerState(tableCellNodes, serializerMarks, {
     escapeExtraCharacters: /[<&$]/g
   });
   state.renderContent(schema.nodes.doc.create(null, cell.content));
@@ -287,7 +303,7 @@ export function parseSource(source, sourceEdit = null) {
   }
   return { doc, source, sourceEdit, prefix: gaps[0] ?? '', segments, gaps,
     syntaxFacts: { hasReferences: Object.keys(environment.references || {}).length > 0 },
-    ledger: buildLedger(source, doc, { tokens, segments }) };
+    ledger: buildLedger(source, doc, { tokens, segments, starts: offsets }) };
 }
 
 export function trySourceCardProjection(model, index, reveal) {

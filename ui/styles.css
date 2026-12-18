@@ -791,26 +791,6 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
   background:var(--accent)
 }
 
-.segmented {
-  display:flex;
-  padding:2px;
-  border-radius:8px;
-  background:var(--hover)
-}
-
-.segmented button {
-  padding:4px 11px;
-  min-height:26px;
-  border-radius:6px;
-  font-weight:600;
-  font-size:12px
-}
-
-.segmented button[aria-pressed="true"] {
-  background:var(--panel);
-  box-shadow:0 1px 3px #0002
-}
-
 main {
   flex:1;
   min-height:0;
@@ -859,15 +839,6 @@ main {
 
 .welcome .suggested {
   padding:10px 22px
-}
-
-.welcome-actions {
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  gap:10px;
-  margin:17px 0 32px;
-  color:var(--muted)
 }
 
 .text-button {
@@ -2114,13 +2085,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   margin:1.4em 0
 }
 
-/* CodeMirror measures block widgets without external margins. Keep the same
-   spacing inside the widget so later clicks map to the correct source line. */
-.markdown .table-scroll.source-table-preview {
-  margin:0;
-  padding:1.4em 0
-}
-
 .markdown .table-scroll table {
   display:table;
   width:100%;
@@ -2172,26 +2136,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   white-space:pre-wrap;
   overflow-wrap:anywhere;
   tab-size:4
-}
-
-.live-code textarea {
-  font:calc(var(--text-size)*.85)/1.65 "JetBrains Mono","DejaVu Sans Mono",monospace;
-  padding:12px
-}
-
-.live-before,.live-after {
-  white-space:normal;
-  overflow-wrap:break-word
-}
-
-.empty-edit-line {
-  color:var(--muted);
-  cursor:text;
-  min-height:2em
-}
-
-:root[data-mode="edit"] .preview-editable {
-  cursor:text
 }
 
 /* ── Reading surface ────────────────────────────────────────────────────────
@@ -2401,32 +2345,10 @@ body {
   color:var(--muted)
 }
 
-/* Compact header menus: one Open control with file/folder choices, and one
-   View control holding the low-frequency appearance and inspect actions. */
-.open-group,.menu-group {
+.menu-group {
   position:relative;
   display:flex;
   align-items:center
-}
-
-.open-main {
-  border-top-right-radius:0!important;
-  border-bottom-right-radius:0!important
-}
-
-.open-chevron {
-  min-width:0;
-  min-height:32px;
-  padding:0 7px;
-  margin-left:-1px;
-  border-top-left-radius:0!important;
-  border-bottom-left-radius:0!important;
-  border-left:1px solid var(--line)
-}
-
-.open-chevron .icon {
-  width:14px;
-  height:14px
 }
 
 .menu {
@@ -2452,15 +2374,6 @@ body {
 .menu-right {
   left:auto;
   right:0
-}
-
-.menu-heading {
-  margin:4px 8px 3px;
-  font-size:10px;
-  font-weight:650;
-  letter-spacing:.09em;
-  text-transform:uppercase;
-  color:var(--muted)
 }
 
 .menu-item {
@@ -2726,7 +2639,8 @@ body.focus-mode .navigation-rail { display:none; }
   padding:0;
   border:0;
   background:var(--surface);
-  overflow:hidden
+  overflow:hidden;
+  contain:layout style
 }
 
 /* The outline wash needs an opaque base so it never enters the compositor's
@@ -3086,8 +3000,19 @@ body.focus-mode .navigation-rail { display:none; }
 .folder-entry.selected {
   color:var(--fg);
   background:color-mix(in srgb,var(--accent) 13%,transparent);
-  box-shadow:inset 2px 0 var(--accent);
+  border-top-left-radius:0;
+  border-bottom-left-radius:0;
   font-weight:580
+}
+.folder-entry.selected::after {
+  content:"";
+  position:absolute;
+  top:0;
+  bottom:0;
+  left:0;
+  width:2px;
+  background:var(--accent);
+  pointer-events:none
 }
 .file-kind-markdown { color:color-mix(in srgb,var(--accent) 65%,var(--fg)) }
 .folder-entry .tree-file.file-kind-markdown { color:color-mix(in srgb,var(--muted) 80%,var(--accent)) }
@@ -3420,7 +3345,8 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 #statusbar {
   font-size:12px;
   letter-spacing:.005em;
-  font-variant-numeric:tabular-nums
+  font-variant-numeric:tabular-nums;
+  contain:layout style
 }
 
 .status-start,.status-end {
@@ -4436,8 +4362,6 @@ html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-rea
     .folio-many-blocks > [data-folio-lines="5"] { --estimated-prose-height: 5lh; }
   }
 }
-html[data-heading-style="plain"] .markdown h2 { border-left:0; padding-left:0; }
-html[data-heading-style="plain"] .markdown h2::before { display:none; }
 html[data-plain-tables] .markdown table { background:transparent; box-shadow:none; }
 html[data-plain-tables] .markdown :is(tr,td,th) { border-color:transparent; background:transparent; }
 html[data-plain-tables] .markdown table tr > :is(td,th):not(:first-child) { border-left-color:transparent; }
@@ -4965,7 +4889,7 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 .selection-format[data-side="above"] { --entry-shift:4px; }
 .selection-format[data-side="below"] { --entry-shift:-4px; }
 #toast { --entry-shift:4px; }
-#tab-list { position:relative; }
+#tab-list { position:relative; contain:layout style; }
 #tab-list[data-tab-indicator]::before {
   content:"";
   position:absolute;

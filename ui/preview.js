@@ -161,7 +161,7 @@ function setActiveOutline(index, options) {
   // Scroll-driven follows glide; programmatic jumps (outline click, tab
   // switch) snap so there is nothing to wait for and no mid-animation state
   // for a rapid reversal to land on.
-  const instant = options?.instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const instant = options?.instant || reducedMotion.matches;
   list.scrollTo({ top: scrollTop, behavior: instant ? 'instant' : 'smooth' });
 }
 function connectedHeadingPosition(index, low, high) {

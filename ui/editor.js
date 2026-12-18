@@ -6,11 +6,22 @@ let outlineRevision = 0;
 const MAX_AUTOMATIC_RICH_BLOCKS = 5000;
 const MAX_RICH_LENGTH = 2 * 1024 * 1024;
 let previewLimitSource = null;
+const richByteEncoder = new TextEncoder();
 function overRichByteLimit(content) {
-  return content.length > MAX_RICH_LENGTH ||
-    (content.length * 3 > MAX_RICH_LENGTH && new TextEncoder().encode(content).length > MAX_RICH_LENGTH);
+  const length = content.length;
+  if (length > MAX_RICH_LENGTH) return true;
+  if (length * 3 <= MAX_RICH_LENGTH) return false;
+  const text = typeof content === 'string' ? content : content.toString();
+  return richByteEncoder.encode(text).length > MAX_RICH_LENGTH;
 }
 function syncPreviewRetry(content) {
+  if (typeof content !== 'string') {
+    const tooLarge = content.length > MAX_RICH_LENGTH ||
+      (content.length * 3 > MAX_RICH_LENGTH && overRichByteLimit(content));
+    const sameAsLimit = previewLimitSource !== null && content.length === previewLimitSource.length && content.toString() === previewLimitSource;
+    $('retry-preview').disabled = sameAsLimit || tooLarge;
+    return;
+  }
   $('retry-preview').disabled = content === previewLimitSource || overRichByteLimit(content);
 }
 // Temporary protection while a queued open replaces the active document. This
@@ -44,7 +55,7 @@ function publishFallbackContent(content) {
   setDocumentBuffer(current, content);
   documentEdited(); previewSnapshot = null; updateTitle(); scheduleStats();
   if (documentLimited) {
-    if (typeof content === 'string' || content.length <= MAX_RICH_LENGTH) syncPreviewRetry(content.toString());
+    if (typeof content === 'string' || content.length <= MAX_RICH_LENGTH) syncPreviewRetry(content);
     else $('retry-preview').disabled = true;
     scheduleEditorOutline(); scheduleFindRefresh();
   }
@@ -575,7 +586,9 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       }
     } catch { limited = 'check'; failed = true; }
   }
-  await prepareSourceSurface(documentAtOpen, limited);
+  if (limited || documentMode === 'source') {
+    await prepareSourceSurface(documentAtOpen, limited);
+  }
   if (current !== documentAtOpen || generation !== renderGeneration) { finishMounting(); return; }
   if (limited) {
     await showSourceFallback(String(limited), failed);
@@ -631,7 +644,11 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
       const offset = Number.isInteger(frame?.from) && snapshot.slice(frame.from, frame.from + source.length) === source
         ? frame.from
         : snapshot.indexOf(source);
-      const line = offset < 0 ? -1 : snapshot.slice(0, offset).split('\n').length;
+      let line = -1;
+      if (offset >= 0) {
+        line = 1;
+        for (let at = snapshot.indexOf('\n'); at >= 0 && at < offset; at = snapshot.indexOf('\n', at + 1)) line++;
+      }
       const match = byLine.get(line);
       if (match?.matches('h1,h2,h3,h4,h5,h6')) match.dataset.folioOutlineRevision = String(revision);
       let html = match?.outerHTML;
@@ -706,7 +723,6 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
   status('');
 }
 
-$('lock-document').onclick = () => editor?.setLocked(!editor.isLocked());
 $('source-snapshot').onclick = openSourceSnapshot;
 function closeSourceSnapshot() {
   $('source-dialog').close();

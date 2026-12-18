@@ -232,7 +232,7 @@ FolioState.invariant('save-clean-is-not-dirty', () => saveMachine.state !== 'cle
 FolioState.invariant('save-error-has-message', () => saveMachine.state !== 'error' || Boolean(saveMachine.context.error), 'A save error must carry a message.');
 FolioState.invariant('find-open-has-bar', () => findMachine.state === 'closed' || $('find-bar')?.hidden === false, 'An open find state requires the find bar.');
 FolioState.invariant('companion-has-document', () => companionMachine.state === 'hidden' || Boolean(companionDocument), 'A visible companion requires a document.');
-FolioState.invariant('menu-single-open', () => document.querySelectorAll('.menu:not([hidden])').length <= 1 || Boolean(document.querySelector('.menu .menu:not([hidden])')), 'At most one top-level menu may be open.');
+FolioState.invariant('menu-single-open', () => menuMachine.state === 'closed' || document.querySelectorAll('.menu:not([hidden])').length <= 1 || Boolean(document.querySelector('.menu .menu:not([hidden])')), 'At most one top-level menu may be open.');
 FolioState.invariant('modal-stack-unique', () => new Set(modalMachine.context.stack).size === modalMachine.context.stack.length, 'A dialog cannot appear twice in the modal stack.');
 
 // Keep the observed machines live for code paths that mutate the underlying

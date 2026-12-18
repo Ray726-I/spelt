@@ -832,12 +832,12 @@ fn write_svg_element(
             continue;
         }
 
-        let output_name = if namespace == Some(XLINK_NS) {
-            format!("xlink:{local}")
+        let output_name: std::borrow::Cow<'_, str> = if namespace == Some(XLINK_NS) {
+            std::borrow::Cow::Owned(format!("xlink:{local}"))
         } else if namespace == Some(XML_NS) {
-            format!("xml:{local}")
+            std::borrow::Cow::Owned(format!("xml:{local}"))
         } else {
-            local.to_string()
+            std::borrow::Cow::Borrowed(local)
         };
 
         if name_lower == "href" {
@@ -935,7 +935,24 @@ fn contains_external_scheme(value: &str) -> bool {
 /// neutralises non-local url() arguments, rejects unsafe image-set()/import
 /// constructs, and preserves ordinary selectors, declarations, colours, and
 /// local fragment references Mermaid emits.
+fn is_trivial_safe_css_value(input: &str) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    if matches!(trimmed, "none" | "transparent" | "currentColor" | "inherit") {
+        return true;
+    }
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    false
+}
+
 pub(crate) fn sanitize_css(input: &str) -> Result<String, String> {
+    if is_trivial_safe_css_value(input) {
+        return Ok(input.to_owned());
+    }
     let mut parser = Parser::new(input);
     let mut output = String::with_capacity(input.len());
     sanitize_css_block(&mut parser, input, &mut output, 0)

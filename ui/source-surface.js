@@ -37,8 +37,11 @@ function documentIsDirty(doc) {
 }
 const VIRTUAL_SOURCE_LENGTH = 64 * 1024;
 let virtualSource = null, virtualOwner = null, virtualFitsBudget = null, virtualOwnHistory = false;
+function needsVirtualSource(owner, reason = false) {
+  return documentBuffer(owner).length >= VIRTUAL_SOURCE_LENGTH || reason === 'source-bytes' || reason === 'block-count';
+}
 async function prepareSourceSurface(owner, reason) {
-  if (documentBuffer(owner).length < VIRTUAL_SOURCE_LENGTH && reason !== 'source-bytes' && reason !== 'block-count') return;
+  if (!needsVirtualSource(owner, reason)) return;
   try {
     await loadAsset('vendor/source/source.js');
     virtualDocuments.add(owner);
@@ -51,6 +54,23 @@ function focusSource() {
 }
 function syncVirtualSource(locked) {
   const parent = $('virtual-source');
+  if (current.active && documentMode === 'source' && !virtualDocuments.has(current)
+      && needsVirtualSource(current, documentLimited) && (editor || documentLimited)) {
+    const owner = current;
+    if (window.FolioVirtualSource) {
+      virtualDocuments.add(owner);
+    } else {
+      void prepareSourceSurface(owner, documentLimited).then(() => {
+        if (current === owner && documentMode === 'source' && virtualDocuments.has(owner)) {
+          const input = $('document-source');
+          const pendingSelection = !virtualSource && input && !input.hidden ? sourceCaret(input) : null;
+          if (pendingSelection) editor?.setSourceSelection?.(pendingSelection);
+          syncDocumentMode();
+          focusSource();
+        }
+      });
+    }
+  }
   const active = current.active && documentMode === 'source' && virtualDocuments.has(current) && (editor || documentLimited);
   const refocus = virtualSource && virtualOwner === current && parent.contains(document.activeElement);
   const ownHistory = !editor;

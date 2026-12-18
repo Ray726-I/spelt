@@ -60,6 +60,9 @@ fn main() {
             "mermaid_render_cancel",
             "mermaid_renderer_ready",
             "mermaid_render_result",
+            "check_for_update",
+            "download_update",
+            "install_update",
         ]),
     ))
     .expect("failed to run tauri-build");

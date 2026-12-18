@@ -58,7 +58,10 @@
       "allow-open-document-attachment",
       "allow-pick-open-target",
       "allow-mermaid-render-request",
-      "allow-mermaid-render-cancel"
+      "allow-mermaid-render-cancel",
+      "allow-check-for-update",
+      "allow-download-update",
+      "allow-install-update"
     ]
   },
   {

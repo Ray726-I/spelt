@@ -176,7 +176,8 @@ impl Store {
         Ok((envelope.record, bytes))
     }
     fn generation(&self, id: &str, kind: &str) -> Result<Record, String> {
-        self.generation_with_bytes(id, kind).map(|(record, _)| record)
+        self.generation_with_bytes(id, kind)
+            .map(|(record, _)| record)
     }
     pub fn restore(&self, id: &str) -> Result<Record, String> {
         let floor = self.floor(id)?;
@@ -315,7 +316,9 @@ impl Store {
                 rotate_from_current = None;
             }
         }
-        if record.revision <= floor.high_water || (best_prev_rev > 0 && record.revision <= best_prev_rev) {
+        if record.revision <= floor.high_water
+            || (best_prev_rev > 0 && record.revision <= best_prev_rev)
+        {
             // The previous attempt may have written the generation and then
             // failed before its ordering record became durable. Replay only a
             // byte-identical draft with the same baseline and revision.

@@ -10,6 +10,7 @@ mod native_move;
 mod recovery;
 mod renderer;
 mod theme;
+mod updater;
 mod versions;
 mod workspace;
 
@@ -33,6 +34,7 @@ use std::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use updater::{check_for_update, download_update, install_update};
 
 use versions::document_versions;
 use workspace::MutexExt;
@@ -88,6 +90,7 @@ struct AppState {
     renderer_handoff: Mutex<()>,
     renderer_reaper_started: AtomicBool,
     quit: Mutex<workspace::QuitCoordinator>,
+    updater: updater::UpdaterState,
     /// Recovery records to clear once a close_window really reaches native
     /// destruction. Never persisted before Destroyed.
     window_recovery_cleanup: Mutex<std::collections::HashMap<String, Vec<DiscardDocument>>>,
@@ -731,14 +734,19 @@ struct Bootstrap {
     pending_transfer: Option<PendingWindowTransfer>,
     theme: Option<theme::Theme>,
     platform: &'static str,
+    version: String,
+    install_kind: &'static str,
+    can_self_update: bool,
 }
 
 #[tauri::command(async)]
 fn bootstrap(
     webview: tauri::Webview,
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Bootstrap, String> {
     renderer::ensure_main(webview.label())?;
+    let install = updater::install_info();
     Ok(Bootstrap {
         paths: if webview.label() == "main" {
             std::mem::take(&mut *state.pending.lock_or_recover())
@@ -765,6 +773,9 @@ fn bootstrap(
             }),
         theme: theme::current(),
         platform: std::env::consts::OS,
+        version: app.package_info().version.to_string(),
+        install_kind: install.kind,
+        can_self_update: install.can_self_update,
     })
 }
 
@@ -1432,6 +1443,7 @@ impl From<document::SaveError> for CommandError {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn save_document(
     version_limit: Option<usize>,
     document_id: Option<String>,
@@ -1903,7 +1915,9 @@ fn quit_window_cancel(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     renderer::ensure_main(webview.label())?;
-    app.state::<Arc<AppState>>()
+    let state = app.state::<Arc<AppState>>();
+    state.updater.disarm_install();
+    state
         .quit
         .lock_or_recover()
         .cancel_window(token, webview.label());
@@ -2492,7 +2506,8 @@ fn search_folder_entries(
                 .to_string_lossy()
                 .replace('\\', "/")
                 .to_lowercase();
-            if (!include_patterns.is_empty() && !compiled_path_matches(&relative, &include_patterns))
+            if (!include_patterns.is_empty()
+                && !compiled_path_matches(&relative, &include_patterns))
                 || compiled_path_matches(&relative, &exclude_patterns)
             {
                 continue;
@@ -3910,6 +3925,14 @@ fn start_quit_window_review(app: &tauri::AppHandle, token: u64, label: String) {
     watch_quit_window(app.clone(), token, label);
 }
 
+fn finish_app_exit(app: &tauri::AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    if state.updater.install_if_armed() {
+        app.restart();
+    }
+    app.exit(0);
+}
+
 fn exit_after_recovery_cleanup(app: &tauri::AppHandle) {
     let state = app.state::<Arc<AppState>>();
     state
@@ -3920,7 +3943,7 @@ fn exit_after_recovery_cleanup(app: &tauri::AppHandle) {
             .exit_after_recovery_cleanup
             .swap(false, Ordering::SeqCst)
     {
-        app.exit(0);
+        finish_app_exit(app);
     }
 }
 
@@ -3972,7 +3995,7 @@ fn retire_closed_recovery(app: &tauri::AppHandle, items: Vec<DiscardDocument>) {
                 .exit_after_recovery_cleanup
                 .swap(false, Ordering::SeqCst)
         {
-            app.exit(0);
+            finish_app_exit(&app);
         }
     });
 }
@@ -3983,6 +4006,7 @@ fn apply_quit_step(app: &tauri::AppHandle, step: workspace::QuitStep) {
         workspace::QuitStep::Next { token, label } => start_quit_window_review(app, token, label),
         workspace::QuitStep::Complete { .. } => exit_after_recovery_cleanup(app),
         workspace::QuitStep::Cancel { token, label } => {
+            app.state::<Arc<AppState>>().updater.disarm_install();
             let _ = app.emit_to(
                 &label,
                 "quit-sequence-cancelled",
@@ -4082,6 +4106,7 @@ fn main() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -4251,7 +4276,10 @@ fn main() {
             mermaid_render_request,
             mermaid_render_cancel,
             mermaid_renderer_ready,
-            mermaid_render_result
+            mermaid_render_result,
+            check_for_update,
+            download_update,
+            install_update
         ])
         .build(tauri::generate_context!())
         .expect("Spelt could not start");

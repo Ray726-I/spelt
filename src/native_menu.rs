@@ -69,6 +69,7 @@ const HELP: &[(&str, &str, Option<&str>)] = &[
     ("shortcuts", "Keyboard Shortcuts", None),
     ("documentation", "Documentation", None),
     ("issue", "Report an Issue", None),
+    ("check-updates", "Check for Updates…", None),
 ];
 
 fn add(

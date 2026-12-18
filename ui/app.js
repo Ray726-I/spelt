@@ -1177,6 +1177,7 @@ function allCommands() {
   }
   commands.push(
     { label: 'Spelt Lab…', icon: 'theme', detail: 'Explore optional extras', action: openLab },
+    { label: 'Check for updates…', icon: 'refresh', detail: 'Check GitHub Releases for a newer version', action: () => checkForUpdates({ quiet: false }) },
     { label: 'Inspect app state…', icon: 'view', detail: 'State machines, transitions and violations', action: () => FolioState.openInspector() },
     { label: 'Change theme…', icon: 'theme', detail: 'Choose a color theme', scope: 'themes' },
     { label: filePicker() === 'native' ? 'Use Spelt file picker' : 'Use system file picker', icon: 'open', detail: filePicker() === 'native' ? 'Spelt dialog with folders and typed paths' : 'System dialog for files and folders', action: toggleFilePicker },
@@ -2333,14 +2334,18 @@ async function start() {
   syncOpenAffordance();
   applyReadingFont(readingFont, false);
   if (!window.__TAURI__) { if (selectedTheme === 'omarchy') selectedTheme = 'system'; applyTheme(selectedTheme, false); toast('Open Spelt from your app menu to enable file access.'); return; }
-  const [, , , , bootstrapState] = await Promise.all([
+  const [, , , , , bootstrapState] = await Promise.all([
     listen('request-close', requestClose),
     listen('quit-sequence-cancelled', event => cancelQuitClose(event.payload?.quitToken)),
     listen('open-files', event => { for (const path of Array.isArray(event.payload) ? event.payload : []) if (typeof path === 'string' && path) requestOpenLocation(path); }),
     listen('system-theme', event => { omarchy = event.payload; if (selectedTheme === 'omarchy') applyTheme('omarchy', false); else if ($('command-dialog').open) renderCommands(); }),
+    listen('update-download-progress', event => { updateState.progress = event.payload || null; if (updateState.downloading) renderUpdateBanner(); }),
     invoke('bootstrap')
   ]);
   const state = bootstrapState || {}; setPlatform(state.platform); nativePlatform = state.platform; omarchy = state.theme;
+  if (typeof state.version === 'string' && state.version) appVersion = state.version;
+  if (typeof state.installKind === 'string' && state.installKind) appInstallKind = state.installKind;
+  appCanSelfUpdate = Boolean(state.canSelfUpdate);
   if (['macos', 'darwin'].includes(nativePlatform)) $('folder-quick-open').querySelector('.tree-shortcut').textContent = '⌘ P';
   $('welcome-open-modifier').textContent = ['macos', 'darwin'].includes(state.platform) ? '⌘' : 'Ctrl';
   const nativeMenuReady = initializeNativeMenu();
@@ -2377,5 +2382,8 @@ async function start() {
     loadAsset('vendor/editor/editor.css', true).catch(() => {});
   });
   setInterval(checkDiskChange, 3000);
+  if (workspaceWindowLabel === 'main' && appInstallKind !== 'dev' && preferences.get('autoCheckUpdates', true) !== false) {
+    setTimeout(() => { void checkForUpdates({ quiet: true }); }, 5000);
+  }
 }
 start().catch(error => { toast(error); console.error(error); });

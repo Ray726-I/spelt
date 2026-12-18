@@ -12,6 +12,17 @@
       "capabilities": ["main", "mermaid-renderer"]
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzM0Y1RUU2NDhFNzI2NDEKUldSQkp1ZEk1bDQvODFHNmFxUzZUUGNDK2hxY3N6V3EycjdkeDQ3dzVDWjdlaG95Q01xT1gycE4K",
+      "endpoints": [
+        "https://github.com/Ray726-I/spelt/releases/download/main-latest/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["appimage", "deb"],

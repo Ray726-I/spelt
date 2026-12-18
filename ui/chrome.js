@@ -516,6 +516,8 @@ function applyDocumentPreferences() {
   $('preference-restore-session').checked = preferences.get('restoreSession', true) !== false;
   $('preference-open-edit').checked = preferences.get('openInEditMode', true) !== false;
   $('preference-file-picker').value = filePicker();
+  const autoUpdates = $('preference-auto-updates');
+  if (autoUpdates) autoUpdates.checked = preferences.get('autoCheckUpdates', true) !== false;
   applyCodeWrap();
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
@@ -668,6 +670,7 @@ function initializePreferencesPanel() {
   $('preference-restore-session').onchange = event => preferences.set('restoreSession', event.target.checked);
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
   $('preference-file-picker').onchange = event => setFilePicker(event.target.value);
+  if ($('preference-auto-updates')) $('preference-auto-updates').onchange = event => preferences.set('autoCheckUpdates', event.target.checked);
   $('preference-code-wrap').onchange = event => setCodeWrapEnabled(event.target.checked);
   for (const name of ['tasks', 'tables', 'code']) $('preference-' + name).onchange = event => { preferences.set('render-' + name, event.target.checked); applyDocumentPreferences(); };
   $('preference-font').onchange = event => applyReadingFont(event.target.value);
@@ -691,6 +694,7 @@ function initializePreferencesPanel() {
     preferences.set('autoSaveFiles', false);
     preferences.set('restoreSession', true);
     preferences.set('openInEditMode', true);
+    preferences.set('autoCheckUpdates', true);
     setFilePicker('folio');
     for (const doc of documents.values()) scheduleAutomaticSave(doc);
     applyDocumentPreferences();
@@ -719,8 +723,124 @@ function showHelp(shortcuts = false) {
         : 'On macOS, use Command in place of Ctrl for most shortcuts. Tab switching uses Control+Tab / Control+Shift+Tab because Command+Tab switches apps. Command+H is macOS Hide, Command+W closes the window, and Command+Q quits the app. Use the in-window Edit and File menus for Find and replace, Close file and Quit. Escape exits focus mode.')
       : 'On macOS, use Command in place of Ctrl. Escape exits focus mode.';
     content.append(note);
-  } else { const p = document.createElement('p'); p.textContent = 'Spelt 0.1.0 · A quiet place for Markdown. Read, edit and keep your files on your own disk. Built with Rust and Tauri. MIT licensed.'; content.append(p); }
+  } else {
+    const p = document.createElement('p');
+    p.textContent = `Spelt ${appVersion} · A quiet place for Markdown. Read, edit and keep your files on your own disk. Built with Rust and Tauri. MIT licensed.`;
+    const actions = document.createElement('p');
+    const check = document.createElement('button');
+    check.type = 'button'; check.className = 'button small';
+    check.textContent = 'Check for updates…';
+    check.onclick = () => { $('help-dialog').close(); void checkForUpdates({ quiet: false }); };
+    actions.append(check);
+    content.append(p, actions);
+  }
   $('help-dialog').showModal(); $('help-close').focus();
+}
+
+let appVersion = '0.1.0', appInstallKind = 'dev', appCanSelfUpdate = false;
+const updateState = {
+  available: false, version: null, downloaded: false, downloading: false,
+  progress: null, canSelfUpdate: false, releaseUrl: 'https://github.com/Ray726-I/spelt/releases',
+  dismissedVersion: null, checking: false
+};
+function renderUpdateBanner() {
+  const banner = $('update-banner');
+  if (!banner) return;
+  if (!updateState.available || !updateState.version || updateState.dismissedVersion === updateState.version) {
+    banner.hidden = true; banner.replaceChildren(); return;
+  }
+  banner.replaceChildren();
+  const text = document.createElement('span');
+  if (updateState.downloading) {
+    const pct = updateState.progress?.total ? ` (${Math.min(100, Math.round(updateState.progress.downloaded / updateState.progress.total * 100))}%)` : '';
+    text.textContent = `Downloading Spelt ${updateState.version}${pct}…`;
+  } else if (updateState.downloaded) {
+    text.textContent = `Spelt ${updateState.version} is ready to install.`;
+  } else if (updateState.canSelfUpdate) {
+    text.textContent = `Spelt ${updateState.version} is available.`;
+  } else {
+    text.textContent = `Spelt ${updateState.version} is available on GitHub Releases.`;
+  }
+  banner.append(text);
+  if (updateState.downloaded) {
+    const restart = document.createElement('button');
+    restart.type = 'button'; restart.className = 'button small suggested';
+    restart.textContent = 'Restart to update';
+    restart.onclick = () => { void restartToUpdate(); };
+    banner.append(restart);
+  } else if (updateState.canSelfUpdate) {
+    const download = document.createElement('button');
+    download.type = 'button'; download.className = 'button small';
+    download.textContent = updateState.downloading ? 'Downloading…' : 'Download update';
+    download.disabled = updateState.downloading;
+    download.onclick = () => { void downloadAvailableUpdate(); };
+    banner.append(download);
+  } else {
+    const open = document.createElement('button');
+    open.type = 'button'; open.className = 'button small';
+    open.textContent = 'Open GitHub Releases';
+    open.onclick = () => { invoke('open_link', { url: updateState.releaseUrl }).catch(toast); };
+    banner.append(open);
+  }
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button'; dismiss.className = 'button small';
+  dismiss.textContent = 'Later';
+  dismiss.onclick = () => { updateState.dismissedVersion = updateState.version; renderUpdateBanner(); };
+  banner.append(dismiss);
+  banner.hidden = false;
+}
+async function checkForUpdates({ quiet = false } = {}) {
+  if (!window.__TAURI__ || updateState.checking) return;
+  updateState.checking = true;
+  if (!quiet) status('Checking for updates…');
+  try {
+    const result = await invoke('check_for_update');
+    if (result?.currentVersion) appVersion = result.currentVersion;
+    if (result?.available && result.version) {
+      updateState.available = true;
+      updateState.version = result.version;
+      updateState.downloaded = Boolean(result.downloaded);
+      updateState.canSelfUpdate = Boolean(result.canSelfUpdate);
+      updateState.releaseUrl = result.releaseUrl || updateState.releaseUrl;
+      if (!quiet) updateState.dismissedVersion = null;
+      renderUpdateBanner();
+      if (!quiet) status(`Spelt ${result.version} is available.`);
+    } else {
+      updateState.available = false;
+      updateState.version = null;
+      updateState.downloaded = false;
+      renderUpdateBanner();
+      if (!quiet) toast(`Spelt ${appVersion} is up to date.`);
+    }
+  } catch (error) {
+    if (!quiet) toast(errorMessage(error) || 'Could not check for updates.');
+  } finally {
+    updateState.checking = false;
+    if (!quiet && $('app-status')?.textContent === 'Checking for updates…') status('');
+  }
+}
+async function downloadAvailableUpdate() {
+  if (updateState.downloading || updateState.downloaded) return;
+  updateState.downloading = true;
+  updateState.progress = null;
+  renderUpdateBanner();
+  try {
+    await invoke('download_update');
+    updateState.downloaded = true;
+  } catch (error) {
+    toast(errorMessage(error) || 'Could not download update.');
+  } finally {
+    updateState.downloading = false;
+    renderUpdateBanner();
+  }
+}
+async function restartToUpdate() {
+  try {
+    const started = await invoke('install_update');
+    if (!started) toast('Close open dialogs or finish saving before restarting.');
+  } catch (error) {
+    toast(errorMessage(error) || 'Could not start update.');
+  }
 }
 async function editClipboard(action) {
   if (focusedPane === 'companion') { if (action === 'copy') return navigator.clipboard.writeText(window.getSelection()?.toString() || ''); if (action === 'select-all') { const range=document.createRange(); range.selectNodeContents($('companion-preview')); window.getSelection().removeAllRanges(); window.getSelection().addRange(range); } return; }
@@ -917,6 +1037,7 @@ function runAppAction(action) {
     heading: () => openCommands('headings'), line: goToLine,
     top: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = 0; }, bottom: () => { const scroller = (focusedPane === 'companion' ? $('companion-scroll') : documentMode === 'source' ? sourceScroller() : $('reader-scroll')); scroller.scrollTop = scroller.scrollHeight; },
     shortcuts: () => showHelp(true), about: () => showHelp(),
+    'check-updates': () => checkForUpdates({ quiet: false }),
     documentation: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt#readme' }),
     issue: () => invoke('open_link', { url: 'https://github.com/Ray726-I/spelt/issues' }),
     'copy-path': () => navigator.clipboard.writeText(current.path).then(() => status('Document path copied')),

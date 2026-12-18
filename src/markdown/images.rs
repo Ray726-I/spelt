@@ -269,12 +269,23 @@ fn escapes_base(base: &Path, target: &Path) -> bool {
 }
 
 fn canonical_ancestor_escapes_base(base: &Path, joined: &Path) -> bool {
-    let mut current = Some(joined);
-    while let Some(prefix) = current {
-        if let Ok(resolved) = prefix.canonicalize() {
-            return !resolved.starts_with(base);
+    let normalized = normalize_lexical(joined);
+    for candidate in [joined, normalized.as_path()] {
+        let mut current = Some(candidate);
+        let mut found_ancestor = false;
+        while let Some(prefix) = current {
+            if let Ok(resolved) = prefix.canonicalize() {
+                found_ancestor = true;
+                if !resolved.starts_with(base) {
+                    return true;
+                }
+                break;
+            }
+            current = prefix.parent();
         }
-        current = prefix.parent();
+        if !found_ancestor {
+            return true;
+        }
     }
     false
 }
@@ -299,7 +310,7 @@ pub(crate) fn resolve_local_path_detailed(
         .decode_utf8()
         .map_err(|_| "Image path contains invalid URL encoding.".to_string())?;
     let target = Path::new(decoded.as_ref());
-    if escapes_base(base, target) {
+    if !target.is_absolute() && escapes_base(base, target) {
         return Err("Image is outside the document folder.".into());
     }
     let joined = base.join(target);

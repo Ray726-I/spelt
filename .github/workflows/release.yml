@@ -111,26 +111,34 @@ jobs:
           npx tauri build --ci --config tauri.release.conf.json --config tauri.version.conf.json --verbose
           npm run check:bundles
 
+      - name: Stage Linux release artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/bundle/appimage/*.AppImage target/release/bundle/appimage/*.AppImage.sig target/release/bundle/deb/*.deb dist/
+
       - name: Upload Linux release artifacts
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-x86_64
-          path: |
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/appimage/*.AppImage.sig
-            target/release/bundle/deb/*.deb
+          path: dist/*
           if-no-files-found: error
+
+      - name: Stage Windows release artifacts
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/bundle/nsis/*-setup.exe target/release/bundle/nsis/*-setup.exe.sig target/release/bundle/msi/*.msi dist/
 
       - name: Upload Windows release artifacts
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
-          path: |
-            target/release/bundle/nsis/*-setup.exe
-            target/release/bundle/nsis/*-setup.exe.sig
-            target/release/bundle/msi/*.msi
+          path: dist/*
           if-no-files-found: error
 
   publish:
@@ -141,6 +149,7 @@ jobs:
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: release-assets
           merge-multiple: true
 

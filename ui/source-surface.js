@@ -63,10 +63,11 @@ function syncVirtualSource(locked) {
       void prepareSourceSurface(owner, documentLimited).then(() => {
         if (current === owner && documentMode === 'source' && virtualDocuments.has(owner)) {
           const input = $('document-source');
+          const hadFocus = document.activeElement === input;
           const pendingSelection = !virtualSource && input && !input.hidden ? sourceCaret(input) : null;
           if (pendingSelection) editor?.setSourceSelection?.(pendingSelection);
           syncDocumentMode();
-          focusSource();
+          if (hadFocus) focusSource();
         }
       });
     }

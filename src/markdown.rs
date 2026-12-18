@@ -2525,6 +2525,63 @@ mod tests {
             local_image("https://example.com/pixel.png", Some(&base), true),
             Some("https://example.com/pixel.png".to_string())
         );
+
+        let outside_missing_abs = directory.path().join("does-not-exist.png");
+        let outside_existing_abs = directory.path().join("secret.png");
+        assert_eq!(
+            resolve_editor_image_detailed(
+                &outside_existing_abs.to_string_lossy(),
+                Some(&base),
+                false
+            )
+            .error
+            .as_deref(),
+            Some("Image is outside the document folder.")
+        );
+        assert_eq!(
+            resolve_editor_image_detailed(
+                &outside_missing_abs.to_string_lossy(),
+                Some(&base),
+                false
+            )
+            .error
+            .as_deref(),
+            Some("Image is outside the document folder.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_images_allow_non_canonical_absolute_paths_within_base() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("notes");
+        let alias = directory.path().join("notes-alias");
+        fs::create_dir(&base).unwrap();
+        fs::write(base.join("image.png"), b"image").unwrap();
+        std::os::unix::fs::symlink(&base, &alias).unwrap();
+
+        let via_alias = alias.join("image.png");
+        assert!(
+            local_image(&via_alias.to_string_lossy(), Some(&base), false)
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+
+        let missing_inside = alias.join("missing.png");
+        assert_eq!(
+            resolve_editor_image_detailed(&missing_inside.to_string_lossy(), Some(&base), false)
+                .error
+                .as_deref(),
+            Some("Local image file not found.")
+        );
+
+        let escaping_alias = alias.join("missing-sub/../..").join("secret.png");
+        assert_eq!(
+            resolve_editor_image_detailed(&escaping_alias.to_string_lossy(), Some(&base), false)
+                .error
+                .as_deref(),
+            Some("Image is outside the document folder.")
+        );
     }
 
     #[test]

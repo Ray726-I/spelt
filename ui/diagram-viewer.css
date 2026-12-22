@@ -35,22 +35,24 @@
 @media screen {
   .markdown { --tool-strip:32px }
   /* Sticky within the horizontal scrollport. The buttons move together. */
-  :is(.tableWrapper,.projected-table):has(> .block-tools) { display:flex; flex-direction:column }
+  :is(.tableWrapper,.projected-table)[data-block-tools] { display:flex; flex-direction:column }
   :is(.tableWrapper,.projected-table) > .block-tools {
     position:sticky; order:-1; align-self:flex-end; top:auto; right:auto;
     left:calc(100% - 2 * var(--tool-size)); margin-bottom:4px
   }
-  :is(#preview,#companion-preview) :is(.tableWrapper,.projected-table,.math-block,.mermaid-host):has(> .block-tools) {
+  :is(#preview,#companion-preview) :is(.tableWrapper,.projected-table,.math-block,.mermaid-host)[data-block-tools] {
     margin-top:0
   }
   /* Share the preceding paragraph's space instead of adding a blank line. */
-  .markdown :is(p,ul,ol,h1,h2,h3,h4,h5,h6):has(+ :is(.tableWrapper,.projected-table,.math-block,.mermaid-host) > .block-tools) {
+  /* Combining + and > inside :has() makes WebKitGTK invalidation O(N²) when
+     inserting .block-tools, freezing large documents. A sibling attribute keeps it O(1). */
+  .markdown :is(p,ul,ol,h1,h2,h3,h4,h5,h6):has(+ [data-block-tools-flush]) {
     margin-bottom:.25em
   }
-  :is(#preview,#companion-preview) :is(.mermaid-host,.math-block):has(> .block-tools) {
+  :is(#preview,#companion-preview) :is(.mermaid-host,.math-block)[data-block-tools] {
     padding-top:var(--tool-strip)
   }
-  .markdown .math-block:has(> .block-tools) { background:transparent }
+  .markdown .math-block[data-block-tools] { background:transparent }
   .markdown .code-container > .code-fence-info {
     left:8px; right:auto; top:5px; text-align:left; max-width:calc(100% - 112px)
   }
@@ -74,10 +76,10 @@
     white-space:pre; overflow-wrap:normal
   }
   .markdown .code-container[data-wrap-lines="false"] > .code-surface { overflow-x:auto }
-  .image-widget:has(> .block-tools),.image-viewer-host:has(> .block-tools) { padding-top:var(--tool-strip) }
+  .image-widget[data-block-tools],.image-viewer-host[data-block-tools] { padding-top:var(--tool-strip) }
   .image-widget > .block-tools { right:4px; top:3px }
-  .image-viewer-host:has(> .block-tools) { min-width:var(--tool-strip) }
-  .markdown :is(.image-widget,.image-viewer-host):has(> .block-tools) img { margin-block-start:0 }
+  .image-viewer-host[data-block-tools] { min-width:var(--tool-strip) }
+  .markdown :is(.image-widget,.image-viewer-host)[data-block-tools] img { margin-block-start:0 }
   :is(#preview,#companion-preview) .viewer-wide {
     margin-left:var(--wide-left,0px); margin-right:var(--wide-right,0px);
     width:auto; max-width:none

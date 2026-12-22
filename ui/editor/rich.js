@@ -414,7 +414,7 @@ export function createRichEditor(parent, options) {
     const ignoreMutation = table.ignoreMutation.bind(table);
     table.ignoreMutation = mutation => {
       if (mutation.target === table.dom && mutation.type === 'childList' && [...mutation.addedNodes, ...mutation.removedNodes].every(node => node.nodeType === 1 && node.classList.contains('block-tools'))) return true;
-      if (mutation.target === table.dom && mutation.type === 'attributes' && ['class', 'style'].includes(mutation.attributeName)) return true;
+      if (mutation.target === table.dom && mutation.type === 'attributes' && ['class', 'style', 'data-block-tools', 'data-block-tools-flush'].includes(mutation.attributeName)) return true;
       if (mutation.target instanceof Element && mutation.target.closest('.block-tools')) return true;
       return ignoreMutation(mutation);
     };
@@ -4009,6 +4009,54 @@ export function createRichEditor(parent, options) {
       });
     }
   }
+  function handlePlainPaste(editor, event) {
+    const data = event.clipboardData;
+    if (!data) return false;
+    // Markdown is canonical, so the plain-text payload wins even when the
+    // clipboard also carries HTML. Round-tripping HTML through the rich
+    // schema dropped fenced-code info strings, rewrote list spacing and
+    // mangled TeX. HTML remains the fallback only when no text is offered.
+    let text = data.getData('text/plain');
+    if (isInTable(editor.state) && (editor.state.selection instanceof CellSelection || !crossesTableCells(editor.state))) {
+      const values = clipboardTable(data, text);
+      if (values) {
+        event.preventDefault();
+        if (options.isLocked()) return true;
+        let overBudget = false;
+        const applied = pasteTableCells(editor.state, tr => {
+          if (!budget.allows(updateSource(tr.doc, model).source)) { overBudget = true; return; }
+          editor.dispatch(tr.setMeta('folio-action', true).scrollIntoView());
+        }, values);
+        if (overBudget) options.message?.(budget.message);
+        else if (!applied) options.message?.('Paste a smaller rectangular range into a Markdown table.');
+        return true;
+      }
+    }
+    if (!text) return false;
+    if (crossesTableCells(editor.state)) {
+      event.preventDefault();
+      options.message?.('Pasting across table cells is not supported. Paste inside one cell.');
+      return true;
+    }
+    // A cell is GFM inline content: a raw newline would split the row. Use
+    // the cell's existing hard-break spelling instead.
+    if (isInTable(editor.state) && editor.state.selection instanceof TextSelection) {
+      text = text.replace(/\\*\|/g, match => {
+        const slashes = match.length - 1;
+        return '\\'.repeat(slashes + (slashes % 2 === 0 ? 1 : 0)) + '|';
+      }).replace(/\r\n|\r|\n/g, '<br>');
+    }
+    if (pendingTail && editor.state.selection.empty && editor.state.selection.$from.parent.content.size === 0 && editor.state.selection.from === editor.state.doc.content.size - 1) {
+      pendingTail = false;
+      const prefix = model.source.length ? (model.source.endsWith('\n') ? '\n' : '\n\n') : '';
+      return replaceLogicalSelection(prefix + text, 'paste', { from: model.source.length, to: model.source.length, all: false }).handled;
+    }
+    const logical = logicalRange(editor.state);
+    const caret = sourceSelection(editor.state);
+    const range = logical || { from: Math.min(caret.anchor, caret.head), to: Math.max(caret.anchor, caret.head), all: false };
+    return replaceLogicalSelection(text, 'paste', range).handled;
+  }
+
   view = new EditorView(parent, {
     // Keep the view focusable during temporary transition protection; the
     // transaction filter below enforces the effective lock for document edits.
@@ -4255,55 +4303,14 @@ export function createRichEditor(parent, options) {
       if (!verified || verified.startOwner === verified.endOwner) return false;
       return replaceLogicalSelection(text, 'typing', { ...verified, all: false, collapsed: false }).handled;
     },
-    handlePaste(editor, event) {
-      if (editor.composing) return false;
-      const data = event.clipboardData;
-      if (!data) return false;
-      // Markdown is canonical, so the plain-text payload wins even when the
-      // clipboard also carries HTML. Round-tripping HTML through the rich
-      // schema dropped fenced-code info strings, rewrote list spacing and
-      // mangled TeX. HTML remains the fallback only when no text is offered.
-      let text = data.getData('text/plain');
-      if (isInTable(editor.state) && (editor.state.selection instanceof CellSelection || !crossesTableCells(editor.state))) {
-        const values = clipboardTable(data, text);
-        if (values) {
-          event.preventDefault();
-          if (options.isLocked()) return true;
-          let overBudget = false;
-          const applied = pasteTableCells(editor.state, tr => {
-            if (!budget.allows(updateSource(tr.doc, model).source)) { overBudget = true; return; }
-            editor.dispatch(tr.setMeta('folio-action', true).scrollIntoView());
-          }, values);
-          if (overBudget) options.message?.(budget.message);
-          else if (!applied) options.message?.('Paste a smaller rectangular range into a Markdown table.');
-          return true;
-        }
-      }
-      if (!text) return false;
-      if (crossesTableCells(editor.state)) {
-        event.preventDefault();
-        options.message?.('Pasting across table cells is not supported. Paste inside one cell.');
-        return true;
-      }
-      // A cell is GFM inline content: a raw newline would split the row. Use
-      // the cell's existing hard-break spelling instead.
-      if (isInTable(editor.state) && editor.state.selection instanceof TextSelection) {
-        text = text.replace(/\\*\|/g, match => {
-          const slashes = match.length - 1;
-          return '\\'.repeat(slashes + (slashes % 2 === 0 ? 1 : 0)) + '|';
-        }).replace(/\r\n|\r|\n/g, '<br>');
-      }
-      if (pendingTail && editor.state.selection.empty && editor.state.selection.$from.parent.content.size === 0 && editor.state.selection.from === editor.state.doc.content.size - 1) {
-        pendingTail = false;
-        const prefix = model.source.length ? (model.source.endsWith('\n') ? '\n' : '\n\n') : '';
-        return replaceLogicalSelection(prefix + text, 'paste', { from: model.source.length, to: model.source.length, all: false }).handled;
-      }
-      const logical = logicalRange(editor.state);
-      const caret = sourceSelection(editor.state);
-      const range = logical || { from: Math.min(caret.anchor, caret.head), to: Math.max(caret.anchor, caret.head), all: false };
-      return replaceLogicalSelection(text, 'paste', range).handled;
-    },
     handleDOMEvents: {
+      // Handle Markdown before ProseMirror parses a clipboard slice.
+      paste(editor, event) {
+        if (!editor.editable || editor.composing) return false;
+        if (!handlePlainPaste(editor, event)) return false;
+        event.preventDefault();
+        return true;
+      },
       mousedown(editor, event) {
         // Every left-button gesture starts guarded: while the pointer is down
         // the native range is left alone so reading selections can cross

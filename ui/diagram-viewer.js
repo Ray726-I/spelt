@@ -23,6 +23,7 @@
   const tables = '.tableWrapper, .projected-table, .code-container[data-table-view]';
   const codeBlocks = '.projected-code, .code-container:not(.mermaid-host,[data-table-view],[data-language="math"])';
   const hostSelector = `.mermaid-host, .math-block, ${imageHosts}, ${tables}, ${codeBlocks}`;
+  const flushToolsHost = '.tableWrapper, .projected-table, .math-block, .mermaid-host';
   const controls = '.diagram-expand, .block-width, .block-wrap, .block-copy';
   const wideBlocks = new Map();
 
@@ -107,7 +108,15 @@
     if (!copy) zoomTargets.delete(host);
   }
 
+  function syncToolAttributes(host, kind) {
+    host.setAttribute('data-block-tools', kind);
+    if (host.matches(flushToolsHost)) host.setAttribute('data-block-tools-flush', '');
+    else host.removeAttribute('data-block-tools-flush');
+  }
+
   function removeControls(host) {
+    host.removeAttribute('data-block-tools');
+    host.removeAttribute('data-block-tools-flush');
     restoreArtwork(host);
     delete host.dataset.wrapLines;
     if (wideBlocks.has(host)) setWide(host, false);
@@ -119,7 +128,10 @@
     const kind = kindFor(host);
     const existing = host.querySelector(':scope > .block-tools');
     if (existing && existing.dataset.kind !== kind) removeControls(host);
-    if (kind === 'code' && existing?.dataset.kind === kind) return;
+    if (kind === 'code' && existing?.dataset.kind === kind) {
+      syncToolAttributes(host, kind);
+      return;
+    }
     const media = renderedImage(host) || renderedSvg(host);
     if (!media && !renderedContent(host)) {
       removeControls(host);
@@ -142,7 +154,10 @@
         }
       }
     }
-    if (host.querySelector(':scope > .block-tools')) return;
+    if (host.querySelector(':scope > .block-tools')) {
+      syncToolAttributes(host, kind);
+      return;
+    }
     const canWiden = !(host instanceof HTMLImageElement) && host.closest('.reader-scroll, .companion-reader-scroll') &&
       !host.closest('td,th') && !host.matches('.image-viewer-host:not([data-block="true"])');
     if (!canWiden && kind === 'image') return;
@@ -171,6 +186,7 @@
       action('diagram-expand', `Expand ${kind}`).setAttribute('aria-haspopup', 'dialog');
     }
     host.append(group);
+    syncToolAttributes(host, kind);
     if (wideBlocks.has(host)) setWide(host, true);
   }
 
@@ -421,6 +437,8 @@
     copy.classList.remove('viewer-wide');
     for (const element of [copy, ...copy.querySelectorAll('*')]) {
       element.removeAttribute('id'); element.removeAttribute('contenteditable'); element.removeAttribute('tabindex');
+      element.removeAttribute('data-block-tools');
+      element.removeAttribute('data-block-tools-flush');
       element.classList.remove('selectedCell');
       if (element.matches('input, button, select, textarea')) element.disabled = true;
     }

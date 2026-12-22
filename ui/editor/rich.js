@@ -1585,6 +1585,22 @@ export function createRichEditor(parent, options) {
   // standing). The guarded range always covers rendered text, never the
   // literal source.
   let selectionGuarded = false;
+  // The browser targets the editing host for input, even when its caret is
+  // inside a generated preview. The editor selection can still be elsewhere.
+  // Keep noncollapsed reading ranges on the source-aware selection path.
+  function previewCaret(event) {
+    if (event.target !== view.dom && event.target.closest?.('input,textarea,button,select,summary')) return false;
+    const selection = window.getSelection();
+    const node = selection?.focusNode;
+    if (!node || !selection.isCollapsed || !view.dom.contains(node)) return false;
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return Boolean(element?.closest('.extension-preview,.html-inline'));
+  }
+  function blockPreviewInput(event) {
+    if (!previewCaret(event)) return false;
+    event.preventDefault();
+    return true;
+  }
   function renderedRangeActive() {
     try {
       const selection = window.getSelection();
@@ -4376,6 +4392,7 @@ export function createRichEditor(parent, options) {
     handleDOMEvents: {
       // Handle Markdown before ProseMirror parses a clipboard slice.
       paste(editor, event) {
+        if (blockPreviewInput(event)) return true;
         if (!editor.editable || editor.composing) return false;
         if (!handlePlainPaste(editor, event)) return false;
         event.preventDefault();
@@ -4417,6 +4434,9 @@ export function createRichEditor(parent, options) {
         return false;
       },
       keydown(editor, event) {
+        if ((['Backspace', 'Delete', 'Enter'].includes(event.key) ||
+            (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)) &&
+            blockPreviewInput(event)) return true;
         if (selectionGuarded) {
           // A standing reading range must survive the chord long enough for
           // the native clipboard event to serve its rendered text. Returning
@@ -4435,6 +4455,7 @@ export function createRichEditor(parent, options) {
         return false;
       },
       beforeinput(editor, event) {
+        if (/^(insert|delete)/.test(event.inputType) && blockPreviewInput(event)) return true;
         if (selectionGuarded) resyncGuardedSelection();
         const wordOrLineDelete = /^delete(?:Word|SoftLine|HardLine)/.test(event.inputType || '');
         // Word/line deletion is native (unlike plain Backspace/Delete above).

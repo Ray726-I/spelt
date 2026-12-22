@@ -2805,9 +2805,19 @@ body.focus-mode .navigation-rail { display:none; }
 /* An extremely subtle spine threads the aligned chevrons of nested rows. */
 .outline-row::after { content:""; position:absolute; top:5px; bottom:5px; left:13px; width:1px; border-radius:1px; background:color-mix(in srgb,var(--fg) 9%,transparent); display:none; }
 .outline-row[data-depth]:not([data-depth="0"])::after { display:block; }
+html[data-wrap-outline] .outline-row .outline-link {
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  height:auto;
+  max-height:50px
+}
 .outline-parent { margin-top:6px; }
 .outline-parent:first-child { margin-top:0; }
-.outline-parent .outline-link { font-weight:600; color:var(--fg); }
+.outline-parent .outline-link { font-weight:550; color:var(--fg); }
+.outline-row .outline-link[data-level="1"] { font-size:14px; font-weight:680; }
 .outline-disclosure { position:absolute; left:2px; top:3px; display:grid; place-items:center; width:20px; height:26px; border-radius:4px; color:var(--muted); z-index:1; }
 .outline-disclosure>.icon { width:12px; height:12px; transition:transform .12s ease; }
 .outline-disclosure[aria-expanded="true"]>.icon { transform:rotate(90deg); }

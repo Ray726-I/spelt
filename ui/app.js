@@ -1892,6 +1892,7 @@ $('folder-refresh').onclick = () => {
 };
 $('new').onclick = () => newDocument(); $('new-tab').onclick = () => newDocument(); $('sample').onclick = () => newDocument(true);
 $('save').onclick = () => requestSave();
+$('outline-find-heading').onclick = () => openCommands('headings');
 $('outline-close').onclick = () => { setOutline(false); document.querySelector('[data-dock-tab="outline"]')?.focus(); };
 $('width-toggle').onclick = toggleDocumentWidth;
 $('zoom-in').onclick = () => zoomWindow(.1); $('zoom-out').onclick = () => zoomWindow(-.1); $('zoom-reset').onclick = () => zoomWindow(0, true);

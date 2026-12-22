@@ -67,7 +67,7 @@ On macOS, use Command in place of Ctrl for most shortcuts. Tab switching uses Co
 
 **Settings → Workspace → Local versions** is off by default. With it on, successful saves keep plain-text snapshots in the app’s local data directory, keyed by file path. Choose 5, 10 or 20 versions per path. Retention is applied on save, with a 2 MiB per-version limit and a shared limit of 50 MiB or 500 snapshots. Renaming a document starts a separate history. **File → Local versions** compares a snapshot with the open document and restores it as an unsaved copy. Turning recording off keeps existing snapshots. Clear them per file or in Workspace settings. Recovery drafts are separate.
 
-The outline supports collapsible sections and keyboard navigation: use Left/Right to collapse, expand, or move between parents and children, and Up/Down to move through headings. Long titles stay on one line and truncate with an ellipsis. As you read, the outline keeps the current section away from its edges.
+The outline supports collapsible sections and keyboard navigation: use Left/Right to collapse, expand, or move between parents and children, and Up/Down to move through headings. Long titles stay on one line by default. Enable **Settings → Appearance → Wrap outline titles** to show up to two lines. The magnifying glass in the Outline header opens heading search. As you read, the outline keeps the current section away from its edges.
 
 Click an image or diagram to inspect it, or focus it and press Enter or Space. Linked images still follow their links. Use **Fit** or the zoom controls in the viewer. Click the empty space around the artwork or press Escape to close it.
 

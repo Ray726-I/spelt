@@ -531,6 +531,9 @@ function applyDocumentPreferences() {
   const autoUpdates = $('preference-auto-updates');
   if (autoUpdates) autoUpdates.checked = preferences.get('autoCheckUpdates', true) !== false;
   applyCodeWrap();
+  const wrapOutline = preferences.get('wrapOutline', false) === true;
+  $('preference-wrap-outline').checked = wrapOutline;
+  root.toggleAttribute('data-wrap-outline', wrapOutline);
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
     input.value = String(id === 'preference-font-size' ? fontSize : preferenceNumber(spec.key, spec.fallback, spec.min, spec.max));
@@ -683,6 +686,11 @@ function initializePreferencesPanel() {
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
   $('preference-file-picker').onchange = event => setFilePicker(event.target.value);
   if ($('preference-auto-updates')) $('preference-auto-updates').onchange = event => preferences.set('autoCheckUpdates', event.target.checked);
+  $('preference-wrap-outline').onchange = event => {
+    preferences.set('wrapOutline', event.target.checked);
+    root.toggleAttribute('data-wrap-outline', event.target.checked);
+    requestAnimationFrame(() => syncOutlineIndicator({ instant: true }));
+  };
   $('preference-code-wrap').onchange = event => setCodeWrapEnabled(event.target.checked);
   for (const name of ['tasks', 'tables', 'code']) $('preference-' + name).onchange = event => { preferences.set('render-' + name, event.target.checked); applyDocumentPreferences(); };
   $('preference-font').onchange = event => applyReadingFont(event.target.value);
@@ -698,7 +706,7 @@ function initializePreferencesPanel() {
   };
   $('preferences-reset').onclick = () => {
     const restore = captureReadingPosition();
-    for (const key of ['codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
+    for (const key of ['codeWrap', 'wrapOutline', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
     zoomText(0, true); applyReadingFont('sans'); applyTheme('system');
     setDocumentWidth(false); applyDocumentPreferences();
     restore?.();

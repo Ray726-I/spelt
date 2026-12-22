@@ -195,7 +195,9 @@
             <h2>Outline</h2>
             <p id="outline-count" class="sidebar-meta" role="status" aria-live="polite" aria-atomic="true">No headings</p>
           </div>
-          <div class="sidebar-actions"><button id="outline-close" class="icon-button tiny sidebar-collapse" title="Hide contents" aria-label="Hide contents">
+          <div class="sidebar-actions">
+            <button id="outline-find-heading" class="icon-button tiny" title="Search headings" aria-label="Search headings"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+            <button id="outline-close" class="icon-button tiny sidebar-collapse" title="Hide contents" aria-label="Hide contents">
             <svg class="icon" aria-hidden="true"><use href="#i-sidebar-collapse"/></svg>
           </button></div>
         </div>
@@ -306,6 +308,7 @@
         </section>
         <section class="preference-group">
           <h3 class="preference-heading">Reading</h3>
+          <label class="preference-row" for="preference-wrap-outline"><span class="preference-label">Wrap outline titles</span><input id="preference-wrap-outline" type="checkbox" class="preference-switch"></label>
           <label class="preference-row" for="preference-code-wrap"><span class="preference-label">Wrap long code lines</span><input id="preference-code-wrap" class="preference-switch" type="checkbox" checked></label>
           <details class="preference-disclosure">
             <summary><span class="preference-label">Markdown rendering</span><svg class="icon preference-disclosure-icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>

@@ -207,7 +207,8 @@ async function activateDocument(doc, capture = true) {
   if (capture) rememberDocument();
   outlineFollowSuspended = true;
   setTransitionLocked(true);
-  await invoke('activate_document', { documentId: doc.documentId });
+  const activateTask = invoke('activate_document', { documentId: doc.documentId });
+  activateTask.catch(() => {});
   ++renderGeneration; previewSnapshot = null; current = doc;
   const restoredMode = doc.view?.mode;
   resetDocumentPresentation(restoredMode === 'edit' && doc.writable === false ? 'reading' : restoredMode);
@@ -217,7 +218,7 @@ async function activateDocument(doc, capture = true) {
   documentReadOnly = Boolean(doc.view?.readOnly);
   setLineEnding(doc.lineEnding || null); showDocument();
   saveStatus = doc.view?.saveStatus || null;
-  await refreshEditorSurface();
+  await Promise.all([activateTask, refreshEditorSurface()]);
   if (outlineStateDocument === doc && doc.view?.outline?.length) {
     const collapsed = new Set(doc.view.outline);
     outlineCollapsed = new Set(outlineEntries.filter(entry => entry.children.length && collapsed.has(entry.offset))

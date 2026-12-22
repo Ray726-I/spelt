@@ -39,7 +39,11 @@ function applySourceInput(input, typing, before, composition) {
 function sourceInsertionAllowed(content, from, to, insert) {
   // Textarea values normalize clipboard line endings before committing.
   const normalized = insert.includes('\r') ? insert.replace(/\r\n?/g, '\n') : insert;
-  if (FolioDocumentBudget.allowsReplacement(content, from, to, normalized)) return true;
+  const nextLength = content.length - (to - from) + normalized.length;
+  const source = typeof content === 'string' || nextLength > FolioDocumentBudget.limit || nextLength * 3 <= FolioDocumentBudget.limit
+    ? content
+    : content.toString();
+  if (FolioDocumentBudget.allowsReplacement(source, from, to, normalized)) return true;
   toast(FolioDocumentBudget.message);
   return false;
 }
@@ -1162,7 +1166,7 @@ function initializeChrome() {
   });
   sourceInput.addEventListener('paste', event => {
     const text = event.clipboardData?.getData('text/plain');
-    if (event.cancelable && text && !sourceInsertionAllowed(current.content, sourceInput.selectionStart, sourceInput.selectionEnd, text)) {
+    if (event.cancelable && text && !sourceInsertionAllowed(documentBuffer(current), sourceInput.selectionStart, sourceInput.selectionEnd, text)) {
       event.preventDefault();
     }
   });
@@ -1170,13 +1174,14 @@ function initializeChrome() {
     sourceInputType = event.inputType || 'insertText';
     const insert = event.data ?? event.dataTransfer?.getData('text/plain') ??
       (sourceInputType === 'insertLineBreak' || sourceInputType === 'insertParagraph' ? '\n' : null);
+    const buffer = documentBuffer(current);
     // A bounded edit far below the byte ceiling needs no fallback selection snapshot.
-    if (!editor && insert != null && (current.content.length + insert.length) * 3 <= FolioDocumentBudget.limit) {
+    if (!editor && insert != null && (buffer.length + insert.length) * 3 <= FolioDocumentBudget.limit) {
       sourceBeforeInput = null;
       return;
     }
     sourceBeforeInput = sourceCaret(sourceInput);
-    if (event.cancelable && insert != null && !sourceInsertionAllowed(current.content,
+    if (event.cancelable && insert != null && !sourceInsertionAllowed(buffer,
       Math.min(sourceBeforeInput.anchor, sourceBeforeInput.head), Math.max(sourceBeforeInput.anchor, sourceBeforeInput.head), insert)) {
       event.preventDefault();
       sourceBeforeInput = null;

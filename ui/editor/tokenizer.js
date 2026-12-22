@@ -45,6 +45,13 @@ tokenizer.block.ruler.before('fence', 'folio_admonition', (state, start, end, si
   let last = start + 1;
   if (fence && isAdmonition(fence[2])) {
     const width = fence[1].length;
+    const unclosed = state.env.folioUnclosedAdmonition ??= new Map();
+    let known = unclosed.get(end);
+    if (known) {
+      for (const [w, s] of known) {
+        if (w <= width && start >= s) return false;
+      }
+    }
     let codeFence = null;
     for (; last < end; last++) {
       const line = state.src.slice(state.bMarks[last], state.eMarks[last]);
@@ -65,7 +72,13 @@ tokenizer.block.ruler.before('fence', 'folio_admonition', (state, start, end, si
       }
       break;
     }
-    if (last === end) return false;
+    if (last === end) {
+      if (!codeFence) {
+        if (!known) { known = new Map(); unclosed.set(end, known); }
+        known.set(width, Math.min(known.get(width) ?? Infinity, start));
+      }
+      return false;
+    }
     last++;
   } else if (header.startsWith('!!! ') && isAdmonition(header.slice(4))) {
     let contentEnd = last;
@@ -95,9 +108,15 @@ tokenizer.block.ruler.before('fence', 'folio_math', (state, start, end, silent) 
   let next = start, tex = '';
   if (line.length > 3 && line.endsWith(close)) tex = line.slice(2, -2);
   else {
+    const unclosed = state.env.folioUnclosedMath ??= new Map();
+    const failKey = `${close}:${state.level}:${state.blkIndent}:${end}`;
+    if (start >= (unclosed.get(failKey) ?? Infinity)) return false;
     next++;
     while (next < end && state.src.slice(state.bMarks[next] + state.tShift[next], state.eMarks[next]).trim() !== close) next++;
-    if (next === end) return false;
+    if (next === end) {
+      unclosed.set(failKey, Math.min(unclosed.get(failKey) ?? Infinity, start));
+      return false;
+    }
     tex = (line.slice(2) + '\n' + state.getLines(start + 1, next, state.blkIndent, false)).trim();
   }
   if (!silent) { const token = state.push('math_block', '', 0); token.content = tex; token.meta = { delimiter: bracket ? '\\[' : '$$' }; token.map = [start, next + 1]; state.line = next + 1; }
@@ -341,35 +360,40 @@ function mergeHtmlContainers(expanded, offsets, state) {
   }
   return mergedExpanded;
 }
+const HTML_SPAN_OPEN_RE = /<([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*)\s*(\/?)>/y;
+const HTML_SPAN_TAG_RE = /<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*)\s*(\/?)>/y;
+const INLINE_HTML_SPAN_TAG_SET = new Set(INLINE_HTML_SPAN_TAGS);
 tokenizer.inline.ruler.before('html_inline', 'folio_html_span', (state, silent) => {
   if (state.env.folioHeadingText) return false;
-  if (state.src.charCodeAt(state.pos) !== 0x3C /* < */) return false;
-  const rest = state.src.slice(state.pos, state.posMax);
-  const open = /^<([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*)\s*(\/?)>/.exec(rest);
-  if (!open || open[3]) return false;
+  const src = state.src, start = state.pos, posMax = state.posMax;
+  if (src.charCodeAt(start) !== 0x3C /* < */) return false;
+  HTML_SPAN_OPEN_RE.lastIndex = start;
+  const open = HTML_SPAN_OPEN_RE.exec(src);
+  if (!open || open[3] || HTML_SPAN_OPEN_RE.lastIndex > posMax) return false;
   const name = open[1].toLowerCase();
-  if (!INLINE_HTML_SPAN_TAGS.includes(name)) return false;
+  if (!INLINE_HTML_SPAN_TAG_SET.has(name)) return false;
   // Balanced close: the first `</name>` at nesting depth zero. Inner markup
   // of any kind is preserved verbatim as part of the pair's exact source.
-  let depth = 1, cursor = open[0].length;
+  let depth = 1, cursor = HTML_SPAN_OPEN_RE.lastIndex;
   while (depth > 0) {
-    const next = rest.indexOf('<', cursor);
-    if (next < 0) return false;
-    const tag = /^<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*)\s*(\/?)>/.exec(rest.slice(next));
-    if (!tag || tag[1] !== '/') {
-      if (tag && !tag[1] && !tag[4] && tag[2].toLowerCase() === name) depth++;
+    const next = src.indexOf('<', cursor);
+    if (next < 0 || next >= posMax) return false;
+    HTML_SPAN_TAG_RE.lastIndex = next;
+    const tag = HTML_SPAN_TAG_RE.exec(src);
+    if (!tag || HTML_SPAN_TAG_RE.lastIndex > posMax || tag[1] !== '/') {
+      if (tag && HTML_SPAN_TAG_RE.lastIndex <= posMax && !tag[1] && !tag[4] && tag[2].toLowerCase() === name) depth++;
       cursor = next + 1;
       continue;
     }
     if (tag[2].toLowerCase() !== name) { cursor = next + 1; continue; }
     depth--;
-    cursor = next + tag[0].length;
+    cursor = HTML_SPAN_TAG_RE.lastIndex;
     if (depth === 0) {
       if (!silent) {
         const token = state.push('html_inline', '', 0);
-        token.content = rest.slice(0, cursor);
+        token.content = src.slice(start, cursor);
       }
-      state.pos += cursor;
+      state.pos = cursor;
       return true;
     }
   }

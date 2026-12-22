@@ -10,8 +10,8 @@ import { tableOperation, moveTableRowTo, pasteTableCells } from './table-operati
 import { inputRules, wrappingInputRule, textblockTypeInputRule, InputRule } from 'prosemirror-inputrules';
 import MarkdownIt from 'markdown-it';
 import { decodeHTML, decodeHTMLAttribute } from 'entities';
-import { schema, parseSource, trySourceCardProjection, updateSource, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, safeDestination, INLINE_HTML_SPAN_TAGS } from './model.js';
-import { buildLedger, applySourcePatches, ownerAtRichStart } from './source-ledger.js';
+import { schema, parseSource, trySourceCardProjection, updateSource, ledgerFor, sourceToRich, richToSource, sourceMapping, richMapping, attachModel, safeDestination, INLINE_HTML_SPAN_TAGS } from './model.js';
+import { applySourcePatches, ownerAtRichStart } from './source-ledger.js';
 import { editDebug, tryTextEdits, trySourceEdit, trySourceCardEdit, tryTaskToggle, tryRawTaskToggle } from './source-edits.js';
 import { createHeadingMetadata } from './headings.js';
 
@@ -303,6 +303,19 @@ export function createRichEditor(parent, options) {
   const refreshers = new Set(), mediaRefreshers = new Set(), mediaOnResume = new Set(), mediaOnSuspend = new Set();
   let suspended = false;
   const widgets = new Map();
+  const pendingFenceInfo = new Set();
+  let fenceInfoFrame = 0;
+  function queueFenceInfo(fn) {
+    pendingFenceInfo.add(fn);
+    if (!fenceInfoFrame) {
+      fenceInfoFrame = requestAnimationFrame(() => {
+        fenceInfoFrame = 0;
+        const batch = Array.from(pendingFenceInfo);
+        pendingFenceInfo.clear();
+        for (const callback of batch) callback();
+      });
+    }
+  }
   const widgetObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(entries => {
       for (const entry of entries) widgets.get(entry.target)?.setVisible(entry.isIntersecting);
@@ -310,6 +323,7 @@ export function createRichEditor(parent, options) {
     : null;
   function viewportWork(dom) {
     let visible = !widgetObserver, pending = null, running, timer = 0;
+    const visibilityCallbacks = new Set();
     function pause() {
       if (timer) clearTimeout(timer);
       timer = 0;
@@ -334,18 +348,32 @@ export function createRichEditor(parent, options) {
         pending = { work, delay };
         if (visible || force) return flush();
       },
+      isVisible: () => visible,
+      onVisible(fn) {
+        visibilityCallbacks.add(fn);
+        if (visible && dom.isConnected) fn();
+        return () => visibilityCallbacks.delete(fn);
+      },
       setVisible(next) {
         visible = next;
-        if (visible) flush();
-        else pause();
+        if (visible) {
+          for (const fn of visibilityCallbacks) fn();
+          flush();
+        } else pause();
       },
       pause,
-      resume() { if (visible) flush(); },
+      resume() {
+        if (visible) {
+          for (const fn of visibilityCallbacks) fn();
+          flush();
+        }
+      },
       flush,
       dispose() {
         pause();
         widgetObserver?.unobserve(dom);
         widgets.delete(dom);
+        visibilityCallbacks.clear();
         pending = null;
       }
     };
@@ -989,11 +1017,9 @@ export function createRichEditor(parent, options) {
   // ledger so toggling never serializes the whole list (which used to drop
   // blank lines and turn a loose list tight).
   function listItemTaskMarker(pos) {
-    let ledger = model.ledger;
-    if (!ledger) {
-      try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); }
-      catch { return null; }
-    }
+    let ledger;
+    try { ledger = ledgerFor(model); }
+    catch { return null; }
     const node = Number.isInteger(pos) ? view.state.doc.nodeAt(pos) : null;
     if (!node || node.type !== schema.nodes.list_item || node.attrs.checked === null) return null;
     const owner = ledger && ownerAtRichStart(ledger, pos, 'list_item');
@@ -1235,6 +1261,7 @@ export function createRichEditor(parent, options) {
     const dom = document.createElement('div'); dom.className = 'code-container';
     const fenceInfo = document.createElement('input');
     fenceInfo.className = 'code-fence-info'; fenceInfo.type = 'text';
+    fenceInfo.hidden = true;
     fenceInfo.setAttribute('aria-label', 'Code fence info');
     fenceInfo.title = 'Edit code fence info (Enter to apply, Escape to cancel)'; fenceInfo.placeholder = 'Language';
     fenceInfo.spellcheck = false; fenceInfo.contentEditable = 'false';
@@ -1255,10 +1282,8 @@ export function createRichEditor(parent, options) {
       let pos;
       try { pos = getPos(); } catch { return null; }
       if (!Number.isInteger(pos)) return null;
-      let ledger = model.ledger;
-      if (!ledger) {
-        try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); } catch { return null; }
-      }
+      let ledger;
+      try { ledger = ledgerFor(model); } catch { return null; }
       const owner = ledger && ownerAtRichStart(ledger, pos, 'code_block');
       let sourceFrom, sourceTo;
       if (owner?.confidence === 'exact' && owner.supported !== false) ({ sourceFrom, sourceTo } = owner);
@@ -1436,9 +1461,17 @@ export function createRichEditor(parent, options) {
       syncTableToggle();
       render();
     });
+    let fenceInfoDirty = true;
+    const syncVisibleFenceInfo = () => {
+      if (suspended || !dom.isConnected || !fenceInfoDirty) return;
+      fenceInfoDirty = false;
+      syncFenceInfo();
+    };
     const render = () => {
       if (suspended) { mediaOnResume.add(render); return; }
-      syncFenceInfo();
+      fenceInfoDirty = true;
+      if (dom.isConnected && widget.isVisible()) syncVisibleFenceInfo();
+      else if (dom.isConnected && !widgetObserver) queueFenceInfo(syncVisibleFenceInfo);
       const language = node.attrs.params.trim().split(/\s/)[0]; dom.dataset.language = language;
       const isDelimited = /^(?:csv|tsv)$/i.test(language);
       if (!isDelimited && tableViewActive) exitTableView();
@@ -1539,8 +1572,9 @@ export function createRichEditor(parent, options) {
     };
     const refreshLock = () => { fenceInfo.disabled = options.isLocked(); };
     render(); refreshers.add(refreshLock); mediaRefreshers.add(render); mediaOnSuspend.add(pause);
-    requestAnimationFrame(() => { if (dom.isConnected) syncFenceInfo(); });
-    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source') || ((tableToggle.contains(event.target) || tablePreview.contains(event.target)) && event.type !== 'contextmenu'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
+    widget.onVisible(syncVisibleFenceInfo);
+    if (!widgetObserver) queueFenceInfo(syncVisibleFenceInfo);
+    return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source') || ((tableToggle.contains(event.target) || tablePreview.contains(event.target)) && event.type !== 'contextmenu'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); pendingFenceInfo.delete(syncVisibleFenceInfo); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
   }
   // Reading selections may start, cross and end inside a rendered projection
   // or inline element. ProseMirror maps any DOM position inside an atom to
@@ -1554,11 +1588,15 @@ export function createRichEditor(parent, options) {
   function renderedRangeActive() {
     try {
       const selection = window.getSelection();
-      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
-      const rendered = view?.dom.querySelectorAll('.extension-preview, .html-inline, .mermaid-host, .math-block, .math-inline, .image-widget');
-      if (!rendered || !rendered.length) return false;
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !view?.dom) return false;
+      const selector = '.extension-preview, .html-inline, .mermaid-host, .math-block, .math-inline, .image-widget';
       for (let i = 0; i < selection.rangeCount; i++) {
         const range = selection.getRangeAt(i);
+        const ancestor = range.commonAncestorContainer;
+        const scope = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
+        if (scope && view.dom.contains(scope) && scope.closest?.(selector)) return true;
+        const container = scope && view.dom.contains(scope) ? scope : view.dom;
+        const rendered = container.querySelectorAll(selector);
         for (const node of rendered) if (range.intersectsNode(node)) return true;
       }
     } catch {}
@@ -1683,6 +1721,40 @@ export function createRichEditor(parent, options) {
     if (from < 0 || model.source.slice(from, range.from) !== delim || model.source.slice(range.to, to) !== delim) return range;
     return { ...range, from, to };
   }
+  function topLevelSegmentForTarget(target) {
+    if (!target || !view?.dom) return null;
+    let blockEl = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+    if (!blockEl || blockEl === view.dom || !view.dom.contains(blockEl)) return null;
+    while (blockEl.parentNode && blockEl.parentNode !== view.dom) {
+      blockEl = blockEl.parentNode;
+    }
+    if (blockEl.parentNode !== view.dom) return null;
+    for (const bias of [undefined, 1]) {
+      try {
+        const pos = view.posAtDOM(blockEl, 0, bias);
+        if (!Number.isInteger(pos) || pos < 0 || pos > view.state.doc.content.size) continue;
+        const $pos = view.state.doc.resolve(pos);
+        const index = $pos.index(0);
+        const segment = model.segments[index];
+        if (!segment) continue;
+        const pmFrom = $pos.depth ? $pos.before(1) : $pos.pos;
+        const dom = view.nodeDOM(pmFrom);
+        if (dom && (dom === blockEl || dom === target || dom.contains(target))) {
+          return { index, segment, dom, pmFrom };
+        }
+      } catch {}
+    }
+    let offset = 0;
+    for (let i = 0; i < model.segments.length; i++) {
+      const segment = model.segments[i];
+      const dom = view.nodeDOM(offset);
+      if (dom && (dom === blockEl || dom === target || dom.contains(target))) {
+        return { index: i, segment, dom, pmFrom: offset };
+      }
+      offset += segment.node.nodeSize;
+    }
+    return null;
+  }
   function markdownClipboardRange() {
     const logical = bookmarkRange(view.state);
     if (logical && logical.from < logical.to) return logical;
@@ -1692,26 +1764,22 @@ export function createRichEditor(parent, options) {
       const endpoint = (container, offset, end) => {
         let pos = view.posAtDOM(container, offset, end ? -1 : 1);
         let mapped = richToSource(model, pos);
-        let pmFrom = 0;
-        for (const segment of model.segments) {
-          const dom = view.nodeDOM(pmFrom);
-          if (dom && (dom === container || dom.contains(container))) {
-            // Rendered atoms have no text-to-source bijection. Include their
-            // complete source rather than copying labels or omitting fences.
-            const projected = segment.node.type.name === 'raw_block' && segment.node.attrs.kind !== 'source-edit'
-              || dom.matches?.('.mermaid-host,.math-block,.image-widget');
-            if (projected) return end ? segment.to : segment.from;
-            const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
-            const texts = []; let text;
-            while ((text = walker.nextNode())) {
-              if (!text.parentElement.closest('button,input,textarea,.code-highlight,.katex-mathml,[hidden]')) texts.push(text);
-            }
-            if (!end && container === texts[0] && offset === 0) mapped = segment.from;
-            const last = texts.at(-1);
-            if (end && container === last && offset === last?.length) mapped = segment.to;
-            break;
+        const match = topLevelSegmentForTarget(container);
+        if (match) {
+          const { segment, dom } = match;
+          // Rendered atoms have no text-to-source bijection. Include their
+          // complete source rather than copying labels or omitting fences.
+          const projected = segment.node.type.name === 'raw_block' && segment.node.attrs.kind !== 'source-edit'
+            || dom.matches?.('.mermaid-host,.math-block,.image-widget');
+          if (projected) return end ? segment.to : segment.from;
+          const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
+          const texts = []; let text;
+          while ((text = walker.nextNode())) {
+            if (!text.parentElement.closest('button,input,textarea,.code-highlight,.katex-mathml,[hidden]')) texts.push(text);
           }
-          pmFrom += segment.node.nodeSize;
+          if (!end && container === texts[0] && offset === 0) mapped = segment.from;
+          const last = texts.at(-1);
+          if (end && container === last && offset === last?.length) mapped = segment.to;
         }
         return mapped;
       };
@@ -1951,15 +2019,26 @@ export function createRichEditor(parent, options) {
       return true;
     } catch { return false; }
   }
+  let lastContextState = null;
+  function notifyContext(state = view?.state) {
+    if (!state || state === lastContextState) return;
+    lastContextState = state;
+    options.onContext?.(currentContext(state));
+  }
   function syncFolioHighlight() {
     if (!view?.dom.isConnected) return;
-    options.onContext?.(currentContext(view.state));
+    notifyContext(view.state);
     const native = window.getSelection();
     const nativeRange = native && native.rangeCount && !native.isCollapsed ? native.getRangeAt(0) : null;
+    const { from, to } = view.state.selection;
+    // Mirroring an entire large document creates thousands of DOM ranges.
+    // Keep native paint for those selections, including selection restored
+    // by undo. Ordinary ranges keep Folio's per-line painting.
+    const useNativePaint = Boolean(nativeRange && to - from > 25000);
     // Collapsed typing is the common path. Clear only nodes that we painted
     // previously instead of walking every widget in a large document.
     const renderedSelection = new Set();
-    if (nativeRange) {
+    if (nativeRange && !useNativePaint) {
       const ancestor = nativeRange.commonAncestorContainer;
       const ancestorEl = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
       const enclosing = ancestorEl?.closest?.('.mermaid-host, .math-block, .math-inline, .image-widget');
@@ -1975,11 +2054,6 @@ export function createRichEditor(parent, options) {
     for (const node of renderedSelection) if (!paintedRenderedNodes.has(node)) node.classList.add('folio-rendered-selected');
     paintedRenderedNodes.clear();
     for (const node of renderedSelection) paintedRenderedNodes.add(node);
-    const { from, to } = view.state.selection;
-    // Mirroring an entire large document creates thousands of DOM ranges.
-    // Keep native paint for those selections, including selection restored
-    // by undo. Ordinary ranges keep Folio's per-line painting.
-    const useNativePaint = nativeRange && to - from > 100000;
     if (!customHighlightSupported || useNativePaint) {
       if (useNativePaint && customHighlightSupported) applyFolioRanges([]);
       clearPaintedCodeNodes();
@@ -2521,13 +2595,9 @@ export function createRichEditor(parent, options) {
       let pos = null;
       try { pos = getPos(); } catch { return null; }
       if (pos == null) return null;
-      let ledger = model.ledger;
-      if (!ledger) {
-        // Structural edits can leave the attached ledger lazy. Rebuild it from
-        // the exact source/document pair; never fall back to text search.
-        try { ledger = model.ledger = buildLedger(model.source, model.doc, { segments: model.segments }); }
-        catch { return null; }
-      }
+      let ledger;
+      try { ledger = ledgerFor(model); }
+      catch { return null; }
       const owner = ledger && ownerAtRichStart(ledger, pos, 'raw_block');
       if (!owner || owner.confidence !== 'exact' || owner.supported === false) return null;
       if (!Number.isInteger(owner.sourceFrom) || !Number.isInteger(owner.sourceTo)) return null;
@@ -4094,7 +4164,7 @@ export function createRichEditor(parent, options) {
         else headingMetadata.reset();
         model = attachModel(commit.model, result.state.doc);
         view.updateState(result.state);
-        options.onContext?.(currentContext(result.state));
+        notifyContext(result.state);
         try { syncTableChrome(); } catch {}
         if (commit.preserveSelection) {
           if (commit.previousBookmark) {
@@ -4123,7 +4193,7 @@ export function createRichEditor(parent, options) {
       if (changed) headingMetadata.map(result.transactions);
       model = nextModel;
       view.updateState(result.state);
-      options.onContext?.(currentContext(result.state));
+      notifyContext(result.state);
       try { syncTableChrome(); } catch {}
       if (tabMeta) tabSelection = { from: result.state.selection.from, to: result.state.selection.to, anchor: result.state.selection.anchor, head: result.state.selection.head };
       if (changed) {
@@ -5129,12 +5199,8 @@ export function createRichEditor(parent, options) {
   function markdownMenuItem(target) {
     // Rendered projection descendants can be replaced while the menu is
     // open. Keep the owning editor node as the stable source target.
-    let offset = 0;
-    for (const segment of model.segments) {
-      const owner = view.nodeDOM(offset);
-      if (owner === target || owner?.contains?.(target)) { target = owner; break; }
-      offset += segment.node.nodeSize;
-    }
+    const match = topLevelSegmentForTarget(target);
+    if (match) target = match.dom;
     const item = document.createElement('button');
     item.type = 'button'; item.textContent = 'Edit Markdown';
     item.setAttribute('role', 'menuitem');
@@ -5147,16 +5213,10 @@ export function createRichEditor(parent, options) {
   }
   function exactSourceForTarget(target) {
     // Top-level node DOM back to the exact Markdown bytes that produced it.
-    let offset = 0;
-    for (const segment of model.segments) {
-      const owner = view.nodeDOM(offset);
-      if (owner === target || owner?.contains?.(target)) {
-        const text = model.source.slice(segment.from, segment.to);
-        return text.trim() ? text : null;
-      }
-      offset += segment.node.nodeSize;
-    }
-    return null;
+    const match = topLevelSegmentForTarget(target);
+    if (!match) return null;
+    const text = model.source.slice(match.segment.from, match.segment.to);
+    return text.trim() ? text : null;
   }
   function blockCopyItem(target) {
     // One menu entry copies the right-clicked block in the form that pastes
@@ -5648,14 +5708,9 @@ export function createRichEditor(parent, options) {
   }
   function revealSourceBlock(target) {
     if (options.isLocked() || !target || target.closest('.folio-source-edit')) return false;
-    let offset = 0, index = -1;
-    for (let i = 0; i < model.segments.length; i++) {
-      const dom = view.nodeDOM(offset);
-      if (dom === target || dom?.contains?.(target)) { index = i; break; }
-      offset += model.segments[i].node.nodeSize;
-    }
-    const segment = model.segments[index];
-    if (!segment) return false;
+    const match = topLevelSegmentForTarget(target);
+    if (!match) return false;
+    const { index, segment } = match;
     // The source presentation is shorter than the rendered block it replaces
     // and sits on its own margins, so the swap would shift the block and can
     // scroll the reader out from under the user. Pin the block to the viewport
@@ -5789,7 +5844,7 @@ export function createRichEditor(parent, options) {
     if (['Enter', ' '].includes(event.key) && event.target.closest?.('.math-formula')) sourceGesture(event);
   }, true);
   refreshers.add(refreshTableChrome);
-  options.onContext?.(currentContext(view.state));
+  notifyContext(view.state);
   try { syncTableChrome(); } catch {}
   // A drag ending outside the editor (or cancelled) still settles the guard.
   // Mirror the live DOM range into the folio-selection custom highlight (see

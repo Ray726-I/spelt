@@ -1,7 +1,7 @@
 'use strict';
 // Shell adapter. The engines live in the locally bundled editor/ modules.
 let editor = null, editorDocument = null, editorPath = null, outlineTimer, documentLimited = false;
-let outlineRevision = 0;
+let outlineRevision = 0, outlineRenderedRevision = -1, outlineRenderedSourceMode = null;
 // Larger files stay in Source to skip the rich editor's full parse.
 const MAX_AUTOMATIC_RICH_BLOCKS = 5000;
 const MAX_RICH_LENGTH = 2 * 1024 * 1024;
@@ -161,6 +161,10 @@ function createEditorOutlineEntry(key) {
   };
   return entry;
 }
+function outlineDomStale() {
+  const first = $('outline-items').firstElementChild;
+  return outlineEntries.length ? first !== outlineEntries[0].row : Boolean(first && !first.classList.contains('sidebar-empty'));
+}
 function applyEditorOutline(headings, sourceMode) {
   $('outline').hidden = !headings.length || !dockVisible || dockTab !== 'outline'; $('outline-divider').hidden = $('outline').hidden;
   const previousEntries = outlineEntries;
@@ -225,9 +229,12 @@ function applyEditorOutline(headings, sourceMode) {
   // The companion reuses this list for its own buttons, and the dock can show
   // the panel without rebuilding it: if the live DOM is not our rows, rebuild
   // even when the heading data itself did not change.
-  const first = $('outline-items').firstElementChild;
-  const domStale = outlineEntries.length ? first !== outlineEntries[0].row : first && !first.classList.contains('sidebar-empty');
+  const domStale = outlineDomStale();
   if (treeChanged || outlineStateDocument !== current || domStale) buildOutlineTree(previousEntries);
+  if (outlineStateDocument === current) {
+    outlineRenderedRevision = outlineRevision;
+    outlineRenderedSourceMode = Boolean(sourceMode);
+  }
   if (!outlineEntries.length && !$('outline-items').querySelector('.sidebar-empty')) { const empty = document.createElement('p'); empty.className = 'sidebar-empty'; empty.textContent = 'Add a heading to build the outline.'; $('outline-items').append(empty); }
   // A document without headings keeps the panel collapsed by design. Keep the
   // rail's pressed/disabled state honest so it never looks open while hidden.
@@ -435,7 +442,7 @@ $('retry-preview').onclick = () => enqueue(async () => {
   restoreDocumentViewportAnchor(anchor);
 });
 const parkedEditors = new Map(), previewChecks = new WeakMap(), codeHighlightCache = new Map();
-const MAX_PARKED_EDITORS = 3, MAX_PARKED_SOURCE_UNITS = 768 * 1024;
+const MAX_PARKED_EDITORS = 8, MAX_PARKED_SOURCE_UNITS = 6 * 1024 * 1024;
 let highlightQueue = [], highlightQueueUnits = 0, highlightBatchTimer = 0;
 function flushCodeHighlights() {
   clearTimeout(highlightBatchTimer); highlightBatchTimer = 0;
@@ -558,7 +565,15 @@ async function mountUnifiedEditor({ allowDense = false } = {}) {
     syncDocumentMode();
     previewMachine.send('READY');
     $('folder-empty').hidden = true;
-    await refreshEditorOutline();
+    const sourceMode = Boolean(documentLimited || editor.isSource?.());
+    const expectedCount = outlineEntries.length ? `${outlineEntries.length} ${outlineEntries.length === 1 ? 'section' : 'sections'}` : 'No headings';
+    const outlineCurrent = focusedPane !== 'companion' &&
+      outlineStateDocument === documentAtOpen &&
+      outlineRenderedRevision === outlineRevision &&
+      outlineRenderedSourceMode === sourceMode &&
+      !outlineDomStale() &&
+      $('outline-count').textContent === expectedCount;
+    if (!outlineCurrent) await refreshEditorOutline();
     return;
   }
   $('preview').replaceChildren();

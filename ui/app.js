@@ -84,20 +84,25 @@ function sendTitle(name, dirty) {
   lastSentTitle = { name, dirty };
   invoke('set_title', { name, dirty }).catch(() => {});
 }
-let renderedTitleKey = null;
+let renderedTitleKey = null, renderedModeKey = null;
 function updateTitle() {
   const owner = focusedDocument(), ownerStatus = saveStatusFor(owner);
   const name = owner.active ? owner.name : activeFolder?.name || '';
+  const isDirty = documentIsDirty(owner);
   // Typing calls this on every keystroke. Everything below is derived from
   // these values, so when none of them changed there is nothing to write: the
   // name, dirty flag and save state are stable for the whole typing burst.
   const state = saveState();
-  const protection = owner.documentId && documentIsDirty(owner) ? recoveryWriter.protection(owner) : '';
-  const key = [name, owner.documentId || '', owner.path || activeFolder?.path || '', owner.active ? 1 : 0,
-    (documentIsDirty(owner)) ? 1 : 0, state.text, state.state, protection, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
+  const protection = owner.documentId && isDirty ? recoveryWriter.protection(owner) : '';
+  const modeKey = [name, owner.documentId || '', owner.path || activeFolder?.path || '', owner.active ? 1 : 0,
+    isDirty ? 1 : 0, state.text, state.state, ownerStatus?.error || '', documentMode, documentReadOnly, owner.writable].join('\u0000');
+  const key = `${modeKey}\u0000${protection}`;
   if (key === renderedTitleKey) return;
   renderedTitleKey = key;
-  syncDocumentMode();
+  if (modeKey !== renderedModeKey) {
+    renderedModeKey = modeKey;
+    syncDocumentMode();
+  }
   $('document-name').textContent = name || 'Spelt';
   const emblem = document.querySelector('.document-emblem');
   const kind = owner.active ? fileIconName(owner.path || owner.name) : 'folder';
@@ -105,8 +110,8 @@ function updateTitle() {
   emblem?.classList.toggle('file-kind-markdown', kind === 'markdown');
   $('document-location').textContent = owner.path ? owner.path : activeFolder?.path || (owner.active ? 'Unsaved document' : 'Markdown files and folders');
   $('document-location').title = owner.path || activeFolder?.path || '';
-  $('dirty-dot').hidden = !(documentIsDirty(owner));
-  const saveButton = $('save'), isDirty = (documentIsDirty(owner));
+  $('dirty-dot').hidden = !isDirty;
+  const saveButton = $('save');
   saveButton.classList.toggle('is-dirty', isDirty);
   saveButton.dataset.state = state.state;
   const saveStateElement = $('save-state');
@@ -126,7 +131,7 @@ function updateTitle() {
   saveButton.setAttribute('aria-label', compactSaveLabel);
   saveStateElement.setAttribute('aria-label', state.state === 'error' && ownerStatus?.error ? `Save failed: ${ownerStatus.error}` : `Save state: ${accessibleText || 'no document'}`);
   clearTimeout(titleTimer);
-  titleTimer = setTimeout(() => sendTitle(name || 'Spelt', (documentIsDirty(owner))), 120);
+  titleTimer = setTimeout(() => sendTitle(name || 'Spelt', isDirty), 120);
 }
 async function updateStats() {
   const owner = current, source = owner.content;
@@ -243,7 +248,16 @@ function syncDockForViewport() {
   }
   syncDocumentChrome();
 }
-window.addEventListener('resize', syncDockForViewport);
+let resizeFrame = 0;
+function handleWindowResize() {
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    syncDockForViewport();
+    syncDockIndicator();
+  });
+}
+window.addEventListener('resize', handleWindowResize);
 let dockTab = 'outline', dockVisible = outlineVisible;
 function renderNavigationDock() {
   const show = dockVisible && !$('document-view').hidden;
@@ -298,7 +312,6 @@ function syncDockIndicator() {
     if (rail.style.getPropertyValue('--rail-indicator-y') !== y) rail.style.setProperty('--rail-indicator-y', y);
   }
 }
-window.addEventListener('resize', syncDockIndicator);
 new ResizeObserver(syncDockIndicator).observe(document.querySelector('.rail-dock'));
 
 // The rail's search button is an action, not a pane: it opens the in-document

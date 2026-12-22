@@ -4345,14 +4345,15 @@ html[data-reading-font="mono"] { --font-reading:var(--font-mono); }
 .markdown { line-height:var(--document-line-height,1.7); }
 html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-reading-width,var(--reading-width)); }
 .markdown p,.markdown ul,.markdown ol { margin-bottom:var(--document-paragraph-spacing,1.15em); }
-/* Reuse measured heights after the first layout of bounded prose and tables. */
+/* Reuse measured heights after the first layout of bounded prose and tables.
+   WebKitGTK is excluded because content-visibility: auto can skip painting visible blocks. */
 @media screen and (min-width: 840px) {
   @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
-    .ProseMirror.folio-many-blocks > p[data-folio-lines] {
+    :root:not([data-webkitgtk]) .ProseMirror.folio-many-blocks > p[data-folio-lines] {
       content-visibility: auto;
       contain-intrinsic-block-size: auto var(--estimated-prose-height, 1lh);
     }
-    .ProseMirror.folio-many-blocks > .folio-deferred-table {
+    :root:not([data-webkitgtk]) .ProseMirror.folio-many-blocks > .folio-deferred-table {
       content-visibility: auto;
       contain-intrinsic-block-size: auto calc(var(--estimated-table-rows) * (.88lh + 21px));
     }
@@ -4850,16 +4851,17 @@ body[data-selection-pane="reader-scroll"] #companion-scroll,body[data-selection-
 @media(pointer:coarse) { .folio-link-actions button { min-height:44px; } }
 
 /* Sidebar row dimensions remain available while Chromium skips painting
-   offscreen contents of long file and outline lists. */
+   offscreen contents of long file and outline lists. WebKitGTK is excluded
+   because content-visibility: auto can skip painting visible blocks. */
 @media screen {
   @supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
-    .outline-row, .folder-entry {
+    :root:not([data-webkitgtk]) .outline-row, :root:not([data-webkitgtk]) .folder-entry {
       content-visibility: auto;
       contain-intrinsic-block-size: auto 28px;
     }
-    .outline-row { contain-intrinsic-block-size: auto 32px; }
-    @media (pointer:coarse) { .outline-row { contain-intrinsic-block-size: auto 44px; } }
-    #companion-preview > :is(p, pre, blockquote, ul, ol, table):not(.companion-find-current, :has(.companion-find-current)) {
+    :root:not([data-webkitgtk]) .outline-row { contain-intrinsic-block-size: auto 32px; }
+    @media (pointer:coarse) { :root:not([data-webkitgtk]) .outline-row { contain-intrinsic-block-size: auto 44px; } }
+    :root:not([data-webkitgtk]) #companion-preview > :is(p, pre, blockquote, ul, ol, table):not(.companion-find-current, :has(.companion-find-current)) {
       content-visibility: auto;
       contain-intrinsic-block-size: auto 3lh;
     }

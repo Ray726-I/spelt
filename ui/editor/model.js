@@ -527,7 +527,7 @@ export function updateSource(doc, previous) {
   return model;
 }
 
-function ledgerFor(model) {
+export function ledgerFor(model) {
   if (!model.ledger) {
     const previous = previousLedgers.get(model);
     previousLedgers.delete(model);

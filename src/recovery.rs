@@ -1,9 +1,11 @@
 use crate::document::{fingerprint, MAX_DOCUMENT_BYTES};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,15 +39,126 @@ pub struct Warning {
     pub document_id: String,
     pub message: String,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+impl FileStamp {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            }
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirStamp {
+    modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+impl DirStamp {
+    fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                modified,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self { modified })
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct CachedGeneration {
+    stamp: FileStamp,
+    revision: u64,
+}
+#[derive(Clone, Copy)]
+struct CachedDirUsage {
+    stamp: DirStamp,
+    used: u64,
+}
+enum GenerationState {
+    Missing,
+    Cached {
+        stamp: FileStamp,
+        revision: u64,
+    },
+    Loaded {
+        stamp: FileStamp,
+        record: Record,
+        bytes: Vec<u8>,
+    },
+    Damaged {
+        len: u64,
+    },
+}
+impl GenerationState {
+    fn disk_len(&self) -> u64 {
+        match self {
+            Self::Missing => 0,
+            Self::Cached { stamp, .. } | Self::Loaded { stamp, .. } => stamp.len,
+            Self::Damaged { len } => *len,
+        }
+    }
+    fn revision(&self) -> Option<u64> {
+        match self {
+            Self::Cached { revision, .. } => Some(*revision),
+            Self::Loaded { record, .. } => Some(record.revision),
+            Self::Missing | Self::Damaged { .. } => None,
+        }
+    }
+    fn is_damaged(&self) -> bool {
+        matches!(self, Self::Damaged { .. })
+    }
+    fn stamp(&self) -> Option<FileStamp> {
+        match self {
+            Self::Cached { stamp, .. } | Self::Loaded { stamp, .. } => Some(*stamp),
+            Self::Missing | Self::Damaged { .. } => None,
+        }
+    }
+}
 pub struct Store {
     root: PathBuf,
     budget: u64,
+    generation_cache: HashMap<(String, &'static str), CachedGeneration>,
+    cached_dir_bytes: Option<CachedDirUsage>,
 }
 impl Store {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
             budget: 256 * 1024 * 1024,
+            generation_cache: HashMap::new(),
+            cached_dir_bytes: None,
         }
     }
     pub fn migrate_from(&self, legacy_root: &Path) -> Result<(), String> {
@@ -133,14 +246,21 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    fn floor(&self, id: &str) -> Result<Floor, String> {
+    fn floor_with_len(&self, id: &str) -> Result<(Floor, u64), String> {
         let path = self.path(id, "floor")?;
         match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Damaged recovery ordering record: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Floor::default()),
+            Ok(bytes) => {
+                let len = bytes.len() as u64;
+                let floor = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("Damaged recovery ordering record: {e}"))?;
+                Ok((floor, len))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok((Floor::default(), 0)),
             Err(e) => Err(e.to_string()),
         }
+    }
+    fn floor(&self, id: &str) -> Result<Floor, String> {
+        self.floor_with_len(id).map(|(floor, _)| floor)
     }
     fn encode_envelope(record: &Record) -> Result<Vec<u8>, String> {
         let record_bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
@@ -153,13 +273,59 @@ impl Store {
         out.push(b'}');
         Ok(out)
     }
-    fn generation_with_bytes(&self, id: &str, kind: &str) -> Result<(Record, Vec<u8>), String> {
+    fn raw_record_slice<'a>(bytes: &'a [u8], expected_checksum: &str) -> Option<&'a [u8]> {
+        const PREFIX: &[u8] = br#"{"version":1,"checksum":""#;
+        const SEP: &[u8] = br#"","record":"#;
+        let rest = bytes.strip_prefix(PREFIX)?;
+        let rest = rest.strip_prefix(expected_checksum.as_bytes())?;
+        let rest = rest.strip_prefix(SEP)?;
+        rest.strip_suffix(b"}")
+    }
+    fn is_single_json_object(bytes: &[u8]) -> bool {
+        if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = match depth.checked_sub(1) {
+                        Some(d) => d,
+                        None => return false,
+                    };
+                    if depth == 0 {
+                        return idx + 1 == bytes.len();
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn generation_with_bytes_and_stamp(
+        &self,
+        id: &str,
+        kind: &str,
+    ) -> Result<(Record, Vec<u8>, FileStamp), String> {
         let file = fs::File::open(self.path(id, kind)?).map_err(|e| e.to_string())?;
         let max_len = MAX_DOCUMENT_BYTES * 7 + 65536;
-        let cap = file
-            .metadata()
-            .map(|m| m.len().min(max_len) as usize)
-            .unwrap_or(0);
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        let stamp = FileStamp::from_metadata(&meta);
+        let cap = meta.len().min(max_len) as usize;
         let mut bytes = Vec::with_capacity(cap);
         file.take(max_len)
             .read_to_end(&mut bytes)
@@ -168,16 +334,81 @@ impl Store {
         if envelope.version != 1
             || envelope.record.document_id != id
             || envelope.record.content.len() as u64 > MAX_DOCUMENT_BYTES
-            || fingerprint(&serde_json::to_vec(&envelope.record).map_err(|e| e.to_string())?)
-                != envelope.checksum
         {
             return Err("Invalid recovery checksum or version".into());
         }
-        Ok((envelope.record, bytes))
+        let checksum_ok = Self::raw_record_slice(&bytes, &envelope.checksum).is_some_and(|raw| {
+            Self::is_single_json_object(raw) && fingerprint(raw) == envelope.checksum
+        }) || fingerprint(
+            &serde_json::to_vec(&envelope.record).map_err(|e| e.to_string())?,
+        ) == envelope.checksum;
+        if !checksum_ok {
+            return Err("Invalid recovery checksum or version".into());
+        }
+        Ok((envelope.record, bytes, stamp))
+    }
+    fn generation_with_bytes(&self, id: &str, kind: &str) -> Result<(Record, Vec<u8>), String> {
+        self.generation_with_bytes_and_stamp(id, kind)
+            .map(|(record, bytes, _)| (record, bytes))
     }
     fn generation(&self, id: &str, kind: &str) -> Result<Record, String> {
         self.generation_with_bytes(id, kind)
             .map(|(record, _)| record)
+    }
+    fn inspect_generation(
+        &mut self,
+        id: &str,
+        kind: &'static str,
+    ) -> Result<(GenerationState, bool), String> {
+        let path = self.path(id, kind)?;
+        let key = (id.to_string(), kind);
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let had = self.generation_cache.remove(&key).is_some();
+                return Ok((GenerationState::Missing, had));
+            }
+            Err(e) => {
+                self.generation_cache.remove(&key);
+                self.cached_dir_bytes = None;
+                return Err(e.to_string());
+            }
+        };
+        let stamp = FileStamp::from_metadata(&meta);
+        if let Some(cached) = self.generation_cache.get(&key) {
+            if stamp.modified.is_some() && cached.stamp == stamp {
+                return Ok((
+                    GenerationState::Cached {
+                        stamp,
+                        revision: cached.revision,
+                    },
+                    false,
+                ));
+            }
+        }
+        let had = self.generation_cache.remove(&key).is_some();
+        match self.generation_with_bytes_and_stamp(id, kind) {
+            Ok((record, bytes, fd_stamp)) => {
+                if fd_stamp.modified.is_some() {
+                    self.generation_cache.insert(
+                        key,
+                        CachedGeneration {
+                            stamp: fd_stamp,
+                            revision: record.revision,
+                        },
+                    );
+                }
+                Ok((
+                    GenerationState::Loaded {
+                        stamp: fd_stamp,
+                        record,
+                        bytes,
+                    },
+                    had,
+                ))
+            }
+            Err(_) => Ok((GenerationState::Damaged { len: meta.len() }, had)),
+        }
     }
     pub fn restore(&self, id: &str) -> Result<Record, String> {
         let floor = self.floor(id)?;
@@ -255,65 +486,83 @@ impl Store {
         }
         Ok(warnings)
     }
-    fn check_budget(&self, additional: u64) -> Result<(), String> {
+    fn scan_dir_bytes(&mut self) -> Result<u64, String> {
         self.initialize()?;
         let mut used = 0u64;
-        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+        for entry in fs::read_dir(&self.root).map_err(|e| {
+            self.cached_dir_bytes = None;
+            e.to_string()
+        })? {
             let metadata = entry
-                .map_err(|e| e.to_string())?
+                .map_err(|e| {
+                    self.cached_dir_bytes = None;
+                    e.to_string()
+                })?
                 .metadata()
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    self.cached_dir_bytes = None;
+                    e.to_string()
+                })?;
             if metadata.is_file() {
                 used = used.saturating_add(metadata.len());
             }
         }
+        self.cached_dir_bytes =
+            DirStamp::from_path(&self.root).map(|stamp| CachedDirUsage { stamp, used });
+        Ok(used)
+    }
+    fn check_budget(&mut self, additional: u64) -> Result<u64, String> {
+        if let Some(cached) = self.cached_dir_bytes {
+            if DirStamp::from_path(&self.root).is_some_and(|stamp| stamp == cached.stamp)
+                && cached.used.saturating_add(additional) <= self.budget
+            {
+                return Ok(cached.used);
+            }
+        }
+        let used = self.scan_dir_bytes()?;
         if used.saturating_add(additional) > self.budget {
             return Err("Recovery storage budget exceeded (256 MiB). Save or explicitly discard drafts to free space; no drafts were evicted.".into());
         }
-        Ok(())
+        Ok(used)
     }
     pub fn write(&mut self, record: Record) -> Result<(), String> {
         if record.content.len() as u64 > MAX_DOCUMENT_BYTES {
             return Err("Recovery exceeds the 20 MB document limit".into());
         }
         let id = record.document_id.clone();
-        let mut floor = self.floor(&id)?;
+        let (mut floor, old_floor_len) = self.floor_with_len(&id)?;
         if floor.retired || record.revision <= floor.revision {
             return Err("Stale recovery revision".into());
         }
-        // Inspect existing generations once each so we never re-read, re-parse,
-        // or re-hash them when checking revisions, rotating, or quarantining.
+        // Inspect existing generations using the verified-state cache so repeated
+        // writes avoid re-reading, re-parsing, and re-hashing unchanged files.
         let current_path = self.path(&id, "current")?;
-        let current_exists = current_path.exists();
-        let current_valid = if current_exists {
-            self.generation_with_bytes(&id, "current").ok()
-        } else {
-            None
-        };
-        let current_damaged = current_exists && current_valid.is_none();
-
         let previous_path = self.path(&id, "previous")?;
-        let previous_exists = previous_path.exists();
-        let previous_valid = if previous_exists {
-            self.generation_with_bytes(&id, "previous").ok()
-        } else {
-            None
-        };
-        let previous_damaged = previous_exists && previous_valid.is_none();
+        let (current_state, current_changed) = self.inspect_generation(&id, "current")?;
+        let (previous_state, previous_changed) = self.inspect_generation(&id, "previous")?;
+        if current_changed || previous_changed {
+            self.cached_dir_bytes = None;
+        }
+        let current_damaged = current_state.is_damaged();
+        let previous_damaged = previous_state.is_damaged();
+        let cur_disk_len = current_state.disk_len();
+        let prev_disk_len = previous_state.disk_len();
 
         let mut best_prev_rev = 0u64;
-        let mut rotate_from_current: Option<Vec<u8>> = None;
-        if let Some((ref cur, ref cur_bytes)) = current_valid {
-            if cur.revision > floor.revision {
-                best_prev_rev = cur.revision.max(floor.high_water);
-                rotate_from_current = Some(cur_bytes.clone());
+        let mut rotate_from_current = false;
+        let mut current_rev_for_rotation = 0u64;
+        if let Some(cur_rev) = current_state.revision() {
+            if cur_rev > floor.revision {
+                best_prev_rev = cur_rev.max(floor.high_water);
+                rotate_from_current = true;
+                current_rev_for_rotation = cur_rev;
             }
         }
-        if let Some((ref prev, _)) = previous_valid {
-            if prev.revision > floor.revision && prev.revision > best_prev_rev {
-                best_prev_rev = prev.revision.max(floor.high_water);
+        if let Some(prev_rev) = previous_state.revision() {
+            if prev_rev > floor.revision && prev_rev > best_prev_rev {
+                best_prev_rev = prev_rev.max(floor.high_water);
                 // Latest valid generation is already safely in `.previous`; no rewrite needed.
-                rotate_from_current = None;
+                rotate_from_current = false;
             }
         }
         if record.revision <= floor.high_water
@@ -322,8 +571,15 @@ impl Store {
             // The previous attempt may have written the generation and then
             // failed before its ordering record became durable. Replay only a
             // byte-identical draft with the same baseline and revision.
-            if record.revision >= floor.high_water
-                && current_valid.as_ref().is_some_and(|(current, _)| {
+            let matches_current = if record.revision >= floor.high_water
+                && current_state.revision() == Some(record.revision)
+            {
+                let loaded_current = match current_state {
+                    GenerationState::Loaded { record, .. } => Some(record),
+                    GenerationState::Cached { .. } => self.generation(&id, "current").ok(),
+                    GenerationState::Missing | GenerationState::Damaged { .. } => None,
+                };
+                loaded_current.is_some_and(|current| {
                     current.revision == record.revision
                         && current.content == record.content
                         && current.name == record.name
@@ -332,34 +588,148 @@ impl Store {
                         && current.bom == record.bom
                         && current.crlf == record.crlf
                 })
-            {
+            } else {
+                false
+            };
+            if matches_current {
                 floor.high_water = record.revision;
-                return self.atomic(
+                let res = self.atomic(
                     &self.path(&id, "floor")?,
                     &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
                 );
+                self.cached_dir_bytes = None;
+                return res;
             }
             return Err("Stale recovery revision".into());
         }
         // Serialize incoming record once for both budget check and durable write.
         let incoming_bytes = Self::encode_envelope(&record)?;
         let incoming = incoming_bytes.len() as u64 + 256;
-        let backup = rotate_from_current
-            .as_ref()
-            .map_or(0, |v| v.len() as u64 + 256);
-        self.check_budget(incoming.saturating_add(backup).saturating_add(4096))?;
-        if let Some(prev_bytes) = rotate_from_current {
-            self.write_generation_bytes(&id, "previous", &prev_bytes, previous_damaged)?;
+        let rotate_via_rename = cfg!(unix) && rotate_from_current && !previous_damaged;
+        let backup = if rotate_from_current && !rotate_via_rename {
+            cur_disk_len + 256
+        } else {
+            0
+        };
+        let used = match self.check_budget(incoming.saturating_add(backup).saturating_add(4096)) {
+            Ok(used) => used,
+            Err(e) => {
+                self.cached_dir_bytes = None;
+                return Err(e);
+            }
+        };
+        if rotate_from_current {
+            if rotate_via_rename {
+                // On Unix, renaming the already-fsynced `.current` inode to `.previous`
+                // atomically replaces `.previous` with zero data copy and zero file sync.
+                if let Err(e) = fs::rename(&current_path, &previous_path) {
+                    self.generation_cache.remove(&(id.clone(), "current"));
+                    self.generation_cache.remove(&(id.clone(), "previous"));
+                    self.cached_dir_bytes = None;
+                    return Err(e.to_string());
+                }
+                self.generation_cache.remove(&(id.clone(), "current"));
+                if let Some(stamp) = current_state.stamp().filter(|s| s.modified.is_some()) {
+                    self.generation_cache.insert(
+                        (id.clone(), "previous"),
+                        CachedGeneration {
+                            stamp,
+                            revision: current_rev_for_rotation,
+                        },
+                    );
+                } else {
+                    self.generation_cache.remove(&(id.clone(), "previous"));
+                }
+            } else {
+                let prev_bytes = match current_state {
+                    GenerationState::Loaded { bytes, .. } => bytes,
+                    GenerationState::Cached { .. } => fs::read(&current_path).map_err(|e| {
+                        self.generation_cache.remove(&(id.clone(), "current"));
+                        self.cached_dir_bytes = None;
+                        e.to_string()
+                    })?,
+                    GenerationState::Missing | GenerationState::Damaged { .. } => unreachable!(),
+                };
+                if let Err(e) =
+                    self.write_generation_bytes(&id, "previous", &prev_bytes, previous_damaged)
+                {
+                    self.generation_cache.remove(&(id.clone(), "previous"));
+                    self.cached_dir_bytes = None;
+                    return Err(e);
+                }
+                if let Some(stamp) = fs::metadata(&previous_path)
+                    .ok()
+                    .map(|m| FileStamp::from_metadata(&m))
+                    .filter(|s| s.modified.is_some())
+                {
+                    self.generation_cache.insert(
+                        (id.clone(), "previous"),
+                        CachedGeneration {
+                            stamp,
+                            revision: current_rev_for_rotation,
+                        },
+                    );
+                } else {
+                    self.generation_cache.remove(&(id.clone(), "previous"));
+                }
+            }
         }
         floor.high_water = record.revision;
-        self.write_generation_bytes(&id, "current", &incoming_bytes, current_damaged)?;
-        self.atomic(
-            &self.path(&id, "floor")?,
-            &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
-        )
+        if let Err(e) = self.write_generation_bytes(&id, "current", &incoming_bytes, current_damaged)
+        {
+            self.generation_cache.remove(&(id.clone(), "current"));
+            self.cached_dir_bytes = None;
+            return Err(e);
+        }
+        if let Some(stamp) = fs::metadata(&current_path)
+            .ok()
+            .map(|m| FileStamp::from_metadata(&m))
+            .filter(|s| s.modified.is_some())
+        {
+            self.generation_cache.insert(
+                (id.clone(), "current"),
+                CachedGeneration {
+                    stamp,
+                    revision: record.revision,
+                },
+            );
+        } else {
+            self.generation_cache.remove(&(id.clone(), "current"));
+        }
+        let floor_bytes = serde_json::to_vec(&floor).map_err(|e| {
+            self.cached_dir_bytes = None;
+            e.to_string()
+        })?;
+        let floor_path = self.path(&id, "floor").map_err(|e| {
+            self.cached_dir_bytes = None;
+            e
+        })?;
+        if let Err(e) = self.atomic(&floor_path, &floor_bytes) {
+            self.cached_dir_bytes = None;
+            return Err(e);
+        }
+        if current_damaged || previous_damaged {
+            self.cached_dir_bytes = None;
+        } else {
+            let replaced_len = if rotate_from_current {
+                prev_disk_len
+            } else {
+                cur_disk_len
+            };
+            let new_used = used
+                .saturating_sub(replaced_len)
+                .saturating_add(incoming_bytes.len() as u64)
+                .saturating_sub(old_floor_len)
+                .saturating_add(floor_bytes.len() as u64);
+            self.cached_dir_bytes = DirStamp::from_path(&self.root).map(|stamp| CachedDirUsage {
+                stamp,
+                used: new_used,
+            });
+        }
+        Ok(())
     }
     fn write_generation_bytes(
-        &self,
+        &mut self,
         id: &str,
         kind: &str,
         envelope_bytes: &[u8],
@@ -404,20 +774,30 @@ impl Store {
     pub fn saved(&mut self, id: &str, revision: u64) -> Result<(), String> {
         let mut floor = self.floor(id)?;
         floor.revision = floor.revision.max(revision);
+        self.cached_dir_bytes = None;
         self.atomic(
             &self.path(id, "floor")?,
             &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
         )?;
-        self.cleanup(id, &floor)
+        let res = self.cleanup(id, &floor);
+        self.generation_cache.remove(&(id.to_string(), "current"));
+        self.generation_cache.remove(&(id.to_string(), "previous"));
+        self.cached_dir_bytes = None;
+        res
     }
     pub fn discard(&mut self, id: &str) -> Result<(), String> {
         let mut floor = self.floor(id)?;
         floor.retired = true;
+        self.cached_dir_bytes = None;
         self.atomic(
             &self.path(id, "floor")?,
             &serde_json::to_vec(&floor).map_err(|e| e.to_string())?,
         )?;
-        self.cleanup(id, &floor)
+        let res = self.cleanup(id, &floor);
+        self.generation_cache.remove(&(id.to_string(), "current"));
+        self.generation_cache.remove(&(id.to_string(), "previous"));
+        self.cached_dir_bytes = None;
+        res
     }
     fn cleanup(&self, id: &str, floor: &Floor) -> Result<(), String> {
         for kind in ["current", "previous"] {
@@ -668,5 +1048,113 @@ mod tests {
         std::fs::write(legacy_dir.join("doc-1.current"), "stale").unwrap();
         migrated.migrate_from(&legacy_dir).unwrap();
         assert_eq!(migrated.restore("doc-1").unwrap().content, "draft 3");
+    }
+    #[test]
+    fn envelope_checksum_supports_raw_slice_fallback_and_rejects_injected_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let rec = record(1);
+        let record_bytes = serde_json::to_vec(&rec).unwrap();
+        let checksum = fingerprint(&record_bytes);
+
+        // Non-canonical envelope (pretty whitespace / different key order) still passes via fallback.
+        let non_canonical = serde_json::json!({
+            "record": rec,
+            "checksum": checksum,
+            "version": 1
+        });
+        fs::write(
+            dir.path().join("doc-1.current"),
+            serde_json::to_vec_pretty(&non_canonical).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 1");
+
+        // Crafted canonical-prefix envelope with an injected extra field whose raw bytes
+        // match the checksum must NOT pass validation.
+        let mut spoofed_raw = record_bytes.clone();
+        spoofed_raw.extend_from_slice(br#","extra":1"#);
+        let spoofed_checksum = fingerprint(&spoofed_raw);
+        let mut spoofed = Vec::new();
+        spoofed.extend_from_slice(br#"{"version":1,"checksum":""#);
+        spoofed.extend_from_slice(spoofed_checksum.as_bytes());
+        spoofed.extend_from_slice(br#"","record":"#);
+        spoofed.extend_from_slice(&spoofed_raw);
+        spoofed.push(b'}');
+        fs::write(dir.path().join("doc-1.current"), spoofed).unwrap();
+        assert!(store.restore("doc-1").is_err());
+
+        // Canonical envelope raw slice matches without fallback.
+        let canonical = Store::encode_envelope(&rec).unwrap();
+        let extracted = Store::raw_record_slice(&canonical, &checksum).unwrap();
+        assert_eq!(extracted, record_bytes.as_slice());
+        assert!(Store::is_single_json_object(extracted));
+        fs::write(dir.path().join("doc-1.current"), canonical).unwrap();
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 1");
+    }
+    #[test]
+    fn cache_tracks_dir_bytes_rotates_and_invalidates_on_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::new(dir.path().into());
+        for rev in 1..=5 {
+            store.write(record(rev)).unwrap();
+            let actual_used: u64 = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
+            assert_eq!(store.cached_dir_bytes.unwrap().used, actual_used);
+            assert_eq!(
+                store
+                    .generation_cache
+                    .get(&("doc-1".to_string(), "current"))
+                    .unwrap()
+                    .revision,
+                rev
+            );
+            if rev >= 2 {
+                assert_eq!(
+                    store
+                        .generation_cache
+                        .get(&("doc-1".to_string(), "previous"))
+                        .unwrap()
+                        .revision,
+                    rev - 1
+                );
+            }
+        }
+        // Corrupt current externally; restore sees previous (rev 4, high_water 5).
+        fs::write(dir.path().join("doc-1.current"), "corrupted!").unwrap();
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 4");
+        assert_eq!(store.restore("doc-1").unwrap().revision, 5);
+
+        // Next write detects external change, quarantines corrupt current, and clears dir cache.
+        store.write(record(6)).unwrap();
+        assert_eq!(store.warnings().unwrap().len(), 1);
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 6");
+
+        // Corrupt previous externally; next write quarantines it via fallback write.
+        fs::write(dir.path().join("doc-1.previous"), "bad-prev").unwrap();
+        store.write(record(7)).unwrap();
+        let quarantined: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".damaged-"))
+            .collect();
+        assert_eq!(quarantined.len(), 2);
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 7");
+
+        // Saved and discard invalidate caches cleanly.
+        store.saved("doc-1", 7).unwrap();
+        assert!(store.generation_cache.is_empty());
+        assert!(store.cached_dir_bytes.is_none());
+
+        store.write(record(8)).unwrap();
+        fs::remove_file(dir.path().join("doc-1.current")).unwrap();
+        store.write(record(9)).unwrap();
+        assert_eq!(store.restore("doc-1").unwrap().content, "draft 9");
+
+        store.discard("doc-1").unwrap();
+        assert!(store.generation_cache.is_empty());
+        assert!(store.cached_dir_bytes.is_none());
     }
 }

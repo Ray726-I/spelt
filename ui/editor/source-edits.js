@@ -14,7 +14,7 @@
  * mutates its inputs.
  */
 import { buildLedger, mapSource, mapRich, applySourcePatches, indexLedger, runsOrdered, ownerAtRichStart } from './source-ledger.js';
-import { parseSource, HTML_CONTAINER_TAGS } from './model.js';
+import { parseSource, ledgerFor, HTML_CONTAINER_TAGS } from './model.js';
 import { Fragment, Slice } from 'prosemirror-model';
 
 const TEXTBLOCK_TYPES = new Set(['paragraph', 'heading', 'code_block']);
@@ -404,8 +404,7 @@ function shiftModel(previous, step, patch, insert, intendedDoc, verifiedInline =
 // real parser, rather than guessed from an allowed-character regex.
 function tryIncremental(previousModel, step, intendedDoc, appliedTransaction) {
   editDebug.reason = '';
-  const ledger = previousModel?.ledger;
-  if (!ledger || ledger.errors.length || !Array.isArray(previousModel.segments)) return fail('no-ledger');
+  if (!Array.isArray(previousModel?.segments)) return fail('no-ledger');
   if (!appliedTransaction) {
     const applied = step.apply(previousModel.doc);
     if (applied.failed || !applied.doc.eq(intendedDoc)) return fail('transaction-mismatch');
@@ -414,6 +413,11 @@ function tryIncremental(previousModel, step, intendedDoc, appliedTransaction) {
   if (!json || json.stepType !== 'replace' || json.structure) return fail('structural-step');
   const insert = textSlice(json);
   if (insert === null) return fail('non-text-insert');
+  let ledger = previousModel.ledger;
+  if (!ledger) {
+    try { ledger = ledgerFor(previousModel); } catch { return fail('no-ledger'); }
+  }
+  if (!ledger || ledger.errors.length) return fail('no-ledger');
   let tried = null;
   for (const bias of step.from === step.to ? ['right', 'left'] : ['right']) {
     const patch = sourcePatchFor(ledger, step, bias);
@@ -494,7 +498,7 @@ function localTextEdit(previousModel, step, patch, insert, intendedDoc = null) {
   const segmentPmFrom = $from.depth ? $from.before(1) : $from.pos;
   // Partial mappings in other top-level blocks are safe to rebase, but an
   // uncertain range touching the edited block must retain full validation.
-  if (ledger.unmapped.some(range => range.sourceFrom < owner.sourceTo && range.sourceTo > owner.sourceFrom ||
+  if (ledger.unmapped.length > 0 && ledger.unmapped.some(range => range.sourceFrom < owner.sourceTo && range.sourceTo > owner.sourceFrom ||
       range.pmFrom < owner.pmTo && range.pmTo > owner.pmFrom)) return fail('unmapped-overlap');
   if (owner.type !== 'code_block') {
     if (/[\r\n]/.test(insert)) return fail('insert-newline');
@@ -563,7 +567,8 @@ export function tryTextEdits(previousModel, transactions, intendedDoc) {
   editDebug.full++;
   let doc = previousModel.doc;
   let source = previousModel.source;
-  let ledger = previousModel.ledger || buildLedger(source, doc);
+  let ledger;
+  try { ledger = ledgerFor(previousModel); } catch { return null; }
   let lastParsed = null;
 
   for (const step of steps) {

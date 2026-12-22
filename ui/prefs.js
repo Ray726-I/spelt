@@ -18,4 +18,9 @@
   root.dataset.readingFont = ['serif', 'sans', 'mono'].includes(read('readingFont')) ? read('readingFont') : 'sans';
   // Code blocks wrap by default; folio.codeWrap=false opts into horizontal scrolling.
   if (read('codeWrap') === false) root.setAttribute('data-code-nowrap', '');
+  // WebKitGTK can skip painting visible blocks under content-visibility: auto.
+  const ua = navigator.userAgent || '';
+  if (/AppleWebKit/i.test(ua) && /Linux/i.test(ua) && !/Chrom(e|ium)|Edg/i.test(ua)) {
+    root.setAttribute('data-webkitgtk', '');
+  }
 })();

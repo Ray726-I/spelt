@@ -578,6 +578,29 @@
     }).catch(() => {});
   }
 
+  const IGNORED_CLASS_TOGGLES = new Set([
+    'code-selection-painted',
+    'folio-rendered-selected',
+    'folio-paint',
+  ]);
+  const RELEVANT_DESCENDANT_CLASSES = new Set([
+    'math-formula',
+    'code-highlight',
+    'extension-preview',
+    'html-inline-image',
+  ]);
+  function classMutationToggles(mutation, target) {
+    const prev = mutation.oldValue || '';
+    const next = target.getAttribute('class') || '';
+    if (prev === next) return [];
+    const previous = new Set(prev.split(/\s+/).filter(Boolean));
+    const current = new Set(next.split(/\s+/).filter(Boolean));
+    const toggled = [];
+    for (const name of previous) if (!current.has(name)) toggled.push(name);
+    for (const name of current) if (!previous.has(name)) toggled.push(name);
+    return toggled;
+  }
+
   // Capture the action before ProseMirror can turn the click into a document
   // selection. The node view already ignores mutations outside its source.
   const observer = new MutationObserver(mutations => {
@@ -588,16 +611,34 @@
     const changed = new Set();
     for (const mutation of mutations) {
       const target = mutation.target.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target.parentElement;
+      if (mutation.type === 'attributes') {
+        if (!target) continue;
+        if (mutation.attributeName === 'class') {
+          const toggled = classMutationToggles(mutation, target);
+          if (toggled.every(name => IGNORED_CLASS_TOGGLES.has(name))) continue;
+          if (target.matches(hostSelector)) changed.add(target);
+          else if (zoomTargets.has(target) || target.querySelector(':scope > .block-tools')) removeControls(target);
+          else if (toggled.some(name => RELEVANT_DESCENDANT_CLASSES.has(name))) {
+            const host = target.closest(hostSelector);
+            if (host) changed.add(host);
+            for (const child of target.querySelectorAll(imageHosts)) changed.add(child);
+          }
+          continue;
+        }
+        const host = target.closest(hostSelector);
+        if (host && (target === host || mutation.attributeName === 'src')) changed.add(host);
+        // A code node can change its language and cease being a diagram.
+        if (target !== host && (zoomTargets.has(target) || target.querySelector(':scope > .block-tools'))) {
+          removeControls(target);
+        }
+        continue;
+      }
       const host = target?.closest(hostSelector);
       if (host) changed.add(host);
       for (const node of mutation.addedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE) continue;
         if (node.matches(hostSelector)) changed.add(node);
         for (const child of node.querySelectorAll(hostSelector)) changed.add(child);
-      }
-      // A code node can change its language and cease being a diagram.
-      if (mutation.type === 'attributes' && target !== host && (zoomTargets.has(target) || target?.querySelector(':scope > .block-tools'))) {
-        removeControls(target);
       }
     }
     for (const host of changed) enhance(host);
@@ -657,20 +698,40 @@
     }, true);
     // Inspect only changed diagram hosts and newly inserted subtrees. Typing in
     // an unrelated paragraph never scans or rebuilds the document's diagrams.
-    observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-diagram-state', 'data-table-view', 'data-language', 'class', 'src'] });
+    observer.observe(surface, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['data-diagram-state', 'data-table-view', 'data-language', 'class', 'src'] });
     for (const host of surface.querySelectorAll(hostSelector)) enhance(host);
   }
   attachSurface(primary);
   const companion = document.getElementById('companion-preview');
   if (companion) attachSurface(companion);
   else {
+    // initializePanes() wraps #reader-scroll inside .pane-layout within
+    // .document-body and appends #reading-companion (containing #companion-preview)
+    // to .pane-layout. Observe only direct childList changes on those containers
+    // so ordinary editor mutations never wake this observer.
     const container = document.getElementById('document-view') || document.body;
-    const waitForCompanion = new MutationObserver(() => {
+    const observed = new Set();
+    const watch = node => {
+      if (!node || observed.has(node)) return;
+      observed.add(node);
+      waitForCompanion.observe(node, { childList: true });
+    };
+    const waitForCompanion = new MutationObserver(mutations => {
       const found = document.getElementById('companion-preview');
-      if (!found) return;
-      waitForCompanion.disconnect();
-      attachSurface(found);
+      if (found) {
+        waitForCompanion.disconnect();
+        attachSurface(found);
+        return;
+      }
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+          if (node.matches('.document-body, .pane-layout, #reading-companion')) watch(node);
+        }
+      }
     });
-    waitForCompanion.observe(container, { childList: true, subtree: true });
+    watch(container);
+    if (container.contains(primary)) watch(primary.parentElement);
+    watch(document.getElementById('reading-companion'));
   }
 })();

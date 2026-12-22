@@ -36,7 +36,7 @@ function selectionBounds(editor) {
 }
 export function create(options) {
   let content = options.content, locked = false, transitionLocked = Boolean(options.transitionLocked), richEditor = null;
-  let history = [], future = [], groupTime = 0, groupSelection = null, groupComposition = null, sourceSelection = { anchor: 0, head: 0 };
+  let history = [], historyBytes = 0, future = [], groupTime = 0, groupSelection = null, groupComposition = null, sourceSelection = { anchor: 0, head: 0 };
   let sourceOnly = Boolean(options.sourceOnly), richStale = sourceOnly;
   let disposed = false, mediaEpoch = 0, imageCount = 0, imageBytes = 0, cachedImageBytes = 0;
   const consent = new Set(), imageCache = new Map();
@@ -61,8 +61,8 @@ export function create(options) {
     const sameComposition = composition && composition === groupComposition && groupTime;
     if (!sameComposition && (!typing || !groupTime || !adjacent || composition || now - groupTime > 650)) {
       history.push({ content, selection: previousSelection });
-      let size = history.reduce((sum, entry) => sum + entry.content.length, 0);
-      while (history.length > 1 && (history.length > 150 || size > 8 * 1024 * 1024)) size -= history.shift().content.length;
+      historyBytes += content.length;
+      while (history.length > 1 && (history.length > 150 || historyBytes > 8 * 1024 * 1024)) historyBytes -= history.shift().content.length;
     }
     groupTime = typing || composition ? now : 0; groupComposition = composition;
     future = []; content = next; sourceSelection = after || selection();
@@ -144,6 +144,8 @@ export function create(options) {
     finishComposition();
     const from = redo ? future : history, to = redo ? history : future;
     const entry = from.pop(); if (!entry) return false;
+    if (redo) historyBytes += content.length;
+    else historyBytes -= entry.content.length;
     to.push({ content, selection: selection() }); groupTime = 0;
     if (sourceOnly) {
       content = entry.content; sourceSelection = entry.selection || sourceSelection;
@@ -163,6 +165,7 @@ export function create(options) {
     restoreSession(session) {
       if (!session) return;
       content = session.content; history = session.history.slice(); future = session.future.slice(); groupTime = 0;
+      historyBytes = history.reduce((sum, entry) => sum + entry.content.length, 0);
       sourceSelection = { ...session.selection }; sourceOnly = Boolean(session.sourceOnly); locked = Boolean(session.locked);
       richStale = sourceOnly;
       if (!sourceOnly) {

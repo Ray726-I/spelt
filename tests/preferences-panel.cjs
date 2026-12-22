@@ -187,6 +187,16 @@ const { openEditor } = require('./editor-browser.cjs');
     assert.equal(await page.evaluate(() => document.getElementById('view-menu').hidden), true, 'opening commands dismisses preferences');
     await page.keyboard.press('Escape');
 
+    // Remote images switch defaults off, persists, and stays in sync with toggleRemoteImages().
+    await page.locator('#view-menu-button').click();
+    assert.equal(await page.locator('#preference-remote-images').isChecked(), false, 'remote images default off');
+    await page.locator('#preference-remote-images').check();
+    const remoteOn = await page.evaluate(() => ({ remoteImages, stored: preferences.get('remoteImages', false) }));
+    assert.deepEqual(remoteOn, { remoteImages: true, stored: true }, 'checking remote images persists preference');
+    await page.evaluate(() => toggleRemoteImages());
+    assert.equal(await page.locator('#preference-remote-images').isChecked(), false, 'toggleRemoteImages keeps switch in sync');
+    await page.keyboard.press('Escape');
+
     // Reset restores defaults and leaves every control in sync.
     await page.evaluate(() => { const input = document.getElementById('preference-width'); input.value = '1200'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); });
     await page.locator('#view-menu-button').click();

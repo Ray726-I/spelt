@@ -829,6 +829,7 @@ export function createRichEditor(parent, options) {
     return url.replace(/[\\\s<>|]/g, encodeURIComponent).replace(/&/g, '&amp;');
   }
   async function editLink() {
+    if (previewTarget()) return false;
     if (options.isLocked() || !options.editValue || model.sourceEdit) return;
     captureDOMSelection();
     const { $from, $to } = view.state.selection;
@@ -1338,6 +1339,7 @@ export function createRichEditor(parent, options) {
     });
     fenceInfo.addEventListener('blur', () => commitFenceInfo(false));
     const drawing = document.createElement('div');
+    drawing.dataset.renderedFence = '';
     // The native renderer already owns a safe, sanitized syntax highlighter.
     // Keep its tokens in a non-editable backing layer and leave the real
     // editable text above it. When the code block is focused the backing layer
@@ -1585,19 +1587,21 @@ export function createRichEditor(parent, options) {
   // standing). The guarded range always covers rendered text, never the
   // literal source.
   let selectionGuarded = false;
-  // The browser targets the editing host for input, even when its caret is
-  // inside a generated preview. The editor selection can still be elsewhere.
-  // Keep noncollapsed reading ranges on the source-aware selection path.
-  function previewCaret(event) {
-    if (event.target !== view.dom && event.target.closest?.('input,textarea,button,select,summary')) return false;
+  // Rendered text can be selected for reading but has no exact source
+  // offsets. Never promote a partial selection to the entire Markdown block.
+  // A selection spanning a complete widget from prose to prose stays editable.
+  const previewSelector = '.extension-preview,.html-inline,[data-rendered-fence],.code-table-preview';
+  function previewAt(node) {
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    return element && view?.dom.contains(element) && element.closest(previewSelector);
+  }
+  function previewTarget(event) {
     const selection = window.getSelection();
-    const node = selection?.focusNode;
-    if (!node || !selection.isCollapsed || !view.dom.contains(node)) return false;
-    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    return Boolean(element?.closest('.extension-preview,.html-inline'));
+    return previewAt(event?.target) || previewAt(document.activeElement) ||
+      previewAt(selection?.anchorNode) || previewAt(selection?.focusNode);
   }
   function blockPreviewInput(event) {
-    if (!previewCaret(event)) return false;
+    if (!previewTarget(event)) return false;
     event.preventDefault();
     return true;
   }
@@ -4434,9 +4438,23 @@ export function createRichEditor(parent, options) {
         return false;
       },
       keydown(editor, event) {
-        if ((['Backspace', 'Delete', 'Enter'].includes(event.key) ||
-            (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)) &&
-            blockPreviewInput(event)) return true;
+        if (previewTarget(event)) {
+          const key = event.key.toLowerCase();
+          const modified = event.ctrlKey || event.metaKey;
+          // Keep Tab as native focus navigation. Let disclosure controls
+          // handle activation and leave copy and document shortcuts intact.
+          if (key === 'tab') return true;
+          if (key === 'f2') {
+            event.preventDefault();
+            revealSourceBlock(previewTarget(event));
+            return true;
+          }
+          if (['backspace', 'delete', 'enter'].includes(key) ||
+              (key.length === 1 && (!modified || ['b', 'i', '`', 'x', 'v', 'k'].includes(key)))) {
+            event.preventDefault();
+            return true;
+          }
+        }
         if (selectionGuarded) {
           // A standing reading range must survive the chord long enough for
           // the native clipboard event to serve its rendered text. Returning
@@ -4454,8 +4472,16 @@ export function createRichEditor(parent, options) {
         if (selectionGuarded) resyncGuardedSelection();
         return false;
       },
+      compositionstart(editor, event) {
+        if (!previewTarget(event)) return false;
+        // IME updates can be non-cancelable. End the native editing session
+        // before it can mutate either the preview or a neighbouring paragraph.
+        window.getSelection()?.removeAllRanges();
+        editor.dom.blur();
+        return true;
+      },
       beforeinput(editor, event) {
-        if (/^(insert|delete)/.test(event.inputType) && blockPreviewInput(event)) return true;
+        if (/^(insert|delete|format)/.test(event.inputType) && blockPreviewInput(event)) return true;
         if (selectionGuarded) resyncGuardedSelection();
         const wordOrLineDelete = /^delete(?:Word|SoftLine|HardLine)/.test(event.inputType || '');
         // Word/line deletion is native (unlike plain Backspace/Delete above).
@@ -4508,6 +4534,7 @@ export function createRichEditor(parent, options) {
         return copyMarkdownSelection(event);
       },
       cut(editor, event) {
+        if (blockPreviewInput(event)) return true;
         if (!event.clipboardData) return false;
         const crossed = crossesTableCells(editor.state);
         const range = logicalRange(editor.state) || markdownClipboardRange();
@@ -4860,7 +4887,8 @@ export function createRichEditor(parent, options) {
       else if (hoverAnchor && hoverAnchor.wrapper === wrapper) anchor = { ...hoverAnchor, zone };
       else return;
     }
-    if (!anchor || sameHover(hoverAnchor, anchor)) return;
+    if (!anchor || (hoverAnchor?.doc === view.state.doc && sameHover(hoverAnchor, anchor))) return;
+    anchor.doc = view.state.doc;
     hoverAnchor = anchor;
     try { syncTableChrome(rectangles); } catch {}
   }
@@ -4898,7 +4926,7 @@ export function createRichEditor(parent, options) {
   // stays a pure navigation step even under Lock.
   function selectTableCell(row, col, base) {
     const info = base || tableInfo();
-    if (!info || !view) return false;
+    if (!info || !view || view.state.doc.nodeAt(info.tableStart - 1) !== info.table) return false;
     try {
       const r = Math.max(0, Math.min(info.height - 1, row));
       const c = Math.max(0, Math.min(info.width - 1, col));
@@ -4913,7 +4941,7 @@ export function createRichEditor(parent, options) {
   // never dispatches by itself; the selection move happens only when an
   // action runs, exactly like focusing a cell first.
   function actionInfo() {
-    if (hoverAnchor && hoverAnchor.wrapper && hoverAnchor.wrapper.isConnected && hoverAnchor.table) return hoverAnchor;
+    if (hoverAnchor?.doc === view.state.doc && hoverAnchor.wrapper?.isConnected && hoverAnchor.table) return hoverAnchor;
     return tableInfo();
   }
   function appendTableRow() {
@@ -5092,8 +5120,9 @@ export function createRichEditor(parent, options) {
     if (target < 0 || target >= (row ? info.height : info.width) || target === from) return false;
     hoverAnchor = null;
     if (!selectTableCell(row ? from : info.row, row ? info.col : from, info)) return false;
+    const before = model.source;
     const moved = runTableCommand(row ? moveTableRowTo(from, target) : moveTableColumn({ from, to: target }));
-    if (!moved) return false;
+    if (!moved || model.source === before) return false;
     const next = tableInfo();
     if (next) selectTableCell(row ? target : next.row, row ? next.col : target, next);
     releaseBookmark(); tabSelection = null;
@@ -5348,6 +5377,7 @@ export function createRichEditor(parent, options) {
     else menu.querySelector('button:not(:disabled)')?.focus();
   }
   function menuLeafButton(action, label, locked, danger) {
+    const { doc, selection } = view.state;
     const item = document.createElement('button');
     item.type = 'button';
     item.setAttribute('role', 'menuitem');
@@ -5358,7 +5388,7 @@ export function createRichEditor(parent, options) {
     item.disabled = locked;
     item.addEventListener('click', () => {
       closePopup();
-      if (options.isLocked()) return;
+      if (options.isLocked() || doc !== view.state.doc || !selection.eq(view.state.selection)) return;
       const cmd = tableMenuCommand(action);
       if (cmd && runTableCommand(cmd)) { try { view.focus(); } catch {} }
     });
@@ -5617,7 +5647,7 @@ export function createRichEditor(parent, options) {
     if (!cellFocus && !hoverAnchor && !focusedControl && !handleDrag && handlesLayer.hidden
         && addRowBtn.hidden && addColBtn.hidden) return;
     let anchor = null;
-    if (hoverAnchor && hoverAnchor.wrapper && hoverAnchor.wrapper.isConnected && hoverAnchor.table) {
+    if (hoverAnchor?.doc === view.state.doc && hoverAnchor.wrapper?.isConnected && hoverAnchor.table) {
       anchor = hoverAnchor;
     } else {
       if (hoverAnchor) hoverAnchor = null;
@@ -5957,16 +5987,18 @@ export function createRichEditor(parent, options) {
     },
     headings: () => headingMetadata.read(model),
     context: () => currentContext(view.state),
-    openBlockMenu(anchor, trigger, focusMenu = true) { openSlashMenu(trigger || view.dom, { attached: true, anchor, focusMenu }); },
+    previewTarget: () => Boolean(previewTarget()),
+    openBlockMenu(anchor, trigger, focusMenu = true) { if (!previewTarget()) openSlashMenu(trigger || view.dom, { attached: true, anchor, focusMenu }); },
     renderedBlockEditAction,
     closePopups() { closePopup(); },
     finishComposition,
     captureSelection() {
-      captureDOMSelection();
+      if (!previewTarget()) captureDOMSelection();
     },
     selection: () => sourceSelection(view.state),
     selectAll: () => selectAllLogical(view.state, view.dispatch, view),
     sourceAtCoords(coords) {
+      if (previewAt(document.elementFromPoint(coords.left, coords.top))) return null;
       const hit = view.posAtCoords(coords);
       return hit ? richToSource(model, hit.pos) : null;
     },
@@ -6064,7 +6096,7 @@ export function createRichEditor(parent, options) {
     // captured before an asynchronous native save; stale offsets are refused
     // instead of being mapped to the wrong block.
     insertMarkdown(markdown, selection = null) {
-      if (options.isLocked()) return false;
+      if (options.isLocked() || previewTarget()) return false;
       let range;
       if (selection) {
         const anchor = Number(selection.anchor), head = Number(selection.head);
@@ -6080,7 +6112,7 @@ export function createRichEditor(parent, options) {
       return false;
     },
     command(name, arg) {
-      if (options.isLocked()) return false;
+      if (options.isLocked() || previewTarget()) return false;
       const commands = {
         bold: toggleMark(schema.marks.strong), italic: toggleMark(schema.marks.em), code: toggleMark(schema.marks.code), strike: toggleMark(schema.marks.strike),
         paragraph: setBlockType(schema.nodes.paragraph),

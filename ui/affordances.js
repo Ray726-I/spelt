@@ -187,7 +187,7 @@ function initializeDocumentAffordances() {
       hideFormatToolbar();
       return;
     }
-    if(documentMode!=='edit'||!documentWritable()||!selection||selection.isCollapsed||!$('preview').contains(selection.anchorNode)||!$('preview').contains(selection.focusNode)||selection.anchorNode.parentElement?.closest('pre,.code-container,.folio-source-edit')){hideFormatToolbar();return;}
+    if(documentMode!=='edit'||!documentWritable()||editor?.previewTarget?.()||!selection||selection.isCollapsed||!$('preview').contains(selection.anchorNode)||!$('preview').contains(selection.focusNode)||selection.anchorNode.parentElement?.closest('pre,.code-container,.folio-source-edit')){hideFormatToolbar();return;}
     if(!selection.rangeCount) { hideFormatToolbar(); return; }
     const range=selection.getRangeAt(0);
     // Anchor to the first line of the selection, not the union rectangle of a

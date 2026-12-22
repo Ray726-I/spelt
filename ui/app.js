@@ -490,6 +490,8 @@ function applyReadingFont(font = readingFont, persist = true) {
 function toggleReadingFont() { applyReadingFont(readingFont === 'serif' ? 'sans' : 'serif'); }
 function toggleRemoteImages() {
   remoteImages = !remoteImages;
+  const toggle = $('preference-remote-images');
+  if (toggle) toggle.checked = remoteImages;
   editorMediaRevision++;
   preferences.set('remoteImages', remoteImages);
   previewSnapshot = null; scheduleCompanionRender(0);
@@ -2063,10 +2065,18 @@ function insertImageMarkdown(markdown, selection) {
   const head = Math.max(0, Math.min(Number(selection?.head ?? length), length));
   return Boolean(editor.insertMarkdown?.(markdown, { anchor, head }));
 }
-async function finishImageInsertion(saved, owner, documentPath, content, selection) {
+function imageTargetCheckpoint() {
+  const mode = documentMode, mounted = editor, { anchor, head } = imageDropInsertion();
+  return () => {
+    if (mode !== documentMode || editor !== mounted || editor?.previewTarget?.()) return false;
+    const live = imageDropInsertion();
+    return live.anchor === anchor && live.head === head;
+  };
+}
+async function finishImageInsertion(saved, owner, documentPath, content, selection, targetCurrent) {
   if (!saved || typeof saved.name !== 'string' || !saved.name) throw new Error('The image could not be saved beside the document.');
   const markdown = `![](${saved.name})`;
-  if (current === owner && current.active && current.path === documentPath && current.content === content && imageCanBeAdded() && insertImageMarkdown(markdown, selection)) {
+  if (current === owner && current.active && current.path === documentPath && current.content === content && targetCurrent() && imageCanBeAdded() && insertImageMarkdown(markdown, selection)) {
     status('Image added beside the document');
     return true;
   }
@@ -2088,20 +2098,22 @@ async function finishImageInsertion(saved, owner, documentPath, content, selecti
   return false;
 }
 async function saveClipboardImage(payload, selection) {
+  const targetCurrent = imageTargetCheckpoint();
   const owner = current;
   const documentPath = owner.path, content = owner.content;
   const data = payload.file ? await readFileBase64(payload.file) : payload.data;
   const size = payload.file ? payload.file.size : payload.size;
   if (size > MAX_PASTED_IMAGE_BYTES) throw new Error("The pasted image exceeds Spelt's 10 MB image limit.");
   const saved = await invoke('save_pasted_image', { documentId: owner.documentId, data, mime: payload.mime });
-  return finishImageInsertion(saved, owner, documentPath, content, selection);
+  return finishImageInsertion(saved, owner, documentPath, content, selection, targetCurrent);
 }
 async function importDroppedImage(path, selection) {
+  const targetCurrent = imageTargetCheckpoint();
   const owner = current, documentPath = owner.path, content = owner.content;
   const saved = await invoke('import_document_image', { documentId: owner.documentId, path });
-  return finishImageInsertion(saved, owner, documentPath, content, selection);
+  return finishImageInsertion(saved, owner, documentPath, content, selection, targetCurrent);
 }
-async function addDroppedPaths(paths) {
+async function addDroppedPaths(paths, position) {
   const images = [], others = [];
   for (const path of Array.isArray(paths) ? paths : []) if (typeof path === 'string' && path) (isImagePath(path) ? images : others).push(path);
   if (images.length) {
@@ -2115,10 +2127,23 @@ async function addDroppedPaths(paths) {
         // rather than silently splicing it into an old selection.
         setDocumentMode('edit');
         insertion = { anchor: current.content.length, head: current.content.length };
+      } else if (documentMode === 'edit' && position) {
+        // Native file-drop coordinates are physical pixels.
+        const left = position.x / devicePixelRatio, top = position.y / devicePixelRatio;
+        const hit = document.elementFromPoint(left, top);
+        const offset = hit?.closest('#preview .ProseMirror') && editor?.sourceAtCoords?.({ left, top });
+        if (!Number.isInteger(offset)) {
+          toast('Drop the image in editable text.');
+        } else {
+          editor.selectRange?.(offset);
+          insertion = { anchor: offset, head: offset };
+        }
+      } else if (documentMode === 'edit' && editor?.previewTarget?.()) {
+        toast('Choose an editable position for the image.');
       } else {
         insertion = imageDropInsertion();
       }
-      for (const path of images) {
+      for (const path of insertion ? images : []) {
         try { if (!await importDroppedImage(path, insertion)) break; }
         catch (error) { toast(error); break; }
         insertion = imageDropInsertion();
@@ -2145,6 +2170,7 @@ document.addEventListener('paste', event => {
   if (!payload) return;
   event.preventDefault();
   event.stopPropagation();
+  if (inPreview && documentMode === 'edit' && editor?.previewTarget?.()) return;
   if (!imageCanBeAdded()) { toast(imageReadonlyMessage()); return; }
   if (!CLIPBOARD_IMAGE_TYPES.has(payload.mime)) { toast('Paste a PNG, JPEG, GIF, or WebP image.'); return; }
   const selection = inSource ? sourceCaret($('document-source'))
@@ -2402,7 +2428,7 @@ async function start() {
     const type = event.payload?.type, paths = Array.isArray(event.payload?.paths) ? event.payload.paths : [];
     if (type === 'enter') updateDropOverlay(paths);
     $('drop-overlay').hidden = type !== 'over' && type !== 'enter';
-    if (type === 'drop') { $('drop-overlay').hidden = true; void addDroppedPaths(paths).catch(toast); }
+    if (type === 'drop') { $('drop-overlay').hidden = true; void addDroppedPaths(paths, event.payload.position).catch(toast); }
   });
   const idle = window.requestIdleCallback || (callback => setTimeout(callback, 200));
   idle(() => {

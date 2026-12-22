@@ -182,6 +182,7 @@ export function create(options) {
     },
     sourceRangeVisible: (from, to) => richEditor?.sourceRangeVisible(from, to) ?? true,
     context: () => richEditor?.context?.() ?? null,
+    previewTarget: () => !sourceOnly && Boolean(richEditor?.previewTarget?.()),
     openBlockMenu: (anchor, trigger, focusMenu = true) => richEditor?.openBlockMenu?.(anchor, trigger, focusMenu),
     renderedBlockEditAction: () => !sourceOnly && richEditor?.renderedBlockEditAction(),
     closePopups: () => richEditor?.closePopups?.(),

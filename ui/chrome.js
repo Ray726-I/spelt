@@ -531,6 +531,8 @@ function applyDocumentPreferences() {
   const autoUpdates = $('preference-auto-updates');
   if (autoUpdates) autoUpdates.checked = preferences.get('autoCheckUpdates', true) !== false;
   applyCodeWrap();
+  const remoteImagesToggle = $('preference-remote-images');
+  if (remoteImagesToggle) remoteImagesToggle.checked = remoteImages;
   const wrapOutline = preferences.get('wrapOutline', false) === true;
   $('preference-wrap-outline').checked = wrapOutline;
   root.toggleAttribute('data-wrap-outline', wrapOutline);
@@ -686,6 +688,7 @@ function initializePreferencesPanel() {
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
   $('preference-file-picker').onchange = event => setFilePicker(event.target.value);
   if ($('preference-auto-updates')) $('preference-auto-updates').onchange = event => preferences.set('autoCheckUpdates', event.target.checked);
+  if ($('preference-remote-images')) $('preference-remote-images').onchange = toggleRemoteImages;
   $('preference-wrap-outline').onchange = event => {
     preferences.set('wrapOutline', event.target.checked);
     root.toggleAttribute('data-wrap-outline', event.target.checked);
@@ -895,6 +898,7 @@ async function editClipboard(action) {
     }
     return;
   }
+  if ((action === 'cut' || action === 'paste') && editor?.previewTarget?.()) return;
   editor?.focus();
   if (action === 'select-all') { editor?.selectAll(); return; }
   if (action === 'paste') {
@@ -919,6 +923,7 @@ async function editClipboard(action) {
     }
     if (text === undefined) text = await clipboard.readText();
     if (owner !== current || mounted !== editor || buffer !== documentBuffer(owner) || !documentWritable() || documentMode !== 'edit') return;
+    if (mounted.previewTarget?.()) return;
     const live = mounted.getSelection();
     if (live.anchor !== selection.anchor || live.head !== selection.head) return;
     const surface = $('preview').querySelector('.ProseMirror');

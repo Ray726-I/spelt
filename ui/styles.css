@@ -2568,6 +2568,14 @@ body.focus-mode .navigation-rail { display:none; }
   contain:layout style
 }
 
+/* Shrink the default dock before it becomes a drawer. Manual resizing
+   always takes precedence over this responsive default. */
+@media (min-width:981px) {
+  :is(#outline,#file-browser,#folder-search)[data-auto-width] {
+    max-width:max(200px,100vw - 800px)
+  }
+}
+
 /* The outline wash needs an opaque base so it never enters the compositor's
    semi-transparent layer path, and a single custom property keeps the wash in
    step with the panel background. */

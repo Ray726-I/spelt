@@ -461,9 +461,9 @@ function openRecentMenu(focus = 'item') {
 // whole document and a drag can deliver several input events per frame.
 const preferenceRanges = {
   'preference-font-size': { key: 'fontSize', fallback: 19, min: 12, max: 40, read: value => `${value}px` },
-  'preference-line-height': { key: 'lineHeight', fallback: 1.7, min: 1.2, max: 2.4, read: value => `${Math.round(value * 10) / 10}` },
+  'preference-line-height': { key: 'lineHeight', fallback: 1.6, min: 1.2, max: 2.4, read: value => `${Math.round(value * 10) / 10}` },
   'preference-width': { key: 'contentWidth', fallback: 900, min: 480, max: 1400, read: value => `${value}px` },
-  'preference-spacing': { key: 'paragraphSpacing', fallback: 1.15, min: .4, max: 2.4, read: value => `${Math.round(value * 100) / 100}em` }
+  'preference-spacing': { key: 'paragraphSpacing', fallback: .85, min: .4, max: 2.4, read: value => `${Math.round(value * 100) / 100}em` }
 };
 let preferenceFrame = 0, preferenceThemeFrame = 0;
 const pendingPreferenceRanges = new Map();

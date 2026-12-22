@@ -951,8 +951,6 @@ kbd {
   /* Horizontal gutters live on the ProseMirror surface instead, so a drag can
      start in the empty margin and still reach the nearest text position. */
   padding:clamp(26px,5vh,54px) 0 clamp(72px,14vh,150px);
-  font-size:var(--text-size);
-  line-height:1.7;
   overflow-wrap:break-word
 }
 
@@ -985,40 +983,9 @@ kbd {
   margin-top:0
 }
 
-.markdown h1,.markdown h2,.markdown h3,.markdown h4 {
-  line-height:1.3;
-  font-weight:750;
-  letter-spacing:-.025em;
-  scroll-margin-top:28px
-}
-
-.markdown h1 {
-  font-size:2em;
-  margin:0 0 1em
-}
-
-.markdown h2 {
-  font-size:1.5em;
-  margin:1.8em 0 .75em
-}
-
-.markdown h3 {
-  font-size:1.32em;
-  margin:1.6em 0 .65em
-}
-
-.markdown h4 {
-  font-size:1.12em;
-  margin:1.45em 0 .55em
-}
-
-.markdown p,.markdown ul,.markdown ol {
-  margin:0 0 1.15em
-}
-
 .markdown li {
   padding-left:.15em;
-  margin:.3em 0
+  margin:.35em 0
 }
 
 .markdown li p {
@@ -2023,32 +1990,7 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
 
 .markdown {
   color:var(--read-body,var(--fg));
-  font-weight:400;
-  line-height:1.7
-}
-
-.markdown strong,.markdown b,.markdown dt {
-  color:var(--read-strong,var(--fg));
-  font-weight:750
-}
-
-.markdown h1 {
-  color:var(--read-strong,var(--fg));
-  margin-bottom:.85em
-}
-
-.markdown h2 {
-  color:var(--read-strong,var(--fg));
-  margin-top:1.55em
-}
-
-.markdown h3 {
-  color:var(--read-strong,var(--fg));
-  margin-top:1.3em
-}
-
-.markdown h4,.markdown h5,.markdown h6 {
-  color:var(--read-strong,var(--fg))
+  font-weight:400
 }
 
 .markdown em {
@@ -2136,38 +2078,6 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   white-space:pre-wrap;
   overflow-wrap:anywhere;
   tab-size:4
-}
-
-/* ── Reading surface ────────────────────────────────────────────────────────
-   A calmer measure, roomier rhythm, and chrome that steps back. The column
-   width follows the document text size (ch units) so Ctrl+Shift zoom keeps a
-   comfortable line length instead of overfilling a fixed box. */ .markdown {
-  text-wrap:pretty
-}
-
-.markdown :is(h1,h2,h3,h4) {
-  text-wrap:balance
-}
-
-.markdown h1 {
-  font-size:2.05em;
-  letter-spacing:-.03em
-}
-
-.markdown h2 {
-  letter-spacing:-.02em
-}
-
-.markdown h3,.markdown h4 {
-  letter-spacing:-.01em
-}
-
-.markdown p {
-  margin:0 0 1.2em
-}
-
-.markdown li {
-  margin:.35em 0
 }
 
 .markdown img {
@@ -3280,47 +3190,37 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   font-size:10px
 }
 
-/* Reading type ----------------------------------------------------------- */
-
+/* Shared reading typography. Spacing above separates sections, while the
+   smaller gap below keeps the heading attached to its first block. */
 .markdown {
   font-family:var(--font-reading);
   font-size:var(--text-size);
-  line-height:1.65;
+  line-height:var(--document-line-height,1.6);
   letter-spacing:-.002em;
-  font-optical-sizing:auto
+  font-optical-sizing:auto;
+  text-wrap:pretty
 }
-
-.markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6 {
+.markdown :is(h1,h2,h3,h4,h5,h6) {
   font-family:var(--font-reading);
-  font-weight:640;
-  letter-spacing:-.02em
+  color:var(--read-strong,var(--fg));
+  line-height:1.28;
+  font-weight:650;
+  letter-spacing:-.01em;
+  scroll-margin-top:28px;
+  text-wrap:balance
 }
-
-.markdown h1 {
-  font-size:1.88em;
-  letter-spacing:-.024em
-}
-
-.markdown h2 {
-  font-size:1.46em
-}
-
-.markdown h3 {
-  font-size:1.2em
-}
-
-.markdown h4 { font-size:1.05em }
-.markdown h5,.markdown h6 {
-  margin:1.4em 0 .5em;
-  line-height:1.35;
-  font-size:1em;
-  scroll-margin-top:28px
-}
-.markdown h6 { font-size:.93em; color:var(--muted) }
-
-.markdown p,.markdown li,.markdown dd {
-  font-family:var(--font-reading)
-}
+.markdown h1 { font-size:2em; font-weight:750; letter-spacing:-.026em; margin:1.26em 0 .47em }
+.markdown h2 { font-size:1.53em; font-weight:700; letter-spacing:-.02em; margin:1.24em 0 .48em }
+.markdown h3 { font-size:1.26em; margin:1.17em 0 .42em }
+.markdown h4 { font-size:1.11em; margin:1.14em 0 .4em }
+.markdown h5 { font-size:1em; letter-spacing:0; margin:1.1em 0 .35em }
+.markdown h6 { font-size:.95em; font-weight:600; letter-spacing:.01em; margin:1em 0 .35em; color:var(--muted) }
+.markdown :is(h1,h2,h3,h4,h5,h6) + :is(h1,h2,h3,h4,h5,h6) { margin-top:.55em }
+.markdown :is(strong,b,dt) { color:var(--read-strong,var(--fg)); font-weight:670 }
+.markdown :is(h1,h2,h3,h4,h5,h6) :is(strong,b) { font-weight:inherit }
+.markdown p,.markdown ul,.markdown ol { margin:0 0 var(--document-paragraph-spacing,.85em) }
+.markdown li :is(ul,ol) { margin-block:.35em }
+.markdown p,.markdown li,.markdown dd { font-family:var(--font-reading) }
 
 .markdown code,.markdown pre,.markdown kbd,
 .live-code textarea,.mermaid-source,
@@ -4342,9 +4242,7 @@ dialog {
 #help-content td { padding:5px 10px; border-bottom:1px solid var(--line); }
 #help-content td:last-child { color:var(--muted); text-align:right; }
 html[data-reading-font="mono"] { --font-reading:var(--font-mono); }
-.markdown { line-height:var(--document-line-height,1.7); }
 html:not([data-document-width="full"]) .markdown { max-width:var(--preferred-reading-width,var(--reading-width)); }
-.markdown p,.markdown ul,.markdown ol { margin-bottom:var(--document-paragraph-spacing,1.15em); }
 /* Reuse measured heights after the first layout of bounded prose and tables.
    WebKitGTK is excluded because content-visibility: auto can skip painting visible blocks. */
 @media screen and (min-width: 840px) {
@@ -4700,7 +4598,12 @@ body:has(.has-companion.pane-narrow) #pane-switch { display:inline-flex }
 
 #outline,#file-browser,#folder-search,.navigation-rail,.top-rail,.document-tabs,.companion-head { user-select:none; -webkit-user-select:none; }
 .pane-resizing { cursor:col-resize!important; user-select:none!important; -webkit-user-select:none!important; }
-.markdown .folio-many-blocks p, .pane-resizing .markdown p { text-wrap: wrap; }
+/* Limit the cost of pretty wrapping on long notes to the introduction
+   and the first paragraph of each section. */
+.markdown .folio-many-blocks p { text-wrap:wrap; }
+.markdown .folio-many-blocks > :is(h1,h2,h3,h4) + p,
+.markdown .folio-many-blocks > p:first-child { text-wrap:pretty; }
+html.pane-resizing .markdown p { text-wrap:wrap; }
 #pane-divider { user-select:none; -webkit-user-select:none; }
 .tab-scroll { flex:none; width:26px; height:28px; }
 .tab-scroll .icon { width:14px; height:14px; }

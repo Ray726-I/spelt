@@ -85,7 +85,8 @@ const { openEditor } = require('./editor-browser.cjs');
     }));
     assert.equal(values.length, 4);
     for (const entry of values) {
-      assert.equal(Number(entry.readoutTrimmed), entry.value, `${entry.id} readout agrees with its thumb`);
+      if (entry.id === 'preference-width') assert.equal(entry.readout, 'Auto');
+      else assert.equal(Number(entry.readoutTrimmed), entry.value, `${entry.id} readout agrees with its thumb`);
       const input = await page.locator(`#${entry.id}`).evaluate(node => ({ min: Number(node.min), max: Number(node.max) }));
       const expected = ((entry.value - input.min) / (input.max - input.min)) * 100;
       assert.ok(Math.abs(entry.fill - expected) < 0.01, `${entry.id} track fill follows the value`);
@@ -200,8 +201,8 @@ const { openEditor } = require('./editor-browser.cjs');
       storedWidth: localStorage.getItem('folio.contentWidth'),
       open: !document.getElementById('view-menu').hidden
     }));
-    assert.equal(reset.width, '900');
-    assert.equal(reset.output, '900px');
+    assert.equal(reset.width, '460');
+    assert.equal(reset.output, 'Auto');
     assert.equal(reset.lineHeight, '1.6');
     assert.equal(reset.spacing, '0.85');
     assert.equal(reset.theme, 'system');

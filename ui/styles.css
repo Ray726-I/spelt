@@ -971,8 +971,10 @@ kbd {
 :root .document-preview.markdown { max-width:none }
 .document-preview>.ProseMirror {
   box-sizing:border-box;
-  padding-left:max(var(--gutter),calc((100% - var(--preferred-reading-width,var(--reading-width)) + var(--gutter) * 2) / 2));
-  padding-right:max(var(--gutter),calc((100% - var(--preferred-reading-width,var(--reading-width)) + var(--gutter) * 2) / 2))
+  /* The automatic measure includes gutters. A custom width is the visible
+     text width, independent of the window or the sidebar. */
+  --prose-width:var(--preferred-reading-width,calc(var(--reading-width) - 2 * var(--gutter)));
+  padding-inline:max(var(--gutter),calc((100% - var(--prose-width)) / 2))
 }
 :root[data-document-width="full"] .document-preview>.ProseMirror {
   padding-left:var(--gutter);
@@ -2095,9 +2097,11 @@ body.focus-mode #file-browser,body.focus-mode .sidebar-resizer {
   border:1px solid var(--line)
 }
 
-/* Full width gives prose a generous measure while tables, code, diagrams, and
-   images still use the whole window. */ :root[data-document-width="full"] .markdown>:where(p,ul,ol,dl,blockquote,h1,h2,h3,h4,h5,h6,hr,.markdown-alert,.footnotes) {
-  max-width:min(100%,82ch)
+/* Size prose against the body font even for larger headings. Tables, code
+   and figures still use the entire pane in full-width mode. */
+:root[data-document-width="full"] :is(.markdown,.markdown>.ProseMirror)>:where(p,ul,ol,dl,blockquote,h1,h2,h3,h4,h5,h6,hr,.markdown-alert,.footnotes) {
+  max-width:min(100%,calc(var(--text-size) * 48));
+  margin-inline:auto
 }
 
 /* ── Narrow viewports: sidebars become overlays so the column keeps its room ── */ @media(max-width:980px) {
@@ -3951,6 +3955,8 @@ dialog {
   cursor:pointer
 }
 
+.preference-row:has(#preference-width:disabled) { opacity:.6; }
+#preference-width:disabled { cursor:default; }
 .preference-slider input[type="range"]::-webkit-slider-runnable-track {
   height:4px;
   border-radius:99px;

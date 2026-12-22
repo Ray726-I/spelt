@@ -1744,6 +1744,8 @@ function setDocumentWidth(full, persist = true) {
   const previousTop = anchor?.getBoundingClientRect().top;
   wideLayout = Boolean(full);
   root.dataset.documentWidth = wideLayout ? 'full' : 'centered';
+  $('preference-width').disabled = wideLayout;
+  $('preference-width').title = wideLayout ? 'Switch to centered width to adjust the text column' : 'Auto sizes the column to the reading font';
   const button = $('width-toggle');
   const label = wideLayout ? 'Use centered document width' : 'Use full document width';
   button.setAttribute('aria-pressed', String(wideLayout));

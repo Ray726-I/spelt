@@ -459,10 +459,12 @@ function openRecentMenu(focus = 'item') {
 // behaviour and layout. Sliders preview the document live, but the restyle is
 // coalesced to one frame because a width or line-height change reflows the
 // whole document and a drag can deliver several input events per frame.
+// The first detent before 480px restores font-relative sizing.
+const automaticWidth = 460;
 const preferenceRanges = {
   'preference-font-size': { key: 'fontSize', fallback: 19, min: 12, max: 40, read: value => `${value}px` },
   'preference-line-height': { key: 'lineHeight', fallback: 1.6, min: 1.2, max: 2.4, read: value => `${Math.round(value * 10) / 10}` },
-  'preference-width': { key: 'contentWidth', fallback: 900, min: 480, max: 1400, read: value => `${value}px` },
+  'preference-width': { key: 'contentWidth', fallback: automaticWidth, min: automaticWidth, max: 1400, read: value => value === automaticWidth ? 'Auto' : `${value}px` },
   'preference-spacing': { key: 'paragraphSpacing', fallback: .85, min: .4, max: 2.4, read: value => `${Math.round(value * 100) / 100}em` }
 };
 let preferenceFrame = 0, preferenceThemeFrame = 0;
@@ -477,7 +479,9 @@ function preferenceNumber(key, fallback, min, max) {
 // own snapped value, so the number always agrees with the thumb.
 function paintPreferenceRange(id) {
   const input = $(id), value = Number(input.value), min = Number(input.min), max = Number(input.max);
-  $(id + '-value').value = preferenceRanges[id].read(value);
+  const label = preferenceRanges[id].read(value);
+  $(id + '-value').value = label;
+  input.setAttribute('aria-valuetext', label);
   input.style.setProperty('--preference-fill', `${max > min ? ((value - min) / (max - min)) * 100 : 0}%`);
 }
 // Code blocks soft-wrap by default; folio.codeWrap=false opts into horizontal
@@ -501,7 +505,10 @@ function applyPreferenceRange(id, value) {
   if (id === 'preference-font-size') setTextSize(value, { persist: false, anchor: false, announce: false });
   else if (id === 'preference-line-height') root.style.setProperty('--document-line-height', value);
   else if (id === 'preference-spacing') root.style.setProperty('--document-paragraph-spacing', `${value}em`);
-  else if (id === 'preference-width') root.style.setProperty('--preferred-reading-width', `${value}px`);
+  else if (id === 'preference-width') {
+    if (value === automaticWidth) root.style.removeProperty('--preferred-reading-width');
+    else root.style.setProperty('--preferred-reading-width', `${value}px`);
+  }
 }
 function schedulePreferenceRange(id, value) {
   pendingPreferenceRanges.set(id, value);
@@ -527,13 +534,7 @@ function applyDocumentPreferences() {
     const input = $(id);
     input.value = String(id === 'preference-font-size' ? fontSize : preferenceNumber(spec.key, spec.fallback, spec.min, spec.max));
     paintPreferenceRange(id);
-    const applied = Number(input.value);
-    if (id === 'preference-line-height') root.style.setProperty('--document-line-height', applied);
-    else if (id === 'preference-spacing') root.style.setProperty('--document-paragraph-spacing', `${applied}em`);
-    else if (id === 'preference-width') {
-      if (preferences.get(spec.key, null) !== null) root.style.setProperty('--preferred-reading-width', `${applied}px`);
-      else root.style.removeProperty('--preferred-reading-width');
-    }
+    if (id !== 'preference-font-size') applyPreferenceRange(id, Number(input.value));
   }
   $('preference-font').value = readingFont;
   $('preference-theme').value = availableThemes().some(theme => theme.id === selectedTheme) ? selectedTheme : root.dataset.theme;
@@ -664,7 +665,7 @@ function initializePreferencesPanel() {
       pendingPreferenceRanges.delete(id);
       paintPreferenceRange(id);
       applyPreferenceRange(id, value);
-      preferences.set(spec.key, value);
+      preferences.set(spec.key, id === 'preference-width' && value === automaticWidth ? null : value);
       if (id === 'preference-font-size') status(`Document text: ${fontSize} px`);
     });
   }

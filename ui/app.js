@@ -432,47 +432,53 @@ async function refreshEditorSurface() {
   // starts when the user clicks the document or invokes an editing action.
   if (!$('find-bar').hidden) updateFind();
 }
-function readerScrollAnchor() {
-  if (!current.active) return null;
+// Use the flow of the document, independent of the column gutters or a
+// settings panel covering the pointer. Only measure at the ends of a drag.
+function captureReadingPosition() {
   const scroller = $('reader-scroll');
-  if (!scroller || scroller.hidden) return null;
-  const box = scroller.getBoundingClientRect();
-  // The reader centers its text column, so probing from the scroller's own
-  // edge would land in the side gutter and resolve to the scroller itself.
-  const column = $('preview').getBoundingClientRect();
-  const left = Math.max(box.left, column.left);
-  const x = Math.max(left + 1, Math.min(left + 64, box.right - 1));
-  const y = Math.min(box.top + 24, box.bottom - 1);
-  // Padding above the first block and the gaps between blocks are hit-test
-  // dead zones, so probe a short way down the same line before falling back.
-  for (const offset of [0, 16, 32, 48]) {
-    const hit = document.elementFromPoint(x, Math.min(y + offset, box.bottom - 1));
-    if (!hit) continue;
-    const block = hit.closest('.ProseMirror > *');
-    if (block) return block;
+  if (!current.active || documentMode === 'source' || !scroller.scrollTop) return null;
+  const surface = $('preview').querySelector('.ProseMirror');
+  if (!surface || !scroller.clientHeight) return null;
+  const target = scroller.getBoundingClientRect().top + 24;
+  const blocks = surface.children;
+  let low = 0, high = blocks.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (blocks[mid].getBoundingClientRect().bottom < target) low = mid + 1;
+    else high = mid;
   }
-  return $('preview').querySelector('.ProseMirror > *') || null;
+  const block = blocks[low];
+  if (!block) return null;
+  const offset = block.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  return () => {
+    if (!block.isConnected || !surface.closest('#preview') || documentMode === 'source') return;
+    const next = block.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += next - offset;
+  };
 }
 function setTextSize(size, { persist = true, anchor = true, announce = true } = {}) {
-  // Reflow from a font-size change moves every later line. Keep the block or
-  // source line at the top of the reader anchored, so discrete zoom changes
-  // and Reset do not throw the reader thousands of pixels away. The slider
-  // preview opts out: dragging must not read layout twice per pointer move,
-  // and the document settles when the pointer is released.
-  const snapshot = anchor ? readerScrollAnchor() : null;
-  const previousTop = snapshot?.getBoundingClientRect().top;
+  const restore = anchor ? captureReadingPosition() : null;
   fontSize = Math.min(40, Math.max(12, Math.round(size)));
   root.style.setProperty('--text-size', `${fontSize}px`);
   scheduleSourceFindLayout();
   if (persist) preferences.set('fontSize', fontSize);
   if (announce) status(`Document text: ${fontSize} px`);
-  if (snapshot && previousTop !== undefined) $('reader-scroll').scrollTop += snapshot.getBoundingClientRect().top - previousTop;
+  restore?.();
 }
 function zoomText(delta, reset = false) { setTextSize(reset ? 19 : fontSize + delta); }
 function zoomWindow(delta, reset = false) { windowZoom = reset ? 1 : Math.min(2, Math.max(.6, Math.round((windowZoom + delta) * 10) / 10)); $('zoom-reset').textContent = `${Math.round(windowZoom * 100)}%`; preferences.set('windowZoom', windowZoom); invoke('set_window_zoom', { scale: windowZoom }).catch(toast); }
 function applyReadingFont(font = readingFont, persist = true) {
+  const restore = captureReadingPosition();
   readingFont = ['sans', 'mono'].includes(font) ? font : 'serif';
   root.dataset.readingFont = readingFont;
+  if (restore) {
+    restore();
+    // A newly requested face can replace fallback glyphs one frame later.
+    const top = $('reader-scroll').scrollTop;
+    document.fonts.ready.then(() => {
+      if (readingFont === font && $('reader-scroll').scrollTop === top) restore();
+    });
+  }
   if (persist) preferences.set('readingFont', readingFont);
   if ($('command-dialog').open) renderCommands();
 }
@@ -1739,9 +1745,7 @@ function closeFind() {
 }
 function toggleFocus() { document.body.classList.toggle('focus-mode'); }
 function setDocumentWidth(full, persist = true) {
-  // Anchor on what the reader is actually looking at, not on the first block.
-  const anchor = current.active ? readerScrollAnchor() : null;
-  const previousTop = anchor?.getBoundingClientRect().top;
+  const restore = captureReadingPosition();
   wideLayout = Boolean(full);
   root.dataset.documentWidth = wideLayout ? 'full' : 'centered';
   $('preference-width').disabled = wideLayout;
@@ -1754,7 +1758,7 @@ function setDocumentWidth(full, persist = true) {
   button.querySelector('use').setAttribute('href', wideLayout ? '#i-width-contract' : '#i-width-expand');
   const menuText = button.querySelector('.menu-text');
   if (menuText) menuText.textContent = wideLayout ? 'Centered document width' : 'Full document width';
-  if (anchor && previousTop !== undefined) $('reader-scroll').scrollTop += anchor.getBoundingClientRect().top - previousTop;
+  restore?.();
   if (persist) preferences.set('wideLayout', wideLayout);
 }
 function toggleDocumentWidth() { setDocumentWidth(!wideLayout); }

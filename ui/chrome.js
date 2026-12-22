@@ -470,6 +470,7 @@ const preferenceRanges = {
 let preferenceFrame = 0, preferenceThemeFrame = 0;
 const pendingPreferenceRanges = new Map();
 const uncommittedPreferenceRanges = new Set();
+let restoreRangePosition = null;
 
 function preferenceNumber(key, fallback, min, max) {
   const stored = preferences.get(key, null), value = Number(stored);
@@ -607,6 +608,8 @@ function closePreferencesPanel(returnFocus = false) {
     }
     applyDocumentPreferences();
     uncommittedPreferenceRanges.clear();
+    restoreRangePosition?.();
+    restoreRangePosition = null;
   }
   preferencesOrigin?.setAttribute('aria-expanded', 'false');
   syncMenuMachine();
@@ -655,16 +658,20 @@ function initializePreferencesPanel() {
   for (const [id, spec] of Object.entries(preferenceRanges)) {
     const input = $(id);
     input.addEventListener('input', () => {
+      if (!uncommittedPreferenceRanges.size) restoreRangePosition = captureReadingPosition();
       uncommittedPreferenceRanges.add(id);
       paintPreferenceRange(id);
       schedulePreferenceRange(id, Number(input.value));
     });
     input.addEventListener('change', () => {
       const value = Number(input.value);
+      if (!uncommittedPreferenceRanges.size) restoreRangePosition = captureReadingPosition();
       uncommittedPreferenceRanges.delete(id);
       pendingPreferenceRanges.delete(id);
       paintPreferenceRange(id);
       applyPreferenceRange(id, value);
+      restoreRangePosition?.();
+      restoreRangePosition = null;
       preferences.set(spec.key, id === 'preference-width' && value === automaticWidth ? null : value);
       if (id === 'preference-font-size') status(`Document text: ${fontSize} px`);
     });
@@ -690,9 +697,11 @@ function initializePreferencesPanel() {
     });
   };
   $('preferences-reset').onclick = () => {
+    const restore = captureReadingPosition();
     for (const key of ['codeWrap', 'lineHeight', 'paragraphSpacing', 'contentWidth', 'render-tasks', 'render-tables', 'render-code']) preferences.set(key, null);
     zoomText(0, true); applyReadingFont('sans'); applyTheme('system');
     setDocumentWidth(false); applyDocumentPreferences();
+    restore?.();
   };
   $('preferences-workspace-reset').onclick = () => {
     preferences.set('versionLimit', 0);

@@ -82,13 +82,14 @@ const { openEditor } = require('./editor-browser.cjs');
     await picker.waitFor({ state: 'detached' });
     assert.ok(/\n### .*\*\*keyboard\*\*/.test(await page.evaluate(() => current.content)), 'block menu applies heading syntax to the line');
 
-    // Hovering the overflow button opens the picker without a click, and the
-    // editor root is an anchor rather than a trigger: outside clicks dismiss.
+    // Hovering the overflow button must not open the picker without a click.
     await selectSource('keyboard', 0);
     await selectSource('keyboard', 8);
     await page.locator('.selection-format-button[data-action="more"]').hover();
+    await page.waitForTimeout(250);
+    assert.equal(await picker.count(), 0, 'hover does not open the block picker');
+    await page.locator('.selection-format-button[data-action="more"]').click();
     await picker.waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), true, 'hover does not steal editor focus');
     await page.locator('#reader-scroll').click({ position: { x: 40, y: 300 } });
     await picker.waitFor({ state: 'detached' });
     // Dismissal is synchronous, not deferred to the dialog's queued toggle

@@ -1125,18 +1125,6 @@ async function renameDocument() {
 function initializeChrome() {
   for (const id of ['file', 'edit', 'view', 'go', 'help']) setupMenu('menu-' + id + '-button', id === 'file' ? 'open-menu' : id === 'view' ? 'application-view-menu' : id + '-menu');
   setupMenu('document-mode-button', 'document-mode-menu'); setupMenu('document-more-button', 'document-more-menu');
-  const moreButton = $('document-more-button');
-  let moreHoverTimer = 0;
-  moreButton.addEventListener('pointerenter', event => {
-    if (event.pointerType === 'touch' || moreButton.disabled) return;
-    clearTimeout(moreHoverTimer);
-    moreHoverTimer = setTimeout(() => {
-      moreHoverTimer = 0;
-      if (moreButton.getAttribute('aria-expanded') !== 'true' && !moreButton.disabled) moreButton.__folioOpenMenu?.(true, false);
-    }, 120);
-  });
-  moreButton.addEventListener('pointerleave', () => { clearTimeout(moreHoverTimer); moreHoverTimer = 0; });
-  moreButton.addEventListener('click', () => { clearTimeout(moreHoverTimer); moreHoverTimer = 0; });
   $('lock-document').onclick = toggleDocumentReadOnly;
   document.querySelectorAll('button[data-document-mode]').forEach(button => button.onclick = () => setDocumentMode(button.dataset.documentMode));
   document.querySelectorAll('[data-app-action]').forEach(button => button.onclick = () => runAppAction(button.dataset.appAction));

@@ -78,7 +78,7 @@ function initializeDocumentAffordances() {
     { id:'more',icon:'i-more',label:'More formatting',group:4,overflow:true },
   ];
   const formatButtons=new Map();
-  let lastGroup=0, hoverTimer=0;
+  let lastGroup=0;
   for(const action of FORMAT_ACTIONS) {
     if(action.group!==lastGroup&&lastGroup) {
       const rule=document.createElement('span');rule.className='selection-format-separator';rule.setAttribute('aria-hidden','true');bubble.append(rule);
@@ -95,11 +95,6 @@ function initializeDocumentAffordances() {
     const run=()=>{
       if(!documentWritable())return;
       if(action.overflow) {
-        // A click supersedes the pending hover timer; otherwise a fast
-        // Escape could close the picker and the stale timer would reopen it.
-        clearTimeout(hoverTimer); hoverTimer=0;
-        // Hover may already have opened the picker; a click must not close and
-        // reopen it under the pointer.
         if(!document.querySelector('.folio-slash-menu'))editor?.openBlockMenu?.(button.getBoundingClientRect(), button);
         return;
       }
@@ -126,27 +121,12 @@ function initializeDocumentAffordances() {
       run();
     });
     button.addEventListener('click',event=>{ if(event.detail===0)run(); });
-    if(action.overflow) {
-      const openOnHover=()=>{
-        hoverTimer=0;
-        if(bubble.hidden||!documentWritable()||document.querySelector('.folio-slash-menu'))return;
-        editor?.captureSelection?.();
-        editor?.openBlockMenu?.(button.getBoundingClientRect(), button, false);
-      };
-      button.addEventListener('pointerenter',event=>{
-        if(event.pointerType==='touch')return;
-        clearTimeout(hoverTimer);
-        hoverTimer=setTimeout(openOnHover,110);
-      });
-      button.addEventListener('pointerleave',()=>{clearTimeout(hoverTimer);hoverTimer=0;});
-    }
     formatButtons.set(action.id,button);
     bubble.append(button);
   }
   document.body.append(bubble);
   let selectionMayReturn = false;
   function hideFormatToolbar(keepSelection = false) {
-    clearTimeout(hoverTimer); hoverTimer = 0;
     if (!keepSelection) selectionMayReturn = false;
     if (!bubble.hidden) bubble.hidden = true;
   }

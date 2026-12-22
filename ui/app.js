@@ -1792,9 +1792,8 @@ function closeAllMenus(returnFocus = false) {
 function setupMenu(triggerId, menuId) {
   const trigger = $(triggerId), menu = $(menuId);
   if (!trigger || !menu) return;
-  trigger.__folioOpenMenu = (pointerOpen, focusMenu = true) => openMenu(pointerOpen, focusMenu);
   const items = () => [...menu.querySelectorAll('.menu-item:not([hidden]):not(:disabled)')].filter(item => item.closest('[role=menu]') === menu);
-  function openMenu(pointerOpen = false, focusMenu = true) {
+  function openMenu(pointerOpen = false) {
     const wasHidden = menu.hidden;
     closeAllMenus();
     if (!wasHidden) return;
@@ -1805,7 +1804,7 @@ function setupMenu(triggerId, menuId) {
     // paint a focus ring on an item the pointer is nowhere near; hover is the
     // only state a pointer user should see until they move. Keyboard opens
     // still land on the first item so arrows, Home and End start from it.
-    if (pointerOpen) { menu.tabIndex = -1; if (focusMenu) menu.focus({ preventScroll: true }); }
+    if (pointerOpen) { menu.tabIndex = -1; menu.focus({ preventScroll: true }); }
     else (menu.querySelector('input,select') || items()[0])?.focus();
   }
   // A keyboard activation (Enter/Space) also fires click, but with detail 0.

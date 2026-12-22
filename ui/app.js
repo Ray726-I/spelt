@@ -140,6 +140,7 @@ async function updateStats() {
   const active = Boolean(current.active);
   $('word-count').textContent = `${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}`;
   $('word-count').hidden = !active;
+  $('reading-time').dataset.words = String(words);
   $('reading-time').textContent = words ? `${Math.max(1, Math.ceil(words / 220))} min read` : '';
   $('reading-time').hidden = !active || !words;
   const readingDivider = $('reading-time').previousElementSibling;

@@ -287,13 +287,59 @@ function initializeDocumentAffordances() {
     event.preventDefault();hideFormatToolbar();editor?.focus();
   },true);
   const progress=document.createElement('span');progress.id='reading-progress';progress.setAttribute('aria-label','Reading progress');$('statusbar').querySelector('.status-start').append(progress);
-  const updateProgress=()=>{
-    const companion=focusedPane==='companion';
-    if (!current.active || !companion && documentMode==='source') { progress.hidden=true; return; }
-    const scroller=$(companion?'companion-scroll':'reader-scroll'), range=scroller.scrollHeight-scroller.clientHeight;
-    progress.hidden=range<=0 || !companion && (!documentBuffer(current).length || /^0\b/.test($('word-count')?.textContent?.trim()||''));
-    const label=` · ${Math.round(range>0?100*scroller.scrollTop/range:0)}%`;
-    if (progress.textContent!==label) progress.textContent=label;
+  const time = $('reading-time'), section = $('reading-section');
+  const meter = document.createElement('span');
+  meter.id = 'reading-meter';
+  meter.setAttribute('aria-hidden', 'true');
+  $('statusbar').append(meter);
+  section.onclick = () => openCommands('headings');
+
+  // Read mode is locked. Index its rendered headings once, including when
+  // the outline is closed, without mounting a hidden tree of buttons.
+  let surface, headings;
+  function sectionAtViewport(scroller, fraction) {
+    const view = $('preview').querySelector('.ProseMirror');
+    if (!view) return '';
+    if (surface !== view) {
+      surface = view;
+      headings = view.querySelectorAll(':scope > :is(h1,h2,h3,h4,h5,h6)');
+    }
+    const line = scroller.getBoundingClientRect().top + OUTLINE_SPY_OFFSET + 1;
+    let low = 0, high = headings.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (headings[mid].getBoundingClientRect().top <= line) low = mid + 1;
+      else high = mid;
+    }
+    return headings[fraction === 1 ? headings.length - 1 : low - 1]?.textContent.trim() || '';
+  }
+  const updateProgress = () => {
+    const companion = focusedPane === 'companion';
+    const reading = current.active && documentMode === 'reading' && !companion;
+    const scroller = $(companion ? 'companion-scroll' : 'reader-scroll');
+    const range = scroller.scrollHeight - scroller.clientHeight;
+    const words = Number(time.dataset.words) || 0;
+    const fraction = range > 0 ? Math.max(0, Math.min(1, scroller.scrollTop / range)) : 0;
+    const show = current.active && range > 0 && (companion || (documentMode !== 'source' && words > 0));
+    const showMeter = show && reading;
+    const title = showMeter && innerWidth > 900 ? sectionAtViewport(scroller, fraction) : '';
+    if (!reading) surface = headings = null;
+    section.hidden = !title;
+    if (section.textContent !== title) {
+      section.textContent = title;
+      section.title = title + ' — Search headings';
+    }
+    progress.hidden = !show;
+    const label = Math.round(100 * fraction) + '%';
+    if (progress.textContent !== label) progress.textContent = label;
+    meter.hidden = !showMeter;
+    if (showMeter) meter.style.transform = `scaleX(${fraction})`;
+    const total = words ? Math.ceil(words / 220) + ' min read' : '';
+    const remaining = Math.ceil(words * (1 - fraction) / 220);
+    const estimate = showMeter ? remaining + ' min left' : total;
+    if (time.textContent !== estimate) time.textContent = estimate;
+    const hint = showMeter ? total + ' · Estimated from scroll position' : '';
+    if (time.title !== hint) time.title = hint;
   };
 
   // Scroll events can arrive several times per frame. Read layout and paint
@@ -301,6 +347,10 @@ function initializeDocumentAffordances() {
   let progressFrame=0;
   const scheduleProgress=()=>{if(!progressFrame)progressFrame=requestAnimationFrame(()=>{progressFrame=0;updateProgress();});};
   for(const id of ['reader-scroll','companion-scroll'])$(id).addEventListener('scroll',scheduleProgress,{passive:true});
+  const progressState = new MutationObserver(scheduleProgress);
+  progressState.observe(root, { attributes:true, attributeFilter:['data-document-mode'] });
+  progressState.observe(time, { attributes:true, attributeFilter:['data-words'] });
+  progressState.observe($('document-view'), { attributes:true, attributeFilter:['data-focused-pane'] });
   const progressObserver = new ResizeObserver(scheduleProgress);
   for (const id of ['companion-preview', 'reader-scroll', 'companion-scroll']) progressObserver.observe($(id));
   let observedPreview = $('preview');

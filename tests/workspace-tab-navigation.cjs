@@ -204,6 +204,19 @@ const { openEditor } = require('./editor-browser.cjs');
   await page.waitForFunction(() => !busy);
   assert.deepEqual(await page.evaluate(() => [current.path, document.activeElement?.getAttribute('aria-selected')]),
     ['/focus-fourth.md', 'true'], 'close focuses and shows the neighboring tab');
+  await page.setViewportSize({ width: 2100, height: 720 });
+  await page.evaluate(async () => {
+    for (const suffix of ['Questions', 'Answers']) await requestOpen('/CIC-305-Unit-IV-12-' + suffix + '.md');
+  });
+  await page.setViewportSize({ width: 760, height: 720 });
+  await page.waitForFunction(() => {
+    const list = $('tab-list'), bounds = list.getBoundingClientRect();
+    const active = list.querySelector('[aria-selected=true]').getBoundingClientRect();
+    return list.scrollWidth > list.clientWidth && active.left >= bounds.left && active.right <= bounds.right + 1;
+  });
+  const endings = await page.locator('#tab-list .tree-tail').evaluateAll(labels =>
+    labels.filter(el => el.scrollWidth <= el.clientWidth + 1).map(el => el.textContent));
+  assert.deepEqual(endings.slice(-2), ['Questions.md', 'Answers.md'], 'related tabs preserve distinguishing endings');
   console.log('PASS: tab switching preserves scroll, focus and keyboard navigation');
  } finally { await s.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

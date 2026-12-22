@@ -754,14 +754,17 @@ function setTreeLabel(button, entry) {
   const name = entry.name || basename(entry.path);
   if (button.getAttribute('aria-label') === name) return;
   button.setAttribute('aria-label', name);
-  const dot = entry.directory ? -1 : name.lastIndexOf('.');
+  renderFileLabel(label, name, entry.directory);
+}
+function renderFileLabel(label, name, directory = false) {
+  const dot = directory ? -1 : name.lastIndexOf('.');
   const ext = dot > 0 && name.length - dot <= 10 ? name.slice(dot) : '';
   const base = name.slice(0, name.length - ext.length);
   // Prefer a complete last word (README, test-1) when it fits. For
   // longer strings such as UUIDs keep the last five characters.
   let tail = '';
   if (base.length > 12 && ext.length <= 5) {
-    tail = base.match(/[-_. ]([a-z0-9]{4,7}|[a-z]{2,4}-[0-9]{1,2})$/i)?.[1]
+    tail = base.match(/[-_. ]([a-z0-9]{4,9}|[a-z]{2,4}-[0-9]{1,2})$/i)?.[1]
       || base.match(/[a-z0-9_-]{5}$/i)?.[0] || '';
   }
   label.replaceChildren();

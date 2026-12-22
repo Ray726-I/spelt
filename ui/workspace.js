@@ -461,8 +461,15 @@ function buildTabItem(doc, list, qualifier) {
   tab.dataset.documentId = doc.documentId; tab.id = `tab-${doc.documentId}`; tab.setAttribute('aria-controls', 'document-view'); tab.setAttribute('aria-selected', String(doc === current)); tab.tabIndex = doc === current ? 0 : -1;
   tab.title = doc.path || doc.originalPath || doc.name;
   updateTabDirtyState(doc, documentIsDirty(doc), tab);
-  tab.append(fileIcon(doc.path || doc.name)); const label = document.createElement('span');
-  label.textContent = qualifier ? qualifier + ' / ' + doc.name : doc.name;
+  const label = document.createElement('span');
+  const name = qualifier ? qualifier + ' / ' + doc.name : doc.name;
+  if (name.length <= 15) {
+    label.textContent = name;
+    label.className = 'tab-short-name';
+  } else {
+    label.className = 'tree-label';
+    renderFileLabel(label, name);
+  }
   const dot = document.createElement('i');
   dot.className = 'tab-unsaved';
   dot.setAttribute('aria-hidden', 'true');
@@ -540,10 +547,16 @@ function syncActiveTab(refreshGeometry = false) {
     syncTabIndicator();
   }
 }
+function revealTab(tab) {
+  // Layout offsets exclude the temporary transforms used during reordering.
+  const list = $('tab-list'), item = tab.parentElement;
+  if (!list.clientWidth || item?.parentElement !== list) return;
+  const left = item.offsetLeft, right = left + item.offsetWidth;
+  if (left < list.scrollLeft) list.scrollLeft = left;
+  else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
+}
 function syncActiveTabGeometry(tab) {
-  const list = $('tab-list'), bounds = list.getBoundingClientRect(), selected = tab.getBoundingClientRect();
-  if (selected.left < bounds.left) list.scrollLeft += selected.left - bounds.left;
-  else if (selected.right > bounds.right) list.scrollLeft += selected.right - bounds.right;
+  revealTab(tab);
   syncTabIndicator();
 }
 let tabIndicatorFrame = 0, observedTabItem = null;
@@ -572,6 +585,7 @@ const tabIndicatorObserver = new ResizeObserver(entries => {
   // Observing the newly selected tab also delivers an initial notification.
   // Keep the switch animation if that notification finds the same geometry.
   const list = $('tab-list'), item = selectedTab?.parentElement;
+  if (selectedTab && !tabDrag?.dragging) revealTab(selectedTab);
   if (entries.some(entry => entry.target === list) || list.style.getPropertyValue('--tab-indicator-left') !== `${item?.offsetLeft}px`
     || Number(list.style.getPropertyValue('--tab-indicator-width')) !== item?.offsetWidth) syncTabIndicator(true);
 });

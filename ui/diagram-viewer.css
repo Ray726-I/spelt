@@ -17,7 +17,7 @@
 }
 .block-tools > button {
   display:grid; place-items:center; box-sizing:border-box;
-  width:var(--tool-size); height:var(--tool-size);
+  width:var(--tool-size); height:var(--tool-height,var(--tool-size));
   margin:0; padding:0; border:1px solid var(--line); border-radius:5px;
   color:inherit; background:var(--bg); cursor:pointer; opacity:0
 }
@@ -30,15 +30,24 @@
   outline:2px solid var(--focus-ring); outline-offset:-2px; background:var(--hover); color:var(--fg)
 }
 .block-tools > button[aria-pressed="true"] { color:var(--accent) }
-.projected-table { overflow-x:auto; width:fit-content; max-width:100%; margin-bottom:1.25em }
+.projected-table { overflow-x:auto; width:fit-content; max-width:100%; margin-bottom:1em }
 .markdown .projected-table > table { margin:0 }
 @media screen {
   .markdown { --tool-strip:32px }
+  /* Keep the strip outside the content even when the preceding line is full. */
+  @media (pointer:fine) {
+    .markdown :is(.tableWrapper,.projected-table,.math-block,.mermaid-host) {
+      --tool-strip:26px
+    }
+    .markdown :is(.tableWrapper,.projected-table,.math-block,.mermaid-host) > .block-tools {
+      --tool-height:24px
+    }
+  }
   /* Sticky within the horizontal scrollport. The buttons move together. */
   :is(.tableWrapper,.projected-table)[data-block-tools] { display:flex; flex-direction:column }
   :is(.tableWrapper,.projected-table) > .block-tools {
     position:sticky; order:-1; align-self:flex-end; top:auto; right:auto;
-    left:calc(100% - 2 * var(--tool-size)); margin-bottom:4px
+    left:calc(100% - 2 * var(--tool-size)); margin-bottom:calc(var(--tool-strip) - var(--tool-height,var(--tool-size)))
   }
   :is(#preview,#companion-preview) :is(.tableWrapper,.projected-table,.math-block,.mermaid-host)[data-block-tools] {
     margin-top:0
@@ -47,7 +56,7 @@
   /* Combining + and > inside :has() makes WebKitGTK invalidation O(N²) when
      inserting .block-tools, freezing large documents. A sibling attribute keeps it O(1). */
   .markdown :is(p,ul,ol,h1,h2,h3,h4,h5,h6):has(+ [data-block-tools-flush]) {
-    margin-bottom:.25em
+    margin-bottom:0
   }
   :is(#preview,#companion-preview) :is(.mermaid-host,.math-block)[data-block-tools] {
     padding-top:var(--tool-strip)

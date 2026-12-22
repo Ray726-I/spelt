@@ -233,7 +233,7 @@
 .ProseMirror { outline:none; white-space:pre-wrap; overflow-wrap:break-word; min-height:50vh; }
 .ProseMirror>:first-child { margin-top:0; }
 .markdown .ProseMirror .tableWrapper>table { display:table; width:100%; max-width:none; table-layout:auto; margin:0; }
-.markdown .ProseMirror .tableWrapper { overflow-x:auto; margin:1.25em 0; }
+.markdown .ProseMirror .tableWrapper { overflow-x:auto; margin:1em 0; }
 /* The editor stylesheet assumes every table has a scrolling wrapper.
    Tables rendered inside HTML and callouts have to scroll themselves. */
 .markdown .extension-preview table { table-layout:auto; overflow-x:auto; }
@@ -939,6 +939,17 @@ kbd {
   scrollbar-gutter:stable
 }
 #reader-scroll[data-restoring-scroll] { overflow-anchor:none; }
+
+/* A five-column table may borrow up to 112px from either side of the
+   centered column. Measure the pane, not the window, for split views. */
+@media screen {
+  .document-preview { container-type:inline-size; }
+  @container (min-width:900px) {
+    :root:not([data-document-width="full"]) .ProseMirror > .tableWrapper:not(.viewer-wide):has(th:nth-child(5)) {
+      margin-inline:clamp(-112px,calc((100% - 100cqi) / 2 + 36px),0px)
+    }
+  }
+}
 
 /* Static placeholder while the bundled editor loads and mounts its first
    document, so the reader pane is never blank. No animation by design. */

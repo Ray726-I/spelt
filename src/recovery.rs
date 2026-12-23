@@ -675,7 +675,8 @@ impl Store {
             }
         }
         floor.high_water = record.revision;
-        if let Err(e) = self.write_generation_bytes(&id, "current", &incoming_bytes, current_damaged)
+        if let Err(e) =
+            self.write_generation_bytes(&id, "current", &incoming_bytes, current_damaged)
         {
             self.generation_cache.remove(&(id.clone(), "current"));
             self.cached_dir_bytes = None;
@@ -700,9 +701,8 @@ impl Store {
             self.cached_dir_bytes = None;
             e.to_string()
         })?;
-        let floor_path = self.path(&id, "floor").map_err(|e| {
+        let floor_path = self.path(&id, "floor").inspect_err(|_| {
             self.cached_dir_bytes = None;
-            e
         })?;
         if let Err(e) = self.atomic(&floor_path, &floor_bytes) {
             self.cached_dir_bytes = None;

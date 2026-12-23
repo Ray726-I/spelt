@@ -7,8 +7,9 @@
 
 use crate::workspace::MutexExt;
 use serde::Serialize;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use std::path::Path;
 use std::{
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -99,6 +100,7 @@ impl UpdaterState {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn classify_linux_install(appimage_path: Option<&Path>, exe_path: Option<&Path>) -> InstallInfo {
     if let Some(appimage) = appimage_path {
         let writable = is_writable_target(appimage);
@@ -119,6 +121,7 @@ fn classify_linux_install(appimage_path: Option<&Path>, exe_path: Option<&Path>)
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn is_writable_target(path: &Path) -> bool {
     let target = path
         .parent()

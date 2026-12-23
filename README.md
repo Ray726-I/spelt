@@ -1,12 +1,12 @@
 # Spelt
 
-[View the interactive presentation](https://ray726-i.github.io/spelt/) · [Download a Linux release](https://github.com/Ray726-I/spelt/releases)
+[View the interactive presentation](https://ray726-i.github.io/spelt/) · [Download a release](https://github.com/Ray726-I/spelt/releases)
 
 A small cross-platform Markdown reader and editor built with Rust and Tauri. It uses the system webview on each platform: WebKitGTK on Linux, WKWebView on macOS, and WebView2 on Windows. The Markdown parser, syntax highlighter, and file operations are Rust. The UI is plain HTML/CSS with JavaScript; the editing engine is prebuilt into `ui/vendor/editor/`, so no frontend build step is required to run or build Spelt.
 
 > **Note:** Spelt was formerly named **Folio**. Internal CSS classes, `localStorage` keys, and historical design docs under `docs/superpowers/` retain the `folio` prefix for compatibility.
 
-Native build configurations and CI checks target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour. Published release packages are currently Linux-only.
+Native build configurations, CI checks, and release bundles target Linux, Windows, and macOS; Windows and macOS still need hands-on validation, including Finder/Explorer “Open With” behaviour.
 
 | Edit mode (Dark) | Read mode with Mermaid & KaTeX (Light) |
 | --- | --- |
@@ -151,9 +151,13 @@ The script installs under your user directory and registers Spelt as an availabl
 
 ## Download a release
 
-Linux releases are published on [GitHub Releases](https://github.com/Ray726-I/spelt/releases) as an AppImage and a Debian package. The AppImage is convenient for a portable user install. The Debian package integrates with the system package manager.
+Releases are published on [GitHub Releases](https://github.com/Ray726-I/spelt/releases) for Linux, Windows, and macOS:
 
-Both Linux packages use the system's GTK and WebKitGTK runtime, so the Linux prerequisites described above still apply. On Debian or Ubuntu, install the matching WebKitGTK 4.1 runtime before launching Spelt. On Arch or Omarchy, install `webkit2gtk-4.1` from the distribution repositories. Windows and macOS installers are not currently published by the release workflow.
+- **Linux:** Download the AppImage for automatic in-app updates (when stored in a user-writable directory), or the `.deb` package for system installs. Both packages use the system's GTK and WebKitGTK runtime, so install `webkit2gtk-4.1` (Arch/Omarchy) or the matching WebKitGTK 4.1 runtime (Debian/Ubuntu) before launching Spelt.
+- **Windows:** Download the `-setup.exe` installer for automatic in-app updates, or the `.msi` installer.
+- **macOS:** Download the universal `.dmg` (Apple Silicon and Intel) and drag Spelt into Applications for automatic in-app updates.
+
+When an update is available, Spelt shows an update bar at the top of the window. Use **Update & restart** to download and install it in place, click **×** to dismiss it for the current session (it reappears the next time you open Spelt), or turn off **Show update notifications** in **Settings → Workspace** to hide update notices permanently.
 
 To publish a new release, update the version in `Cargo.toml` and `tauri.conf.json`, commit the change, then push a matching tag:
 

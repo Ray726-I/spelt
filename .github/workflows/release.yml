@@ -64,6 +64,8 @@ jobs:
             target_key: linux-x86_64
           - os: windows-latest
             target_key: windows-x86_64
+          - os: macos-15
+            target_key: darwin-universal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -92,6 +94,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Install macOS universal targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       - uses: swatinem/rust-cache@v2
 
       - name: Install JavaScript dependencies
@@ -103,6 +109,7 @@ jobs:
           printf '{"version":"%s"}\n' "${{ needs.version.outputs.version }}" > tauri.version.conf.json
 
       - name: Build signed release bundles
+        if: runner.os != 'macOS'
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -110,6 +117,16 @@ jobs:
         run: |
           npx tauri build --ci --config tauri.release.conf.json --config tauri.version.conf.json --verbose
           npm run check:bundles
+
+      - name: Build signed macOS universal release bundles
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npx tauri build --ci --target universal-apple-darwin --config tauri.release.conf.json --config tauri.version.conf.json --verbose
+          TAURI_BUNDLE_ROOT=target/universal-apple-darwin/release/bundle npm run check:bundles
 
       - name: Stage Linux release artifacts
         if: runner.os == 'Linux'
@@ -138,6 +155,21 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Stage macOS release artifacts
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig target/universal-apple-darwin/release/bundle/dmg/*.dmg dist/
+
+      - name: Upload macOS release artifacts
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin-universal
           path: dist/*
           if-no-files-found: error
 
@@ -179,8 +211,15 @@ jobs:
           if (linux) platforms['linux-x86_64'] = linux;
           const windows = findPair('-setup.exe');
           if (windows) platforms['windows-x86_64'] = windows;
-          if (!Object.keys(platforms).length) {
-            throw new Error('No signed updater artifacts found in release-assets: ' + files.join(', '));
+          const macos = findPair('.app.tar.gz');
+          if (macos) {
+            platforms['darwin-aarch64'] = macos;
+            platforms['darwin-x86_64'] = macos;
+          }
+          const required = ['linux-x86_64', 'windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'];
+          const missing = required.filter(key => !platforms[key]);
+          if (missing.length) {
+            throw new Error(`Missing signed updater artifacts for [${missing.join(', ')}] in release-assets: ${files.join(', ')}`);
           }
           const manifest = {
             version: process.env.VERSION,
@@ -205,7 +244,13 @@ jobs:
           NOTES="Automated Spelt ${VERSION} build from commit ${SHA:0:7}.
 
           - **Linux:** Download the AppImage for automatic in-app updates, or the \`.deb\` package for system installs.
-          - **Windows:** Download the \`-setup.exe\` installer for automatic in-app updates, or the \`.msi\` installer."
+          - **Windows:** Download the \`-setup.exe\` installer for automatic in-app updates, or the \`.msi\` installer.
+          - **macOS:** Download the \`.dmg\` (universal for Apple Silicon and Intel) and drag Spelt to Applications for automatic in-app updates."
+
+          LATEST_FLAG=()
+          if [[ "${IS_ROLLING}" == "false" ]]; then
+            LATEST_FLAG=(--latest)
+          fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             if [[ "${IS_ROLLING}" == "true" ]]; then
@@ -213,11 +258,12 @@ jobs:
                 [[ -n "${asset}" ]] && gh release delete-asset "${TAG}" "${asset}" --yes || true
               done < <(gh release view "${TAG}" --json assets --jq '.assets[].name')
             fi
-            gh release edit "${TAG}" --title "${RELEASE_NAME}" --notes "${NOTES}" --target "${SHA}"
+            gh release edit "${TAG}" --title "${RELEASE_NAME}" --notes "${NOTES}" --target "${SHA}" "${LATEST_FLAG[@]}"
             gh release upload "${TAG}" release-assets/* --clobber
           else
             gh release create "${TAG}" release-assets/* \
               --title "${RELEASE_NAME}" \
               --notes "${NOTES}" \
-              --target "${SHA}"
+              --target "${SHA}" \
+              "${LATEST_FLAG[@]}"
           fi

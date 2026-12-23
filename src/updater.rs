@@ -126,8 +126,38 @@ fn is_writable_target(path: &Path) -> bool {
     let Some(dir) = target else {
         return false;
     };
-    std::fs::metadata(dir).is_ok_and(|meta| !meta.permissions().readonly())
-        && std::fs::metadata(path).is_ok_and(|meta| !meta.permissions().readonly())
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let can_write = |candidate: &Path| {
+            CString::new(candidate.as_os_str().as_bytes())
+                .is_ok_and(|c_path| unsafe { libc::access(c_path.as_ptr(), libc::W_OK) } == 0)
+        };
+        can_write(dir) && can_write(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(dir).is_ok_and(|meta| !meta.permissions().readonly())
+            && std::fs::metadata(path).is_ok_and(|meta| !meta.permissions().readonly())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_macos_install(exe_path: Option<&Path>) -> InstallInfo {
+    if let Some(bundle) = exe_path.and_then(|exe| {
+        exe.ancestors()
+            .find(|ancestor| ancestor.extension().is_some_and(|ext| ext == "app"))
+    }) {
+        return InstallInfo {
+            kind: "macos",
+            can_self_update: is_writable_target(bundle),
+        };
+    }
+    InstallInfo {
+        kind: "local",
+        can_self_update: false,
+    }
 }
 
 pub fn install_info() -> InstallInfo {
@@ -152,10 +182,8 @@ pub fn install_info() -> InstallInfo {
     }
     #[cfg(target_os = "macos")]
     {
-        InstallInfo {
-            kind: "macos",
-            can_self_update: true,
-        }
+        let exe = std::env::current_exe().ok();
+        classify_macos_install(exe.as_deref())
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
@@ -340,6 +368,33 @@ mod tests {
         );
         assert_eq!(
             classify_linux_install(None, Some(Path::new("/home/user/.local/bin/spelt"))),
+            InstallInfo {
+                kind: "local",
+                can_self_update: false,
+            }
+        );
+    }
+
+    #[test]
+    fn classifies_macos_install_methods() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_bundle = dir.path().join("Spelt.app");
+        let exe_dir = app_bundle.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let app_exe = exe_dir.join("spelt");
+        std::fs::write(&app_exe, b"stub").unwrap();
+        assert_eq!(
+            classify_macos_install(Some(&app_exe)),
+            InstallInfo {
+                kind: "macos",
+                can_self_update: true,
+            }
+        );
+
+        let local_exe = dir.path().join("spelt");
+        std::fs::write(&local_exe, b"stub").unwrap();
+        assert_eq!(
+            classify_macos_install(Some(&local_exe)),
             InstallInfo {
                 kind: "local",
                 can_self_update: false,

@@ -2435,8 +2435,11 @@ async function start() {
     loadAsset('vendor/editor/editor.css', true).catch(() => {});
   });
   setInterval(checkDiskChange, 3000);
-  if (workspaceWindowLabel === 'main' && appInstallKind !== 'dev' && preferences.get('autoCheckUpdates', true) !== false) {
-    setTimeout(() => { void checkForUpdates({ quiet: true }); }, 5000);
+  if (workspaceWindowLabel === 'main' && appInstallKind !== 'dev' && updateNotificationsEnabled()) {
+    const delay = typeof window.__SPELT_UPDATE_DELAY_MS === 'number' && window.__SPELT_UPDATE_DELAY_MS >= 0
+      ? window.__SPELT_UPDATE_DELAY_MS
+      : 3000;
+    setTimeout(() => { void checkForUpdates({ quiet: true }); }, delay);
   }
 }
 start().catch(error => { toast(error); console.error(error); });

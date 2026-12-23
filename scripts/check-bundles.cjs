@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const bundleRoot = path.join('target', 'release', 'bundle');
+const bundleRoot = process.env.TAURI_BUNDLE_ROOT || path.join('target', 'release', 'bundle');
 const expected = {
   linux: [
     ['appimage', name => name.endsWith('.AppImage')],

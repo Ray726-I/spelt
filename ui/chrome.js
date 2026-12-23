@@ -687,7 +687,24 @@ function initializePreferencesPanel() {
   $('preference-restore-session').onchange = event => preferences.set('restoreSession', event.target.checked);
   $('preference-open-edit').onchange = event => preferences.set('openInEditMode', event.target.checked);
   $('preference-file-picker').onchange = event => setFilePicker(event.target.value);
-  if ($('preference-auto-updates')) $('preference-auto-updates').onchange = event => preferences.set('autoCheckUpdates', event.target.checked);
+  if ($('preference-auto-updates')) $('preference-auto-updates').onchange = event => {
+    const enabled = event.target.checked;
+    preferences.set('autoCheckUpdates', enabled);
+    if (!enabled) {
+      updateState.manualCheck = false;
+      updateState.autoInstallAfterDownload = false;
+      renderUpdateBanner();
+    } else if (updateState.available) {
+      updateState.dismissedVersion = null;
+      renderUpdateBanner();
+    } else if (window.__TAURI__ && appInstallKind !== 'dev') {
+      void checkForUpdates({ quiet: true });
+    }
+  };
+  if ($('settings-check-updates')) $('settings-check-updates').onclick = () => {
+    closePreferencesPanel();
+    void checkForUpdates({ quiet: false });
+  };
   if ($('preference-remote-images')) $('preference-remote-images').onchange = toggleRemoteImages;
   $('preference-wrap-outline').onchange = event => {
     preferences.set('wrapOutline', event.target.checked);
@@ -723,6 +740,7 @@ function initializePreferencesPanel() {
     setFilePicker('folio');
     for (const doc of documents.values()) scheduleAutomaticSave(doc);
     applyDocumentPreferences();
+    renderUpdateBanner();
   };
 }
 
@@ -762,20 +780,29 @@ function showHelp(shortcuts = false) {
   $('help-dialog').showModal(); $('help-close').focus();
 }
 
+function updateNotificationsEnabled() {
+  return preferences.get('autoCheckUpdates', true) !== false;
+}
 let appVersion = '0.1.0', appInstallKind = 'dev', appCanSelfUpdate = false;
 const updateState = {
   available: false, version: null, downloaded: false, downloading: false,
   progress: null, canSelfUpdate: false, releaseUrl: 'https://github.com/Ray726-I/spelt/releases',
-  dismissedVersion: null, checking: false
+  dismissedVersion: null, checking: false, manualCheck: false, autoInstallAfterDownload: false
 };
 function renderUpdateBanner() {
   const banner = $('update-banner');
   if (!banner) return;
-  if (!updateState.available || !updateState.version || updateState.dismissedVersion === updateState.version) {
+  if (
+    !updateState.available ||
+    !updateState.version ||
+    updateState.dismissedVersion === updateState.version ||
+    (!updateNotificationsEnabled() && !updateState.manualCheck)
+  ) {
     banner.hidden = true; banner.replaceChildren(); return;
   }
   banner.replaceChildren();
   const text = document.createElement('span');
+  text.className = 'update-banner-text';
   if (updateState.downloading) {
     const pct = updateState.progress?.total ? ` (${Math.min(100, Math.round(updateState.progress.downloaded / updateState.progress.total * 100))}%)` : '';
     text.textContent = `Downloading Spelt ${updateState.version}${pct}…`;
@@ -786,38 +813,51 @@ function renderUpdateBanner() {
   } else {
     text.textContent = `Spelt ${updateState.version} is available on GitHub Releases.`;
   }
-  banner.append(text);
+  const actions = document.createElement('span');
+  actions.className = 'update-banner-actions';
   if (updateState.downloaded) {
     const restart = document.createElement('button');
     restart.type = 'button'; restart.className = 'button small suggested';
     restart.textContent = 'Restart to update';
     restart.onclick = () => { void restartToUpdate(); };
-    banner.append(restart);
+    actions.append(restart);
   } else if (updateState.canSelfUpdate) {
-    const download = document.createElement('button');
-    download.type = 'button'; download.className = 'button small';
-    download.textContent = updateState.downloading ? 'Downloading…' : 'Download update';
-    download.disabled = updateState.downloading;
-    download.onclick = () => { void downloadAvailableUpdate(); };
-    banner.append(download);
+    const action = document.createElement('button');
+    action.type = 'button'; action.className = 'button small suggested';
+    action.textContent = updateState.downloading ? 'Downloading…' : 'Update & restart';
+    action.disabled = updateState.downloading;
+    action.onclick = () => { void updateAndRestart(); };
+    actions.append(action);
   } else {
     const open = document.createElement('button');
     open.type = 'button'; open.className = 'button small';
     open.textContent = 'Open GitHub Releases';
     open.onclick = () => { invoke('open_link', { url: updateState.releaseUrl }).catch(toast); };
-    banner.append(open);
+    actions.append(open);
   }
   const dismiss = document.createElement('button');
-  dismiss.type = 'button'; dismiss.className = 'button small';
-  dismiss.textContent = 'Later';
-  dismiss.onclick = () => { updateState.dismissedVersion = updateState.version; renderUpdateBanner(); };
-  banner.append(dismiss);
+  dismiss.type = 'button';
+  dismiss.className = 'icon-button tiny update-banner-close';
+  dismiss.setAttribute('aria-label', 'Dismiss update notice');
+  dismiss.title = 'Ignore for now (shows again next time you open Spelt)';
+  dismiss.append(icon('close'));
+  dismiss.onclick = () => {
+    updateState.autoInstallAfterDownload = false;
+    updateState.dismissedVersion = updateState.version;
+    renderUpdateBanner();
+  };
+  banner.append(text, actions, dismiss);
   banner.hidden = false;
 }
 async function checkForUpdates({ quiet = false } = {}) {
   if (!window.__TAURI__ || updateState.checking) return;
+  if (quiet && !updateNotificationsEnabled()) return;
   updateState.checking = true;
-  if (!quiet) status('Checking for updates…');
+  if (!quiet) {
+    updateState.manualCheck = true;
+    updateState.dismissedVersion = null;
+    status('Checking for updates…');
+  }
   try {
     const result = await invoke('check_for_update');
     if (result?.currentVersion) appVersion = result.currentVersion;
@@ -827,13 +867,14 @@ async function checkForUpdates({ quiet = false } = {}) {
       updateState.downloaded = Boolean(result.downloaded);
       updateState.canSelfUpdate = Boolean(result.canSelfUpdate);
       updateState.releaseUrl = result.releaseUrl || updateState.releaseUrl;
-      if (!quiet) updateState.dismissedVersion = null;
       renderUpdateBanner();
       if (!quiet) status(`Spelt ${result.version} is available.`);
     } else {
       updateState.available = false;
       updateState.version = null;
       updateState.downloaded = false;
+      updateState.manualCheck = false;
+      updateState.autoInstallAfterDownload = false;
       renderUpdateBanner();
       if (!quiet) toast(`Spelt ${appVersion} is up to date.`);
     }
@@ -857,6 +898,21 @@ async function downloadAvailableUpdate() {
   } finally {
     updateState.downloading = false;
     renderUpdateBanner();
+  }
+}
+async function updateAndRestart() {
+  if (updateState.downloaded) {
+    await restartToUpdate();
+    return;
+  }
+  updateState.autoInstallAfterDownload = true;
+  await downloadAvailableUpdate();
+  const shouldInstall = updateState.downloaded
+    && updateState.autoInstallAfterDownload
+    && updateState.dismissedVersion !== updateState.version;
+  updateState.autoInstallAfterDownload = false;
+  if (shouldInstall) {
+    await restartToUpdate();
   }
 }
 async function restartToUpdate() {

@@ -99,6 +99,7 @@
 
 
   <main id="workspace">
+    <div id="update-banner" class="update-banner" role="status" hidden></div>
     <section id="welcome" class="welcome">
       <div class="welcome-inner">
         <div class="app-mark" aria-hidden="true">
@@ -146,7 +147,6 @@
     </section>
 
     <div id="recovery-warning" class="workspace-warning" role="alert" hidden></div>
-    <div id="update-banner" class="workspace-warning" role="status" hidden></div>
     <section id="autosave-warning" aria-label="Automatic save warnings" hidden></section>
     <div id="document-tabs" class="document-tabs" hidden><div class="top-rail"><button type="button" data-rail-action="find" aria-label="Search document" aria-controls="find-bar" aria-pressed="false" title="Search document (Ctrl+F)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button></div><div id="tab-list" role="tablist" aria-label="Open documents"></div><button id="new-tab" class="icon-button tab-new" type="button" aria-label="New document" title="New document (Ctrl+N)"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><header class="headerbar">
     <div class="header-start"><svg class="icon document-emblem" aria-hidden="true"><use href="#i-file"/></svg></div>
@@ -336,7 +336,14 @@
           <label class="preference-row settings-explained" for="preference-restore-session"><span class="preference-label">Restore last session<small id="settings-restore-hint">Reopen your workspace the next time you launch Spelt.</small></span><input id="preference-restore-session" class="preference-switch" type="checkbox" checked aria-describedby="settings-restore-hint"></label>
           <label class="preference-row" for="preference-open-edit"><span class="preference-label">Open documents in Edit mode</span><input id="preference-open-edit" class="preference-switch" type="checkbox" checked></label>
           <label class="preference-row" for="preference-file-picker"><span class="preference-label">File picker</span><span class="preference-select"><select id="preference-file-picker"><option value="folio">Spelt</option><option value="native">System</option></select><svg class="icon preference-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
-          <label class="preference-row settings-explained" for="preference-auto-updates"><span class="preference-label">Check for updates automatically<small id="settings-updates-hint">Checks GitHub Releases on startup. No usage data is sent.</small></span><input id="preference-auto-updates" class="preference-switch" type="checkbox" checked aria-describedby="settings-updates-hint"></label>
+        </section>
+        <section class="preference-group">
+          <h3 class="preference-heading">Updates</h3>
+          <label class="preference-row settings-explained" for="preference-auto-updates">
+            <span class="preference-label">Show update notifications<small id="settings-updates-hint">Check GitHub Releases on startup and show the update bar. Turn off to hide update notices permanently. No usage data is sent.</small></span>
+            <input id="preference-auto-updates" class="preference-switch" type="checkbox" checked aria-describedby="settings-updates-hint">
+          </label>
+          <button class="preference-action" id="settings-check-updates" type="button">Check for updates…</button>
         </section>
       </div>
     </div>

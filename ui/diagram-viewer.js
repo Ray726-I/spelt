@@ -2,7 +2,7 @@
   const primary = document.getElementById('reader-scroll') || document.getElementById('preview');
   if (!primary) return;
   let dialog, viewport, canvas, zoomStatus, zoomIn, zoomOut, title, fitButton, wrapButton, closeButton;
-  let origin = null, returnFocus = null, drawing = null, size = null, originalImage = null, originalImageSrc = null;
+  let origin = null, returnFocus = null, savedScroll = null, drawing = null, size = null, originalImage = null, originalImageSrc = null;
   let scale = 1, fitting = true, sequence = 0, viewerKind = 'diagram', mathFontSize = 16, nativePinch = null;
   const MIN_SCALE = .05, MAX_SCALE = 4, GUTTER = 48;
 
@@ -276,18 +276,27 @@
     }
   }
 
-  function fit() {
-    if (!drawing) return;
-    if (viewerKind === 'code') return applyScale(1, true);
+  function fitScale() {
+    if (viewerKind === 'code') return 1;
     const maxFit = viewerKind === 'math' || viewerKind === 'diagram' ? 2 : 1;
     const widthFit = Math.max(1, viewport.clientWidth - GUTTER) / size.width;
     const heightFit = Math.max(1, viewport.clientHeight - GUTTER) / size.height;
-    applyScale(Math.min(maxFit, widthFit, viewerKind === 'table' ? Infinity : heightFit), true);
+    return Math.min(maxFit, widthFit, viewerKind === 'table' ? Infinity : heightFit);
+  }
+  function fit() {
+    if (!drawing) return;
+    applyScale(fitScale(), true);
   }
   function openAtReadableSize() {
-    fit();
+    if (!drawing) return;
+    const fitted = fitScale();
     const minimum = viewerKind === 'math' ? 1.5 : viewerKind === 'diagram' ? 1 : 0;
-    if (scale < minimum) applyScale(minimum);
+    if (fitted < minimum) {
+      applyScale(minimum, false);
+      viewport.scrollTo(0, 0);
+    } else {
+      applyScale(fitted, true);
+    }
   }
 
   function createViewer() {
@@ -390,13 +399,20 @@
       applyScale(gestureBase * pinch, false, gestureAnchor);
     };
     window.addEventListener('folio:diagram-pinch', event => { if (nativePinch) nativePinch(event.detail); });
+    let lastViewportWidth = 0, lastViewportHeight = 0;
     dialog.addEventListener('close', () => {
       endGesture();
       // Native close events are queued. A newer open already owns this state.
       if (dialog.open) return;
       canvas.replaceChildren(); drawing = null; size = null; origin = null; originalImage = null; originalImageSrc = null;
       const previous = returnFocus; returnFocus = null;
+      const scroll = savedScroll; savedScroll = null;
+      lastViewportWidth = 0; lastViewportHeight = 0;
       if (previous?.isConnected) previous.focus({ preventScroll: true });
+      if (scroll?.element?.isConnected) {
+        if (scroll.element.scrollTop !== scroll.top) scroll.element.scrollTop = scroll.top;
+        if (scroll.element.scrollLeft !== scroll.left) scroll.element.scrollLeft = scroll.left;
+      }
     });
     // A press must start and end on empty space. Dragging off the artwork,
     // using the toolbar, or moving a scrollbar must never close the viewer.
@@ -429,7 +445,15 @@
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     });
-    new ResizeObserver(() => { if (dialog.open && fitting) fit(); }).observe(viewport);
+    new ResizeObserver(() => {
+      if (!dialog.open || !fitting) return;
+      // Track border-box size so internal scrollbars appearing/disappearing
+      // cannot trigger a ResizeObserver -> fit() oscillation loop.
+      const width = viewport.offsetWidth, height = viewport.offsetHeight;
+      if (width === lastViewportWidth && height === lastViewportHeight) return;
+      lastViewportWidth = width; lastViewportHeight = height;
+      fit();
+    }).observe(viewport);
   }
 
   function viewerCopy(source) {
@@ -444,6 +468,24 @@
     }
     copy.querySelectorAll('.block-tools').forEach(element => element.remove());
     return copy;
+  }
+
+  function showDialog(host, button) {
+    origin = host;
+    returnFocus = button;
+    const scroller = host.closest('#reader-scroll, #companion-preview') || primary;
+    savedScroll = scroller ? { element: scroller, top: scroller.scrollTop, left: scroller.scrollLeft } : null;
+    // Move focus off any editable surface (e.g. .ProseMirror) before
+    // showModal() so native dialog.close() focus restoration cannot
+    // synchronously refocus the editor and scroll to a distant caret
+    // before the queued close listener runs.
+    if (button?.isConnected && typeof button.focus === 'function') {
+      button.focus({ preventScroll: true });
+    }
+    if (document.activeElement && document.activeElement !== button && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    dialog.showModal();
   }
 
   function open(host, button) {
@@ -465,8 +507,8 @@
       size = { width: image.naturalWidth, height: image.naturalHeight };
       drawing = image.cloneNode(false); restoreArtwork(host, drawing); drawing.style.maxWidth = 'none'; drawing.style.maxHeight = 'none';
       originalImage = image; originalImageSrc = image.currentSrc || image.src;
-      origin = host; returnFocus = button; canvas.replaceChildren(drawing);
-      dialog.showModal(); openAtReadableSize(); return;
+      canvas.replaceChildren(drawing);
+      showDialog(host, button); openAtReadableSize(); return;
     }
     originalImage = null; originalImageSrc = null;
     if (kind === 'code') {
@@ -479,8 +521,8 @@
       size = { font: parseFloat(getComputedStyle(content).fontSize) || 16 };
       setWrap(drawing, wrapButton, host.dataset.wrapLines === 'true');
       canvas.style.width = canvas.style.height = '';
-      origin = host; returnFocus = button; canvas.replaceChildren(drawing);
-      dialog.showModal(); fit(); return;
+      canvas.replaceChildren(drawing);
+      showDialog(host, button); fit(); return;
     }
     if (content) {
       if (kind === 'math') mathFontSize = parseFloat(getComputedStyle(content).fontSize) || 16;
@@ -497,8 +539,8 @@
       drawing = document.createElement('div'); drawing.className = 'markdown diagram-viewer-content';
       const inner = document.createElement('div'); inner.className = 'diagram-viewer-scaled';
       inner.style.width = `${size.width}px`; inner.append(copy); drawing.append(inner);
-      origin = host; returnFocus = button; canvas.replaceChildren(drawing);
-      dialog.showModal();
+      canvas.replaceChildren(drawing);
+      showDialog(host, button);
       if (kind === 'table') {
         size.width = Math.max(size.width, viewport.clientWidth - GUTTER);
         inner.style.width = `${size.width}px`;
@@ -566,8 +608,8 @@
     drawing.style.maxWidth = 'none'; drawing.style.maxHeight = 'none';
     drawing.removeAttribute('tabindex');
     for (const node of drawing.querySelectorAll('a, [tabindex]')) node.setAttribute('tabindex', '-1');
-    origin = host; returnFocus = button; canvas.replaceChildren(drawing);
-    dialog.showModal(); openAtReadableSize();
+    canvas.replaceChildren(drawing);
+    showDialog(host, button); openAtReadableSize();
   }
 
   // The native layer owns GTK touchpad pinch so WebKitGTK cannot page-zoom.
@@ -579,6 +621,7 @@
   }
 
   const IGNORED_CLASS_TOGGLES = new Set([
+    'code-editing',
     'code-selection-painted',
     'folio-rendered-selected',
     'folio-paint',

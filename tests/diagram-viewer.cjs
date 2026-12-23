@@ -170,6 +170,83 @@ const { openEditor } = require('./editor-browser.cjs');
     await touchDialog.getByRole('button', { name: 'Close diagram' }).tap();
     await touchPage.waitForFunction(() => !document.querySelector('.diagram-viewer svg') && document.activeElement.matches('[data-zoomable]'));
     await touchPage.close();
+
+    // Regression: clicking a scrolled-down Mermaid SVG while the editor caret
+    // sits higher up must not jump #reader-scroll, add .code-editing to
+    // .mermaid-host, or redundantly rewrite data-block-tools attributes, and
+    // must restore focus to the invoking SVG on both Escape and backdrop close.
+    const filler = Array.from({ length: 45 }, (_, i) => `Filler paragraph ${i + 1}: ` + 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(4)).join('\n\n');
+    const scrollSource = `# Top Section\n\n| Col A | Col B |\n| --- | --- |\n| Caret Anchor | Value |\n\n${filler}\n\n## Diagram Section\n\n\`\`\`mermaid\ngraph TD;\nA-->B;\n\`\`\`\n\n${filler.slice(0, 1200)}\n`;
+    const scrollSession = await openEditor(scrollSource);
+    try {
+      const sp = scrollSession.page;
+      const scrollHost = sp.locator('#preview .mermaid-host');
+      await scrollHost.evaluate(node => node.scrollIntoView({ block: 'center' }));
+      await scrollHost.locator('svg[data-zoomable]').waitFor({ timeout: 3000 });
+      const scrollSvg = scrollHost.locator('svg[data-zoomable]');
+      await sp.evaluate(() => document.fonts.ready);
+      await sp.evaluate(() => {
+        window.__zoomRegLog = { codeEditing: 0, blockTools: 0 };
+        const scroller = document.getElementById('reader-scroll');
+        window.__zoomRegObs = new MutationObserver(mutations => {
+          for (const m of mutations) {
+            if (m.type !== 'attributes') continue;
+            if (m.attributeName === 'class' && m.target.matches?.('.mermaid-host')) {
+              const prev = new Set((m.oldValue || '').split(/\s+/).filter(Boolean));
+              const next = new Set((m.target.getAttribute('class') || '').split(/\s+/).filter(Boolean));
+              if (!prev.has('code-editing') && next.has('code-editing')) window.__zoomRegLog.codeEditing++;
+            }
+            if (m.attributeName === 'data-block-tools' || m.attributeName === 'data-block-tools-flush') {
+              window.__zoomRegLog.blockTools++;
+            }
+          }
+        });
+        window.__zoomRegObs.observe(scroller, {
+          subtree: true, attributes: true, attributeOldValue: true,
+          attributeFilter: ['class', 'data-block-tools', 'data-block-tools-flush'],
+        });
+      });
+      for (const dismiss of ['escape', 'backdrop']) {
+        const caretScroll = await sp.evaluate(() => {
+          const cell = document.querySelector('#preview td');
+          cell.scrollIntoView({ block: 'center' });
+          const range = document.createRange();
+          range.setStart(cell.firstChild, 0); range.collapse(true);
+          const sel = window.getSelection();
+          sel.removeAllRanges(); sel.addRange(range);
+          document.querySelector('#preview .ProseMirror').focus({ preventScroll: true });
+          return document.getElementById('reader-scroll').scrollTop;
+        });
+        const baseline = await scrollHost.evaluate(node => {
+          node.scrollIntoView({ block: 'center' });
+          return document.getElementById('reader-scroll').scrollTop;
+        });
+        assert.ok(baseline > caretScroll + 500, `expected scrolled distance (${baseline} vs ${caretScroll})`);
+        await sp.evaluate(() => { window.__zoomRegLog = { codeEditing: 0, blockTools: 0 }; });
+        await scrollSvg.click();
+        const scrollDialog = sp.getByRole('dialog', { name: 'Expanded diagram', exact: true });
+        await scrollDialog.waitFor();
+        assert.equal(await sp.evaluate(() => document.getElementById('reader-scroll').scrollTop), baseline, `${dismiss}: scrollTop unchanged on open`);
+        assert.equal(await scrollHost.evaluate(node => node.classList.contains('code-editing')), false, `${dismiss}: .mermaid-host never gets .code-editing on open`);
+        if (dismiss === 'escape') await sp.keyboard.press('Escape');
+        else await sp.mouse.click(1, 1);
+        await scrollDialog.waitFor({ state: 'hidden' });
+        await sp.waitForFunction(() => !document.querySelector('.diagram-viewer svg'));
+        assert.equal(await sp.evaluate(() => document.getElementById('reader-scroll').scrollTop), baseline, `${dismiss}: scrollTop unchanged on close`);
+        await sp.waitForTimeout(150);
+        const after = await sp.evaluate(() => ({
+          scrollTop: document.getElementById('reader-scroll').scrollTop,
+          codeEditingClass: Boolean(document.querySelector('#preview .mermaid-host.code-editing')),
+          log: window.__zoomRegLog,
+        }));
+        assert.equal(after.scrollTop, baseline, `${dismiss}: scrollTop unchanged 150ms after close`);
+        assert.equal(after.codeEditingClass, false, `${dismiss}: .mermaid-host does not have .code-editing after close`);
+        assert.equal(after.log.codeEditing, 0, `${dismiss}: .mermaid-host never gained .code-editing`);
+        assert.equal(after.log.blockTools, 0, `${dismiss}: data-block-tools attributes not redundantly rewritten`);
+        assert.equal(await scrollSvg.evaluate(node => node === document.activeElement), true, `${dismiss}: focus returns to invoking SVG`);
+      }
+      assert.deepEqual(scrollSession.errors, []);
+    } finally { await scrollSession.close(); }
     console.log('PASS: rendered diagram expansion, fit/zoom/scroll, keyboard focus, undo preservation, and file-switch cleanup.');
   } finally { await session.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

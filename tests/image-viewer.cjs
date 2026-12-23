@@ -62,6 +62,64 @@ const { openEditor } = require('./editor-browser.cjs');
     if (await dialog.evaluate(element => element.open)) await close.evaluate(button => button.click());
     await dialog.waitFor({state:'hidden'});
     assert.deepEqual(session.errors, []);
-    console.log('PASS: image expansion supports direct clicks, fit, zoom, focus, cleanup and editor integrity');
   } finally { await session.close(); }
+
+  // Regression: scrolling down from a higher caret position, clicking the
+  // image to zoom, and dismissing via Escape or backdrop must keep
+  // #reader-scroll.scrollTop unchanged and restore focus to the image.
+  const filler = Array.from({ length: 45 }, (_, i) => `Paragraph ${i + 1}: ` + 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(4)).join('\n\n');
+  const scrollSession = await openEditor(`# Top\n\nCaret anchor paragraph.\n\n${filler}\n\n![Landscape](local.png)\n\n${filler.slice(0, 1200)}\n`);
+  try {
+    const { page } = scrollSession;
+    await page.evaluate(() => {
+      const invoke = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = (command, args) => command === 'resolve_document_image'
+        ? Promise.resolve({src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aao8AAAAASUVORK5CYII='})
+        : invoke(command, args);
+    });
+    const scrollHost = page.locator('#preview .image-widget');
+    await scrollHost.waitFor({ timeout: 5000 });
+    await scrollHost.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    const scrollExpand = page.getByRole('button', { name: 'Expand image' });
+    await scrollExpand.waitFor({ timeout: 5000 });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForFunction(() => {
+      const scroller = document.getElementById('reader-scroll');
+      const key = `${scroller.offsetWidth}:${scroller.scrollHeight}`;
+      const now = performance.now();
+      if (window.__lastLayoutKey !== key) { window.__lastLayoutKey = key; window.__lastLayoutChange = now; return false; }
+      return now - window.__lastLayoutChange >= 500;
+    }, undefined, { timeout: 5000 });
+    const dialog = page.locator('dialog.diagram-viewer');
+    for (const dismiss of ['escape', 'backdrop']) {
+      const caretScroll = await page.evaluate(() => {
+        const p = [...document.querySelectorAll('#preview p')].find(el => el.textContent.includes('Caret anchor'));
+        p.scrollIntoView({ block: 'center' });
+        const range = document.createRange();
+        range.setStart(p.firstChild, 0); range.collapse(true);
+        const sel = window.getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+        document.querySelector('#preview .ProseMirror').focus({ preventScroll: true });
+        return document.getElementById('reader-scroll').scrollTop;
+      });
+      const baseline = await scrollHost.evaluate(node => {
+        node.scrollIntoView({ block: 'center' });
+        return document.getElementById('reader-scroll').scrollTop;
+      });
+      assert.ok(baseline > caretScroll + 500, `expected scrolled distance (${baseline} vs ${caretScroll})`);
+      await scrollExpand.click();
+      await dialog.waitFor({ state: 'visible' });
+      assert.equal(await page.evaluate(() => document.getElementById('reader-scroll').scrollTop), baseline, `${dismiss}: scrollTop unchanged on open`);
+      if (dismiss === 'escape') await page.keyboard.press('Escape');
+      else await page.mouse.click(1, 1);
+      await dialog.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => !document.querySelector('.diagram-viewer img'));
+      assert.equal(await page.evaluate(() => document.getElementById('reader-scroll').scrollTop), baseline, `${dismiss}: scrollTop unchanged on close`);
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => document.getElementById('reader-scroll').scrollTop), baseline, `${dismiss}: scrollTop unchanged 150ms after close`);
+      assert.equal(await scrollExpand.evaluate(node => node === document.activeElement), true, `${dismiss}: focus returns to invoking image`);
+    }
+    assert.deepEqual(scrollSession.errors, []);
+    console.log('PASS: image expansion supports direct clicks, fit, zoom, focus, cleanup and editor integrity');
+  } finally { await scrollSession.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1340,6 +1340,7 @@ export function createRichEditor(parent, options) {
     fenceInfo.addEventListener('blur', () => commitFenceInfo(false));
     const drawing = document.createElement('div');
     drawing.dataset.renderedFence = '';
+    drawing.contentEditable = 'false';
     // The native renderer already owns a safe, sanitized syntax highlighter.
     // Keep its tokens in a non-editable backing layer and leave the real
     // editable text above it. When the code block is focused the backing layer
@@ -1356,7 +1357,7 @@ export function createRichEditor(parent, options) {
     let generation = 0, source = null, theme = null, abortController = null;
     let highlightGeneration = 0, highlightedSource = null, highlightedLanguage = null;
     const widget = viewportWork(dom);
-    dom.addEventListener('focusin', event => dom.classList.toggle('code-editing', !event.target.closest('.block-tools')));
+    dom.addEventListener('focusin', event => dom.classList.toggle('code-editing', !event.target.closest('.block-tools, [data-rendered-fence]')));
     dom.addEventListener('focusout', () => requestAnimationFrame(() => { if (!dom.contains(document.activeElement)) dom.classList.remove('code-editing'); }));
     const clearHighlight = () => {
       highlightGeneration++;

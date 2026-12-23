@@ -783,7 +783,7 @@ function showHelp(shortcuts = false) {
 function updateNotificationsEnabled() {
   return preferences.get('autoCheckUpdates', true) !== false;
 }
-let appVersion = '0.1.0', appInstallKind = 'dev', appCanSelfUpdate = false;
+let appVersion = '0.2.0', appInstallKind = 'dev', appCanSelfUpdate = false;
 const updateState = {
   available: false, version: null, downloaded: false, downloading: false,
   progress: null, canSelfUpdate: false, releaseUrl: 'https://github.com/Ray726-I/spelt/releases',

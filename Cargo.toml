@@ -1,6 +1,6 @@
 [package]
 name = "spelt"
-version = "0.1.0"
+version = "0.2.0"
 description = "A quiet, file-focused Markdown reader and editor"
 edition = "2021"
 license = "MIT"

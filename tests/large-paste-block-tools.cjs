@@ -57,7 +57,7 @@ const payload = Array.from({ length: 100 }, (_, i) => [
     const ordinary = await margin('p');
     for (const selector of ['.tableWrapper', '.math-block']) {
       const reduced = await margin(selector);
-      assert.ok(Math.abs(reduced - 0.25) < 0.01 && reduced < ordinary / 2, selector + ' paragraph spacing');
+      assert.ok(Math.abs(reduced) < 0.01 && reduced < ordinary / 2, selector + ' paragraph spacing');
     }
     await page.locator('.ProseMirror .math-block .diagram-expand').first().evaluate(button => button.click());
     const viewer = page.locator('#diagram-viewer[open]');

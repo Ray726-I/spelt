@@ -303,6 +303,7 @@ export function createRichEditor(parent, options) {
   const refreshers = new Set(), mediaRefreshers = new Set(), mediaOnResume = new Set(), mediaOnSuspend = new Set();
   let suspended = false;
   const widgets = new Map();
+  const fenceInfoSync = new WeakMap();
   const pendingFenceInfo = new Set();
   let fenceInfoFrame = 0;
   function queueFenceInfo(fn) {
@@ -1576,6 +1577,7 @@ export function createRichEditor(parent, options) {
     const refreshLock = () => { fenceInfo.disabled = options.isLocked(); };
     render(); refreshers.add(refreshLock); mediaRefreshers.add(render); mediaOnSuspend.add(pause);
     widget.onVisible(syncVisibleFenceInfo);
+    fenceInfoSync.set(dom, syncVisibleFenceInfo);
     if (!widgetObserver) queueFenceInfo(syncVisibleFenceInfo);
     return { dom, contentDOM: code, update(next) { if (next.type !== node.type) return false; if (next.sameMarkup(node) && next.textContent === node.textContent) { node = next; return true; } node = next; render(); return true; }, stopEvent: event => event.target === fenceInfo || event.target.classList?.contains('code-markdown-source') || ((tableToggle.contains(event.target) || tablePreview.contains(event.target)) && event.type !== 'contextmenu'), ignoreMutation: mutation => mutation.type === 'attributes' || !pre.contains(mutation.target), destroy() { generation++; highlightGeneration++; abortController?.abort(); pendingFenceInfo.delete(syncVisibleFenceInfo); widget.dispose(); refreshers.delete(refreshLock); mediaRefreshers.delete(render); mediaOnSuspend.delete(pause); mediaOnResume.delete(render); } };
   }
@@ -3672,7 +3674,10 @@ export function createRichEditor(parent, options) {
       if (outcome.committed && item.id === 'code') {
         const dom = view.domAtPos(view.state.selection.head).node;
         const container = (dom instanceof Element ? dom : dom.parentElement)?.closest('.code-container');
-        requestAnimationFrame(() => container?.querySelector('.code-fence-info:not([hidden])')?.focus());
+        requestAnimationFrame(() => {
+          if (container) fenceInfoSync.get(container)?.();
+          container?.querySelector('.code-fence-info:not([hidden])')?.focus();
+        });
       }
     }
     function rowFor(item, index, isSub) {
